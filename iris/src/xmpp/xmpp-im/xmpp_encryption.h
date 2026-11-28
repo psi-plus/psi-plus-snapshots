@@ -86,6 +86,9 @@ private:
  * The common fields deliberately describe the cryptographic peer rather than
  * a concrete encryption protocol. Protocol-specific state that has to
  * survive deferred replies or a failed operation can be placed in details.
+ * For groupchat encryption, details["uncoveredRecipients"] (QStringList of
+ * bare JIDs) reports members for whom no recipient device could be included
+ * under an explicitly permitted partial delivery policy.
  */
 class EncryptionMetadata {
 public:
@@ -103,6 +106,11 @@ public:
  * recipients contains logical XMPP recipients.  replyTo is used when a stanza
  * is a deferred response to an encrypted stanza and lets a method preserve the
  * original cryptographic peer/session when that is required by the protocol.
+ * For groupchat, options["offlineRecipients"] (QStringList of bare JIDs)
+ * identifies members absent from the room, not all users with offline
+ * resources. A method may omit an absent member only when it confirms that
+ * there are no advertised devices for that member; published devices remain
+ * recipients, and trust or discovery failures must not be waived.
  */
 class EncryptionContext {
 public:

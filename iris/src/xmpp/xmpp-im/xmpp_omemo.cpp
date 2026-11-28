@@ -2437,6 +2437,21 @@ public:
         return std::nullopt;
     }
 
+    // Only a confirmed empty device list can justify omitting an absent
+    // room member. A list containing distrusted devices is not empty.
+    bool mayOmitRoomRecipient(const QDomElement &stanza, const EncryptionContext &context,
+                              const QString &owner, OmemoProtocol protocol) const
+    {
+        if (stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat")
+            || !context.options.value(QStringLiteral("offlineRecipients")).toStringList().contains(owner)
+            || !fetchedDeviceLists.contains(fetchedListKey(owner, protocol)))
+            return false;
+        const auto devices = data.devices.value(owner);
+        return std::none_of(devices.cbegin(), devices.cend(), [protocol](const auto &device) {
+            return protocolActive(device, protocol);
+        });
+    }
+
     QList<QPair<QString, uint32_t>> selectTargets(const QDomElement &stanza, const EncryptionContext &context,
                                                   OmemoProtocol protocol, QStringList *owners, QString *error) const
     {
@@ -2496,7 +2511,7 @@ public:
                 continue;
             const bool covered = std::any_of(targets.cbegin(), targets.cend(),
                                              [&owner](const auto &target) { return target.first == owner; });
-            if (!covered) {
+            if (!covered && !mayOmitRoomRecipient(stanza, context, owner, protocol)) {
                 if (error)
                     *error = QStringLiteral("No trusted or undecided active OMEMO devices for %1").arg(owner);
                 return {};
@@ -2660,17 +2675,28 @@ public:
                         }
 
                         const auto ownBare = d->client->jid().bare();
+                        QStringList omittedRecipients;
+                        bool remoteCovered = false;
                         for (const auto &owner : owners) {
                             if (owner == ownBare)
                                 continue;
                             const bool covered
                                 = std::any_of(readyTargets.cbegin(), readyTargets.cend(),
                                               [&owner](const auto &target) { return target.first == owner; });
-                            if (!covered) {
+                            if (covered) {
+                                remoteCovered = true;
+                            } else if (d->mayOmitRoomRecipient(preparedOuter, context, owner, protocol)) {
+                                omittedRecipients.append(owner);
+                            } else {
                                 guardedJob->fail(EncryptionJob::Error::NoRecipients,
                                                  QStringLiteral("No usable OMEMO bundle for %1").arg(owner));
                                 return;
                             }
+                        }
+                        if (!omittedRecipients.isEmpty() && !remoteCovered) {
+                            guardedJob->fail(EncryptionJob::Error::NoRecipients,
+                                             QStringLiteral("No remote OMEMO recipient devices"));
+                            return;
                         }
                         // A device without a bundle cannot receive anything (a stale device id, or a bundle the
                         // server no longer holds): it is left out quietly. A broken bundle is worth a warning.
@@ -2813,6 +2839,8 @@ public:
                             metadata.details.insert(QLatin1String(TransportIvDetail), legacyIv);
                         }
                         metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
+                        if (!omittedRecipients.isEmpty())
+                            metadata.details.insert(QStringLiteral("uncoveredRecipients"), omittedRecipients);
                         guardedJob->complete(outer, metadata);
                     });
             });

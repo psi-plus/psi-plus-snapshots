@@ -387,6 +387,66 @@ void exerciseGroupchatTrustDiscovery()
     check(job->success(), "Groupchat encryption failed after approving all discovered identities");
     session->close();
 }
+
+// All members are still discovered. A missing list for a member absent
+// from the room must not prevent delivery to members with working keys.
+void exerciseAbsentMemberWithoutDevices()
+{
+    Endpoint sender(QStringLiteral("absent-sender"));
+    Endpoint receiver(QStringLiteral("absent-receiver"));
+    for (auto *endpoint : { &sender, &receiver }) {
+        auto *job = wait(endpoint->omemo->setUp(), sender, receiver);
+        check(job->success(), "OMEMO setup for absent member test failed");
+    }
+    const Jid absent(QStringLiteral("no-devices@example.test"));
+    Message message(Jid(QStringLiteral("absent@conference.example.test")));
+    message.setType(Message::Type::Groupchat);
+    message.setBody(QStringLiteral("Members can still communicate"));
+    EncryptionContext context;
+    context.recipients = { receiver.jid.bare(), absent };
+    auto *session = sender.client.encryptionManager()->startSession(
+        OmemoEncryption::methodId(), EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, {});
+    check(session != nullptr, "Cannot create absent member test session");
+    const auto encrypt = [&](const EncryptionContext &operation) {
+        return wait(session->encrypt(message.toStanza(&sender.client.stream()).element(), operation), sender, receiver);
+    };
+    auto *job = encrypt(context);
+    check(!job->success() && job->error() == EncryptionJob::Error::NoRecipients,
+          "Missing devices without absent-member policy must fail");
+
+    // The receiver is also absent but has devices and must remain covered.
+    context.options.insert(QStringLiteral("offlineRecipients"), QStringList { absent.bare(), receiver.jid.bare() });
+    job = encrypt(context);
+    check(job->success(), "Absent member without devices prevented room encryption");
+    check(job->metadata().details.value(QStringLiteral("uncoveredRecipients")).toStringList()
+              == QStringList { absent.bare() }, "Partial coverage did not report exactly the absent member");
+    const auto header = job->stanza().firstChildElement(QStringLiteral("encrypted"))
+                            .firstChildElement(QStringLiteral("header"));
+    bool receiverCovered = false;
+    for (auto keys = header.firstChildElement(QStringLiteral("keys")); !keys.isNull();
+         keys = keys.nextSiblingElement(QStringLiteral("keys"))) {
+        check(keys.attribute(QStringLiteral("jid")) != absent.bare(), "Unexpected key for absent member");
+        if (keys.attribute(QStringLiteral("jid")) == receiver.jid.bare())
+            receiverCovered = !keys.firstChildElement(QStringLiteral("key")).isNull();
+    }
+    check(receiverCovered, "An absent member with devices lost coverage");
+
+    context.recipients = { absent };
+    job = encrypt(context);
+    check(!job->success() && job->error() == EncryptionJob::Error::NoRecipients,
+          "A room with no reachable remote recipients must not send");
+
+    context.recipients = { receiver.jid.bare(), absent };
+    for (const auto &device : sender.omemo->devices(receiver.jid)) {
+        if (device.protocol == OmemoProtocol::Omemo2 && !device.identityKey.isEmpty())
+            check(sender.omemo->setTrustLevel(device.owner, device.identityKey, EncryptionTrustLevel::Distrusted),
+                  "Could not distrust test recipient");
+    }
+    job = encrypt(context);
+    check(!job->success() && job->error() == EncryptionJob::Error::NoRecipients,
+          "Absent-member policy must not bypass explicit distrust");
+    session->close();
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -411,6 +471,7 @@ int main(int argc, char **argv)
         exerciseMuc(alice, bob);
         exerciseMucSelfEcho(alice, bob);
         exerciseGroupchatTrustDiscovery();
+        exerciseAbsentMemberWithoutDevices();
     } else {
         qInfo("OMEMO MUC tests skipped: OMEMO 2 unavailable");
     }
