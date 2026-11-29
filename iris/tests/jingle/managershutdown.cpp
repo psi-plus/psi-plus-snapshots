@@ -172,9 +172,9 @@ static void testProviderDestructionDiagnostics()
 
 static void testStunMonitorOutlivesClient()
 {
-    QObject owner; // Ice176 reparents the STUN monitor to itself.
-    auto   *client = new Client;
-    auto   *monitor = client->stunDiscoManager()->createMonitor();
+    QObject                     owner; // Ice176 reparents the STUN monitor to itself.
+    auto                       *client  = new Client;
+    auto                       *monitor = client->stunDiscoManager()->createMonitor();
     QPointer<AbstractStunDisco> monitorGuard(monitor);
     monitor->setParent(&owner);
     delete client; // The initial queued discovery has not yet run.

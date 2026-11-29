@@ -45,7 +45,7 @@ namespace XMPP { namespace Jingle { namespace SXE {
                 QDomElement result;
                 if (guard && !guard->isClosing() && job->success() && !job->metadata().protocolOnly) {
                     for (auto child = job->stanza().firstChildElement(name); !child.isNull();
-                         child = child.nextSiblingElement(name)) {
+                         child      = child.nextSiblingElement(name)) {
                         if (child.namespaceURI() != ns)
                             continue;
                         if (!result.isNull()) {
@@ -79,7 +79,8 @@ namespace XMPP { namespace Jingle { namespace SXE {
     bool SxeOmemo::canProtect(Session *session)
     {
         auto *omemo = method(session->manager());
-        return omemo && omemo->isReady() && omemo->protocolsFor(session->peer()).testFlag(OmemoProtocol::Omemo2)
+        return omemo && omemo->readyProtocols().testFlag(OmemoProtocol::Omemo2)
+            && omemo->protocolsFor(session->peer()).testFlag(OmemoProtocol::Omemo2)
             && session->checkPeerCaps(feature());
     }
 
@@ -91,7 +92,7 @@ namespace XMPP { namespace Jingle { namespace SXE {
             return;
         }
         QDomDocument document;
-        auto wrapper = document.createElement(QStringLiteral("message"));
+        auto         wrapper = document.createElement(QStringLiteral("message"));
         wrapper.setAttribute(QStringLiteral("type"), QStringLiteral("chat"));
         wrapper.setAttribute(QStringLiteral("to"), session->peer().full());
         document.appendChild(wrapper);
@@ -100,17 +101,17 @@ namespace XMPP { namespace Jingle { namespace SXE {
         // Explicit OMEMO 2 disables legacy fallback; never encrypt transient edits to our other devices.
         operation.options.insert(QStringLiteral("omemoProtocol"), QStringLiteral("omemo2"));
         operation.options.insert(QStringLiteral("omemoOwnDevices"), false);
-        complete(encryption->encrypt(wrapper, operation), encryption, receiver, done,
-                 QStringLiteral("encrypted"), wireProfile());
+        complete(encryption->encrypt(wrapper, operation), encryption, receiver, done, QStringLiteral("encrypted"),
+                 wireProfile());
     }
 
     void SxeOmemo::unprotect(Session *session, const Jid &from, const QDomElement &message, QObject *receiver,
-                            const Done &done)
+                             const Done &done)
     {
-        auto *encryption = session->encryptionSession();
+        auto       *encryption = session->encryptionSession();
         QDomElement encrypted;
         for (auto child = message.firstChildElement(QStringLiteral("encrypted")); !child.isNull();
-             child = child.nextSiblingElement(QStringLiteral("encrypted"))) {
+             child      = child.nextSiblingElement(QStringLiteral("encrypted"))) {
             if (child.namespaceURI() != wireProfile())
                 continue;
             if (!encrypted.isNull()) {
@@ -124,13 +125,13 @@ namespace XMPP { namespace Jingle { namespace SXE {
             return;
         }
         QDomDocument document;
-        auto wrapper = document.createElement(QStringLiteral("message"));
+        auto         wrapper = document.createElement(QStringLiteral("message"));
         wrapper.setAttribute(QStringLiteral("type"), QStringLiteral("chat"));
         wrapper.setAttribute(QStringLiteral("from"), from.full());
         wrapper.setAttribute(QStringLiteral("to"), session->manager()->client()->jid().full());
         document.appendChild(wrapper);
         wrapper.appendChild(document.importNode(encrypted, true));
-        complete(encryption->decrypt(wrapper), encryption, receiver, done,
-                 QStringLiteral("sxe"), QStringLiteral("urn:xmpp:sxe:0"));
+        complete(encryption->decrypt(wrapper), encryption, receiver, done, QStringLiteral("sxe"),
+                 QStringLiteral("urn:xmpp:sxe:0"));
     }
 }}}

@@ -73,24 +73,40 @@ public:
     static QString legacyDevicesNode();
     static QString legacyBundleNode(uint32_t deviceId);
 
-    QString           id() const override;
-    QString           name() const override;
-    Capabilities      capabilities() const override;
+    /** Identifies the ciphertext independently of its stanza envelope. */
+    static QString ciphertextFingerprint(const QDomElement &message);
+
+    QString               id() const override;
+    QString               name() const override;
+    Capabilities          capabilities() const override;
     GroupchatRequirements groupchatRequirements() const override;
-    EncryptedSession *startSession(Capabilities caps, const EncryptionContext &context) override;
-    Features          features() const override;
-    bool              canDecrypt(const QDomElement &stanza) const override;
-    Availability      availability(const Jid &peer) const override;
-    EncryptionJob    *prepareDecryptionRecovery(const EncryptionMetadata &metadata) override;
-    EncryptionJob    *recoverDecryption(const EncryptionMetadata &metadata) override;
+    EncryptedSession     *startSession(Capabilities caps, const EncryptionContext &context) override;
+    Features              features() const override;
+    bool                  canDecrypt(const QDomElement &stanza) const override;
+    Availability          availability(const Jid &peer) const override;
+    EncryptionJob        *prepareDecryptionRecovery(const EncryptionMetadata &metadata) override;
+    EncryptionJob        *recoverDecryption(const EncryptionMetadata &metadata) override;
 
     /** Wire profiles usable with the currently available QCA provider. */
     OmemoProtocols supportedProtocols() const;
+    enum class ProfileState {
+        ServerUnknown,
+        LocalUnavailable,
+        ServerUnsupported,
+        NeedsSetup,
+        Initializing,
+        Ready,
+        PublicationError
+    };
+    Q_ENUM(ProfileState)
+    ProfileState   profileState(OmemoProtocol protocol) const;
+    OmemoProtocols readyProtocols() const;
     /** Protocols advertised by a concrete online resource's cached disco info and usable locally. */
     OmemoProtocols protocolsFor(const Jid &fullJid) const;
-    /** Prefer OMEMO 2 when a resource advertises both profiles. */
+    /** Preferred ready profile for sending to an online resource. */
     std::optional<OmemoProtocol> preferredProtocolFor(const Jid &fullJid) const;
 
+    /** Local key material is available, independently of PEP publication. */
     bool       isReady() const;
     uint32_t   ownDeviceId() const;
     QByteArray ownIdentityKey() const;
@@ -108,29 +124,35 @@ public:
     int  minimumEnvelopeSize() const;
     void setMinimumEnvelopeSize(int bytes);
 
-    /** Generate local identity/prekeys if needed and publish both wire profiles. */
+    /**
+     * Generate local identity/prekeys if needed and publish each supported profile
+     * independently. The aggregate job fails if any profile fails, after all
+     * operations finish. Metadata details include successfulProfiles (QStringList)
+     * and profileErrors (QVariantMap), keyed by wire-profile name.
+     */
     EncryptionJob *setUp(const QString &deviceLabel = {});
 
-    /** Refresh a PEP device list for the selected wire profile. */
+    /** Refresh a PEP device list and optionally learn the bundle identities without creating sessions. */
     EncryptionJob *refreshDevices(const Jid &owner, OmemoProtocol protocol, bool fetchBundles = false);
     /** OMEMO 2 compatibility overload. */
     EncryptionJob *refreshDevices(const Jid &owner, bool fetchBundles = false);
 
     /** Fetch one bundle and optionally build/update its protocol-specific session. */
-    EncryptionJob *refreshBundle(const Jid &owner, uint32_t deviceId, OmemoProtocol protocol, bool buildSession = true);
+    EncryptionJob *refreshBundle(const Jid &owner, uint32_t deviceId, OmemoProtocol protocol,
+                                 bool buildSession = false);
     /** OMEMO 2 compatibility overload. */
-    EncryptionJob *refreshBundle(const Jid &owner, uint32_t deviceId, bool buildSession = true);
+    EncryptionJob *refreshBundle(const Jid &owner, uint32_t deviceId, bool buildSession = false);
 
     EncryptionJob *publishOwnBundle(OmemoProtocol protocol);
     EncryptionJob *publishOwnDevice(OmemoProtocol protocol);
-    /** Publish both OMEMO 2 and legacy representations. */
+    /** Publish all supported profiles independently, with aggregate metadata as in setUp(). */
     EncryptionJob *publishOwnBundle();
     EncryptionJob *publishOwnDevice();
 
     /**
      * Check the account's OMEMO 2 PEP device list and bundles.  A broken
-     * bundle of the current device is republished; a broken bundle belonging
-     * to another device is retracted and its device id is retired.
+     * bundle of the current device is republished. A device whose bundles
+     * are confirmed missing in both profiles is removed from the device lists.
      */
     EncryptionJob *sanitizeOwnPep();
 
@@ -184,6 +206,7 @@ public:
 
 signals:
     void readyChanged(bool ready);
+    void profileStateChanged(XMPP::OmemoProtocol protocol);
     void deviceChanged(const XMPP::Jid &owner, uint32_t deviceId);
     void deviceRemoved(const XMPP::Jid &owner, uint32_t deviceId);
     void trustChanged(const XMPP::Jid &owner, const QByteArray &identityKey, XMPP::EncryptionTrustLevel level);
@@ -192,8 +215,6 @@ signals:
 private:
     EncryptionJob *sendProtocolMessage(const Jid &recipient, uint32_t deviceId, OmemoProtocol protocol,
                                        bool requireKeyExchange);
-    void           retireDeadOwnDevice(EncryptionJob *job, const QString &ownBare, uint32_t deviceId,
-                                       const std::function<void()> &next);
 
     friend class OmemoEncryptedSession;
     class Private;

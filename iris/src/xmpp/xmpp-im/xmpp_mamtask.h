@@ -47,6 +47,7 @@ public:
     MAMTask &operator=(const MAMTask &) = delete;
     ~MAMTask();
 
+    /** Keep the owner document when retaining results after this task is deleted. */
     const QList<QDomElement> &archive() const;
 
     // By default, every result is retained in archive(). Disable buffering

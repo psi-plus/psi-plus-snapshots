@@ -51,6 +51,11 @@ public:
         QByteArray publicIdentityKey;
         uint32_t   latestSignedPreKeyId = 1;
         uint32_t   latestPreKeyId       = 1;
+
+        OmemoProtocols registeredProtocols;
+        // A first publication might have reached PEP even if its IQ result was lost. Old stores
+        // have no registration metadata, so their existing id must also be treated as possibly used.
+        OmemoProtocols registrationAttempts = OmemoProtocol::Omemo2 | OmemoProtocol::Legacy;
     };
 
     /**

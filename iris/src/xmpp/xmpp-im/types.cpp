@@ -746,7 +746,7 @@ public:
     QString          occupantId; // XEP-0421, untrusted until room disco
     bool             hasMUCUser = false;
 
-    bool spooled = false, wasEncrypted = false;
+    bool                       spooled = false, wasEncrypted = false;
     Message::DecryptionFailure decryptionFailure = Message::DecryptionFailure::None;
 
     // XEP-0280 Message Carbons

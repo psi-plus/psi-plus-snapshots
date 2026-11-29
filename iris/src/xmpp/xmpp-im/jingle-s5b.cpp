@@ -398,8 +398,8 @@ namespace XMPP { namespace Jingle { namespace S5B {
                         return;
                     }
                     state = Candidate::Discarded;
-                    qDebug() << "failed to connect: " << toString() << "socks client" << socksClient
-                             << "error" << error;
+                    qDebug() << "failed to connect: " << toString() << "socks client" << socksClient << "error"
+                             << error;
                     callback(false);
                 });
                 timeout->start();
@@ -775,8 +775,8 @@ namespace XMPP { namespace Jingle { namespace S5B {
                 if (it != localCandidates.end() && it->second.state() == Candidate::Probing) {
                     auto &c  = it->second;
                     auto  sh = query->proxyInfo();
-                    qDebug() << "S5B proxy streamhost result" << j.full() << "success" << query->success()
-                             << "host" << sh.host() << "port" << sh.port();
+                    qDebug() << "S5B proxy streamhost result" << j.full() << "success" << query->success() << "host"
+                             << sh.host() << "port" << sh.port();
                     if (query->success() && !sh.host().isEmpty() && sh.port()) {
                         // it can be discarded by this moment (e.g. got success on a higher priority
                         // candidate). so we have to check.
@@ -806,8 +806,8 @@ namespace XMPP { namespace Jingle { namespace S5B {
 
         void discoS5BProxy()
         {
-            auto m     = static_cast<Manager *>(q->_pad->manager());
-            Jid  proxy = m->userProxy();
+            auto m                   = static_cast<Manager *>(q->_pad->manager());
+            Jid  proxy               = m->userProxy();
             proxyDiscoveryInProgress = true;
             qDebug() << "S5B proxy discovery started on account server"
                      << q->_pad->session()->manager()->client()->jid().domain()

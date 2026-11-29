@@ -111,9 +111,9 @@ namespace XMPP { namespace Jingle {
         virtual SetDescError setRemoteAnswer(const QDomElement &description) = 0;
         // Content-level extensions are validated after description/transport
         // parsing. Applications retain only the extension data they need.
-        virtual bool         setRemoteContentExtensions(const QDomElement &) { return true; }
-        virtual QDomElement  makeLocalOffer()                                = 0;
-        virtual QDomElement  makeLocalAnswer()                               = 0;
+        virtual bool        setRemoteContentExtensions(const QDomElement &) { return true; }
+        virtual QDomElement makeLocalOffer()  = 0;
+        virtual QDomElement makeLocalAnswer() = 0;
 
         /**
          * Process advisory application parameters from description-info.
@@ -218,7 +218,7 @@ namespace XMPP { namespace Jingle {
 
         // The session supplies the default; a content may override it before
         // preparation. The application chooses how to satisfy its own policy.
-        bool setEncryptionPolicy(std::optional<EncryptionPolicy> policy);
+        bool             setEncryptionPolicy(std::optional<EncryptionPolicy> policy);
         EncryptionPolicy encryptionPolicy() const;
         // Compatibility with an already negotiated physical association.
         // Initial grouping still uses allowsSharedTransport().
@@ -395,7 +395,7 @@ namespace XMPP { namespace Jingle {
     private:
         friend class Session;
         std::optional<EncryptionPolicy> encryptionPolicy_;
-        bool encryptionPolicyLocked_ = false;
+        bool                            encryptionPolicyLocked_ = false;
         // After the losing IQ and winning group update settle.
         bool retryContentAdd();
         friend class ConnectionWaiter;

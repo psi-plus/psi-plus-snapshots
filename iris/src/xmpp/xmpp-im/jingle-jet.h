@@ -12,15 +12,15 @@
 #define JINGLE_JET_H
 
 #include <iris/iris_export.h>
-#include <iris/xmpp-im/jingle-session.h>
 #include <iris/xmpp-im/jingle-connection.h>
+#include <iris/xmpp-im/jingle-session.h>
 #include <iris/xmpp-im/jingle.h>
 
 #include <QByteArray>
 #include <QDomDocument>
 #include <QHash>
-#include <QPointer>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 
 #include <functional>
@@ -78,10 +78,10 @@ namespace XMPP { namespace Jingle { namespace JET {
         explicit Manager(XMPP::Jingle::Manager *jingle);
         ~Manager() override;
 
-        bool registerKeyTransport(KeyTransport *transport);
-        void unregisterKeyTransport(KeyTransport *transport);
+        bool        registerKeyTransport(KeyTransport *transport);
+        void        unregisterKeyTransport(KeyTransport *transport);
         QStringList discoFeatures() const;
-        Pad *pad(Session *session);
+        Pad        *pad(Session *session);
 
     signals:
         void keyTransportRemoved(const QString &methodId);
@@ -102,8 +102,8 @@ namespace XMPP { namespace Jingle { namespace JET {
         Pad(Manager *manager, Session *session);
         ~Pad() override;
 
-        Manager *manager() const { return manager_; }
-        Session *session() const { return session_; }
+        Manager    *manager() const { return manager_; }
+        Session    *session() const { return session_; }
         Protection *createProtection(QObject *owner, const QString &contentName);
 
         using Done = KeyTransport::Done;
@@ -112,7 +112,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         void prepareIncoming(const QDomElement &security, const QString &contentName, const Done &done);
 
     private:
-        KeyTransport *outgoingKeyTransport() const;
+        KeyTransport     *outgoingKeyTransport() const;
         QPointer<Manager> manager_;
         QPointer<Session> session_;
     };
@@ -136,7 +136,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         bool encrypted() const { return secret_.has_value(); }
         bool authenticated() const;
 
-        QDomElement outgoingSecurity(QDomDocument *document) const;
+        QDomElement                   outgoingSecurity(QDomDocument *document) const;
         XMPP::Jingle::Connection::Ptr wrap(XMPP::Jingle::Connection::Ptr raw, bool sending, quint64 plainSize);
 
     signals:
@@ -145,20 +145,20 @@ namespace XMPP { namespace Jingle { namespace JET {
     private:
         void complete(const std::optional<ProtectedSecret> &secret, const QString &error);
 
-        QPointer<Pad> pad_;
-        QString contentName_;
-        QDomDocument document_;
-        QDomElement incomingSecurity_;
+        QPointer<Pad>                  pad_;
+        QString                        contentName_;
+        QDomDocument                   document_;
+        QDomElement                    incomingSecurity_;
         std::optional<ProtectedSecret> secret_;
-        QPointer<QObject> activeConnection_;
-        Done done_;
-        bool preparing_ = false;
-        bool prepared_ = false;
-        bool outgoing_ = false;
-        EncryptionPolicy policy_ = EncryptionPolicy::Disabled;
-        bool connectionUsed_ = false; // GCM key/IV must never encrypt a second stream
-        QMetaObject::Connection removed_;
-        QMetaObject::Connection providerDestroyed_;
+        QPointer<QObject>              activeConnection_;
+        Done                           done_;
+        bool                           preparing_      = false;
+        bool                           prepared_       = false;
+        bool                           outgoing_       = false;
+        EncryptionPolicy               policy_         = EncryptionPolicy::Disabled;
+        bool                           connectionUsed_ = false; // GCM key/IV must never encrypt a second stream
+        QMetaObject::Connection        removed_;
+        QMetaObject::Connection        providerDestroyed_;
     };
 
 }}} // namespace XMPP::Jingle::JET

@@ -11,11 +11,12 @@ void exerciseHostOwnedIncomingSessions(Endpoint &alice, Endpoint &bob)
 {
     QStringList received;
     int         failures = 0;
-    QObject::connect(&bob.client, &Client::messageReceived, &bob.client, [&](const Message &m) {
+    QObject     observation;
+    QObject::connect(&bob.client, &Client::messageReceived, &observation, [&](const Message &m) {
         if (m.type() == Message::Type::Chat)
             received.append(m.body());
     });
-    QObject::connect(&bob.client, &Client::stanzaDecryptionFailed, &bob.client,
+    QObject::connect(&bob.client, &Client::stanzaDecryptionFailed, &observation,
                      [&](const QString &, const Jid &, EncryptionJob::Error, const QString &,
                          const EncryptionMetadata &) { ++failures; });
 
@@ -79,7 +80,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
 
     const auto encryptMessage = [&]() {
         QDomDocument doc;
-        auto stanza = doc.createElement(QStringLiteral("message"));
+        auto         stanza = doc.createElement(QStringLiteral("message"));
         stanza.setAttribute(QStringLiteral("type"), QStringLiteral("groupchat"));
         stanza.setAttribute(QStringLiteral("from"), alice.jid.full());
         stanza.setAttribute(QStringLiteral("to"), room.bare());
@@ -90,8 +91,8 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
 
         EncryptionContext send;
         send.recipients = { bob.jid.bare() };
-        auto *session = alice.client.encryptionManager()->startSession(OmemoEncryption::methodId(),
-                                                                       EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, send);
+        auto *session   = alice.client.encryptionManager()->startSession(
+            OmemoEncryption::methodId(), EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, send);
         check(session != nullptr, "Cannot create OMEMO sender session");
         auto *job = session->encrypt(stanza);
         session->close();
@@ -101,7 +102,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
               "Groupchat encryption did not select OMEMO 2 automatically");
 
         QDomDocument incomingDoc;
-        auto incoming = incomingDoc.importNode(job->stanza(), true).toElement();
+        auto         incoming = incomingDoc.importNode(job->stanza(), true).toElement();
         incomingDoc.appendChild(incoming);
         incoming.setAttribute(QStringLiteral("from"), occupant.full());
         incoming.setAttribute(QStringLiteral("to"), bob.jid.full());
@@ -109,7 +110,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     };
 
     QDomDocument incomingDoc = encryptMessage();
-    auto incoming = incomingDoc.documentElement();
+    auto         incoming    = incomingDoc.documentElement();
     const auto   decrypt     = [&](const QDomElement &stanza, const EncryptionContext &context) {
         auto *session = bob.client.encryptionManager()->startSession(OmemoEncryption::methodId(),
                                                                            EncryptionMethod::XmppStanza, context);
@@ -130,11 +131,11 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
               && opened->stanza().attribute(QStringLiteral("from")) == occupant.full()
               && opened->stanza().attribute(QStringLiteral("to")) == bob.jid.full()
               && opened->stanza().firstChildElement(QStringLiteral("body")).text()
-                     == QStringLiteral("Private MUC message"),
+                  == QStringLiteral("Private MUC message"),
           "MUC identity, original addresses or decrypted body were not preserved");
 
     auto wrongRoomDoc = encryptMessage();
-    auto wrongRoom = wrongRoomDoc.documentElement();
+    auto wrongRoom    = wrongRoomDoc.documentElement();
     wrongRoom.setAttribute(QStringLiteral("from"), QStringLiteral("other@conference.example.test/Alice"));
     auto *roomAttack = decrypt(wrongRoom, receive);
     check(!roomAttack->success() && roomAttack->error() == EncryptionJob::Error::AuthenticationFailed,
@@ -144,30 +145,30 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     // Use the historical muc#user identity, not the current nick mapping.
     check(bob.client.groupChatJoin(room.domain(), room.node(), QStringLiteral("Bob")), "Could not join test MUC");
     QDomDocument presenceDoc;
-    auto presence = presenceDoc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
+    auto         presence = presenceDoc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
     presenceDoc.appendChild(presence);
     presence.setAttribute(QStringLiteral("from"), room.bare() + QStringLiteral("/Bob"));
-    auto presenceUser = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"),
-                                                     QStringLiteral("x"));
-    auto selfItem = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"),
-                                                 QStringLiteral("item"));
+    auto presenceUser
+        = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
+    auto selfItem
+        = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("item"));
     selfItem.setAttribute(QStringLiteral("jid"), bob.jid.full());
     selfItem.setAttribute(QStringLiteral("affiliation"), QStringLiteral("member"));
     selfItem.setAttribute(QStringLiteral("role"), QStringLiteral("participant"));
     presenceUser.appendChild(selfItem);
-    auto selfStatus = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"),
-                                                   QStringLiteral("status"));
+    auto selfStatus
+        = presenceDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("status"));
     selfStatus.setAttribute(QStringLiteral("code"), QStringLiteral("110"));
     presenceUser.appendChild(selfStatus);
     presence.appendChild(presenceUser);
     bob.stream.inject(presence);
 
     auto delayedDoc = encryptMessage();
-    auto delayed = delayedDoc.documentElement();
-    auto historyUser = delayedDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"),
-                                                   QStringLiteral("x"));
-    auto historyItem = delayedDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"),
-                                                   QStringLiteral("item"));
+    auto delayed    = delayedDoc.documentElement();
+    auto historyUser
+        = delayedDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
+    auto historyItem
+        = delayedDoc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("item"));
     historyItem.setAttribute(QStringLiteral("jid"), alice.jid.bare());
     historyUser.appendChild(historyItem);
     delayed.appendChild(historyUser);
@@ -177,7 +178,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     delayed.appendChild(delay);
 
     QObject observation;
-    bool receivedHistory = false;
+    bool    receivedHistory = false;
     QObject::connect(&bob.client, &Client::messageReceived, &observation, [&](const Message &message) {
         const auto *metadata = bob.client.currentEncryptionMetadata();
         if (message.type() == Message::Type::Groupchat && message.from() == occupant) {
@@ -193,14 +194,13 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     // A historical message not encrypted for this device must retain its
     // sender, time and ID, but must not expose an unauthenticated fallback body.
     auto missingKeyDoc = encryptMessage();
-    auto missingKey = missingKeyDoc.documentElement();
+    auto missingKey    = missingKeyDoc.documentElement();
     missingKey.setAttribute(QStringLiteral("id"), QStringLiteral("unavailable-history"));
     missingKey.appendChild(missingKeyDoc.importNode(historyUser, true));
     missingKey.appendChild(missingKeyDoc.importNode(delay, true));
-    auto header = missingKey.firstChildElement(QStringLiteral("encrypted"))
-                          .firstChildElement(QStringLiteral("header"));
+    auto header = missingKey.firstChildElement(QStringLiteral("encrypted")).firstChildElement(QStringLiteral("header"));
     for (auto keys = header.firstChildElement(QStringLiteral("keys")); !keys.isNull();
-         keys = header.firstChildElement(QStringLiteral("keys")))
+         keys      = header.firstChildElement(QStringLiteral("keys")))
         header.removeChild(keys);
     auto fallback = missingKeyDoc.createElement(QStringLiteral("body"));
     fallback.appendChild(missingKeyDoc.createTextNode(QStringLiteral("untrusted fallback")));
@@ -221,7 +221,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     // history. The host must still get a chance to restore cached plaintext.
     // This fixture has no history cache, so actual decryption must fail.
     auto noIdentityDoc = encryptMessage();
-    auto noIdentity = noIdentityDoc.documentElement();
+    auto noIdentity    = noIdentityDoc.documentElement();
     noIdentity.setAttribute(QStringLiteral("id"), QStringLiteral("history-without-real-jid"));
     noIdentity.appendChild(noIdentityDoc.importNode(delay, true));
     bool missingIdentityFailed = false;
@@ -234,8 +234,7 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     bob.stream.inject(noIdentity);
     for (int i = 0; i < 30 && !missingIdentityFailed; ++i)
         pump(alice, bob);
-    check(bob.incomingHandled == handledBeforeReplay + 1,
-          "Missing historical JID prevented the host's history lookup");
+    check(bob.incomingHandled == handledBeforeReplay + 1, "Missing historical JID prevented the host's history lookup");
     check(missingIdentityFailed, "Historical decryption without a real sender must fail closed");
 
     qInfo("OMEMO 2 authenticated MUC sender, room binding and join history passed");
@@ -243,17 +242,17 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
 
 void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
 {
-    const Jid room(QStringLiteral("garden@conference.example.test"));
+    const Jid     room(QStringLiteral("garden@conference.example.test"));
     const QString nick(QStringLiteral("Alice"));
     const QString selfOccupant = room.full() + QLatin1Char('/') + nick;
 
     check(alice.client.groupChatJoin(room.domain(), room.node(), nick), "Could not join test MUC");
 
     QDomDocument doc;
-    auto presence = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
+    auto         presence = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
     presence.setAttribute(QStringLiteral("from"), selfOccupant);
     doc.appendChild(presence);
-    auto x = doc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
+    auto x    = doc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
     auto item = doc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("item"));
     item.setAttribute(QStringLiteral("jid"), alice.jid.full());
     item.setAttribute(QStringLiteral("affiliation"), QStringLiteral("member"));
@@ -262,20 +261,22 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     presence.appendChild(x);
     alice.stream.inject(presence);
 
-    int ownMessages = 0;
+    int ownMessages        = 0;
     int decryptionFailures = 0;
     QObject::connect(&alice.client, &Client::stanzaDecryptionFailed, &alice.client,
                      [&](const QString &, const Jid &, EncryptionJob::Error, const QString &,
                          const EncryptionMetadata &) { ++decryptionFailures; });
     QString receivedBody;
     QString receivedArchiveId;
-    bool wasEncrypted = false;
+    bool    wasEncrypted = false;
+    bool    spooled      = false;
     QObject::connect(&alice.client, &Client::messageReceived, &alice.client, [&](const Message &m) {
         if (m.type() == Message::Type::Groupchat) {
             ++ownMessages;
-            receivedBody = m.body();
+            receivedBody      = m.body();
             receivedArchiveId = m.stanzaId(room).id;
-            wasEncrypted = m.wasEncrypted();
+            wasEncrypted      = m.wasEncrypted();
+            spooled           = m.spooled();
         }
     });
 
@@ -302,7 +303,7 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     check(ownMessages == 0, "Local send completed before the room confirmed delivery");
 
     QDomDocument echoed;
-    auto stanza = echoed.importNode(captured.documentElement(), true).toElement();
+    auto         stanza = echoed.importNode(captured.documentElement(), true).toElement();
     echoed.appendChild(stanza);
     stanza.setAttribute(QStringLiteral("from"), selfOccupant);
     stanza.setAttribute(QStringLiteral("to"), alice.jid.full());
@@ -311,9 +312,18 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     archiveId.setAttribute(QStringLiteral("id"), QStringLiteral("room-archive-id"));
     stanza.appendChild(archiveId);
 
+    QDomDocument history;
+    auto         replay = history.importNode(stanza, true).toElement();
+    history.appendChild(replay);
+    auto delay = history.createElementNS(QStringLiteral("urn:xmpp:delay"), QStringLiteral("delay"));
+    delay.setAttribute(QStringLiteral("from"), room.bare());
+    delay.setAttribute(QStringLiteral("stamp"), QStringLiteral("2026-10-18T10:00:01Z"));
+    replay.appendChild(delay);
+    replay.appendChild(history.importNode(x, true));
+
     // A different occupant with the same ID must not consume the echo.
     QDomDocument foreign;
-    auto other = foreign.importNode(stanza, true).toElement();
+    auto         other = foreign.importNode(stanza, true).toElement();
     foreign.appendChild(other);
     other.setAttribute(QStringLiteral("from"), room.bare() + QStringLiteral("/Other"));
     alice.stream.inject(other);
@@ -321,7 +331,7 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
 
     // An unknown ID from our own occupant is not a pending echo either.
     QDomDocument unknown;
-    auto unknownId = unknown.importNode(stanza, true).toElement();
+    auto         unknownId = unknown.importNode(stanza, true).toElement();
     unknown.appendChild(unknownId);
     unknownId.setAttribute(QStringLiteral("id"), QStringLiteral("unknown-id"));
     alice.stream.inject(unknownId);
@@ -330,19 +340,42 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     const int failuresBeforeEcho = decryptionFailures;
 
     // Reconcile the locally generated plaintext without comparing ciphertext.
-    auto payload = stanza.firstChildElement(QStringLiteral("encrypted"))
-                       .firstChildElement(QStringLiteral("payload"));
+    auto payload = stanza.firstChildElement(QStringLiteral("encrypted")).firstChildElement(QStringLiteral("payload"));
     check(!payload.isNull(), "Missing encrypted payload");
     payload.appendChild(echoed.createTextNode(QStringLiteral("changed")));
     alice.stream.inject(stanza);
     check(ownMessages == 1 && receivedBody == QStringLiteral("A protected groupchat message") && wasEncrypted
-              && receivedArchiveId == QStringLiteral("room-archive-id")
-              && decryptionFailures == failuresBeforeEcho,
+              && receivedArchiveId == QStringLiteral("room-archive-id") && decryptionFailures == failuresBeforeEcho,
           "The outgoing OMEMO MUC echo was not delivered with the room's archive ID");
 
     alice.stream.inject(stanza);
     check(ownMessages == 1 && decryptionFailures == failuresBeforeEcho,
           "A duplicate OMEMO MUC self echo was shown or reported as a decryption error");
+
+    // A room rejoin can deliver our own ciphertext as join history even
+    // when the application has no persistent room history.
+    alice.client.groupChatLeave(room.domain(), room.node());
+    presence.setAttribute(QStringLiteral("type"), QStringLiteral("unavailable"));
+    alice.stream.inject(presence);
+    check(alice.client.groupChatJoin(room.domain(), room.node(), nick), "Could not rejoin test MUC");
+    presence.removeAttribute(QStringLiteral("type"));
+    alice.stream.inject(presence);
+    const auto encryption = replay.firstChildElement(QStringLiteral("encryption"));
+    replay.removeChild(encryption); // Join history can omit the EME marker.
+    alice.stream.inject(replay);
+    check(ownMessages == 2 && receivedBody == outgoing.body() && wasEncrypted && spooled
+              && decryptionFailures == failuresBeforeEcho,
+          "Join history did not restore the confirmed OMEMO MUC self echo");
+    replay.removeChild(replay.firstChildElement(QStringLiteral("stanza-id")));
+    replay.removeAttribute(QStringLiteral("to"));
+    const auto archived = alice.client.archivedGroupchatEcho(replay, QStringLiteral("room-archive-id"));
+    check(archived.documentElement().firstChildElement(QStringLiteral("body")).text() == outgoing.body(),
+          "MAM did not restore the confirmed OMEMO MUC self echo without a forwarded stanza ID");
+    check(alice.client.archivedGroupchatEcho(replay, QStringLiteral("different-room-id")).isNull(),
+          "An unrelated archive result reused a confirmed OMEMO MUC self echo");
+    stanza.removeChild(archiveId);
+    check(alice.client.archivedGroupchatEcho(stanza, QStringLiteral("room-archive-id")).isNull(),
+          "Changed ciphertext reused a confirmed OMEMO MUC self echo");
     onStanza = {};
     qInfo("OMEMO 2 MUC self echo reconciliation passed");
 }
@@ -360,12 +393,12 @@ void exerciseGroupchatTrustDiscovery()
     sender.omemo->setNewIdentityTrustLevel(EncryptionTrustLevel::Undecided);
     sender.omemo->setAcceptedSessionBuildingTrustLevels(EncryptionTrustLevel::ManuallyTrusted);
     const Jid room(QStringLiteral("trust@conference.example.test"));
-    Message message(room);
+    Message   message(room);
     message.setType(Message::Type::Groupchat);
     message.setBody(QStringLiteral("Trust discovery"));
     EncryptionContext context;
     context.recipients = { first.jid.bare(), second.jid.bare() };
-    auto *session = sender.client.encryptionManager()->startSession(
+    auto *session      = sender.client.encryptionManager()->startSession(
         OmemoEncryption::methodId(), EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, context);
     check(session != nullptr, "Cannot create groupchat trust test session");
     auto *job = wait(session->encrypt(message.toStanza(&sender.client.stream()).element()), sender, first);
@@ -399,12 +432,12 @@ void exerciseAbsentMemberWithoutDevices()
         check(job->success(), "OMEMO setup for absent member test failed");
     }
     const Jid absent(QStringLiteral("no-devices@example.test"));
-    Message message(Jid(QStringLiteral("absent@conference.example.test")));
+    Message   message(Jid(QStringLiteral("absent@conference.example.test")));
     message.setType(Message::Type::Groupchat);
     message.setBody(QStringLiteral("Members can still communicate"));
     EncryptionContext context;
     context.recipients = { receiver.jid.bare(), absent };
-    auto *session = sender.client.encryptionManager()->startSession(
+    auto *session      = sender.client.encryptionManager()->startSession(
         OmemoEncryption::methodId(), EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, {});
     check(session != nullptr, "Cannot create absent member test session");
     const auto encrypt = [&](const EncryptionContext &operation) {
@@ -419,12 +452,13 @@ void exerciseAbsentMemberWithoutDevices()
     job = encrypt(context);
     check(job->success(), "Absent member without devices prevented room encryption");
     check(job->metadata().details.value(QStringLiteral("uncoveredRecipients")).toStringList()
-              == QStringList { absent.bare() }, "Partial coverage did not report exactly the absent member");
-    const auto header = job->stanza().firstChildElement(QStringLiteral("encrypted"))
-                            .firstChildElement(QStringLiteral("header"));
+              == QStringList { absent.bare() },
+          "Partial coverage did not report exactly the absent member");
+    const auto header
+        = job->stanza().firstChildElement(QStringLiteral("encrypted")).firstChildElement(QStringLiteral("header"));
     bool receiverCovered = false;
     for (auto keys = header.firstChildElement(QStringLiteral("keys")); !keys.isNull();
-         keys = keys.nextSiblingElement(QStringLiteral("keys"))) {
+         keys      = keys.nextSiblingElement(QStringLiteral("keys"))) {
         check(keys.attribute(QStringLiteral("jid")) != absent.bare(), "Unexpected key for absent member");
         if (keys.attribute(QStringLiteral("jid")) == receiver.jid.bare())
             receiverCovered = !keys.firstChildElement(QStringLiteral("key")).isNull();
@@ -432,7 +466,7 @@ void exerciseAbsentMemberWithoutDevices()
     check(receiverCovered, "An absent member with devices lost coverage");
 
     context.recipients = { absent };
-    job = encrypt(context);
+    job                = encrypt(context);
     check(!job->success() && job->error() == EncryptionJob::Error::NoRecipients,
           "A room with no reachable remote recipients must not send");
 
@@ -464,8 +498,8 @@ int main(int argc, char **argv)
     check(alice.omemo->capabilities().testFlag(EncryptionMethod::Groupchat) == modern,
           "Groupchat capability must depend on OMEMO 2 support");
     if (modern) {
-        check(alice.omemo->groupchatRequirements() == (EncryptionMethod::MembersOnly | EncryptionMethod::NonAnonymous
-                                                       | EncryptionMethod::MemberJids),
+        check(alice.omemo->groupchatRequirements()
+                  == (EncryptionMethod::MembersOnly | EncryptionMethod::NonAnonymous | EncryptionMethod::MemberJids),
               "Incorrect OMEMO groupchat requirements");
         exerciseHostOwnedIncomingSessions(alice, bob);
         exerciseMuc(alice, bob);

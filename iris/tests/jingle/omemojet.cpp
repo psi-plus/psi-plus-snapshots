@@ -67,10 +67,9 @@ struct Transfer {
 
 // Alice offers @a data to bob over IBB with the given policy; bob accepts.
 std::unique_ptr<Transfer> send(Endpoint &alice, Endpoint &bob, const QByteArray &data, bool preferred, bool required,
-                               const std::function<void(QDomElement &)> &tamper   = {},
-                               const QString                            &methodId = OmemoEncryption::methodId(),
-                               const FT::Range &range = {}, bool streaming = false, bool request = false,
-                               const QString &methodHint = {})
+                               const std::function<void(QDomElement &)> &tamper = {},
+                               const QString &methodId = OmemoEncryption::methodId(), const FT::Range &range = {},
+                               bool streaming = false, bool request = false, const QString &methodHint = {})
 {
     auto t    = std::make_unique<Transfer>();
     t->source = std::make_unique<QBuffer>();
@@ -115,8 +114,9 @@ std::unique_ptr<Transfer> send(Endpoint &alice, Endpoint &bob, const QByteArray 
                   "Jingle did not retain a method-specific encryption session");
     }
     t->session->setPreferredEncryptionMethod(methodHint);
-    t->session->setEncryptionPolicy(required ? J::EncryptionPolicy::Required
-        : (preferred ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
+    t->session->setEncryptionPolicy(required
+                                        ? J::EncryptionPolicy::Required
+                                        : (preferred ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
     auto *local = qobject_cast<FT::Application *>(
         t->session->newContent(FT::NS, request ? J::Origin::Responder : J::Origin::Initiator));
     local->setFile(file);
@@ -133,9 +133,9 @@ std::unique_ptr<Transfer> send(Endpoint &alice, Endpoint &bob, const QByteArray 
     auto configureReceiver = [raw, streaming](FT::Application *receiver, J::Session *session) {
         raw->receiving = receiver;
         QObject::connect(receiver, &FT::Application::stateChanged, raw->sink.get(), [raw, session](J::State state) {
-            raw->receivingState = state;
-            raw->receivingReason = raw->receiving->lastReason();
-            raw->receivingEncrypted = raw->receiving->isTransportEncrypted();
+            raw->receivingState         = state;
+            raw->receivingReason        = raw->receiving->lastReason();
+            raw->receivingEncrypted     = raw->receiving->isTransportEncrypted();
             raw->receiverAuthentication = session->peerAuthentication();
         });
         QObject::connect(receiver, &FT::Application::payloadVerified, raw->sink.get(), [raw, streaming]() {
@@ -149,7 +149,7 @@ std::unique_ptr<Transfer> send(Endpoint &alice, Endpoint &bob, const QByteArray 
             receiver->setReceiptDeferred();
             QObject::connect(receiver, &FT::Application::connectionReady, raw->sink.get(), [raw]() {
                 auto connection = raw->receiving->connection();
-                auto read = [raw, connection]() {
+                auto read       = [raw, connection]() {
                     const auto bytes = connection->readAll();
                     raw->sink->write(bytes);
                 };
@@ -157,10 +157,9 @@ std::unique_ptr<Transfer> send(Endpoint &alice, Endpoint &bob, const QByteArray 
                 read();
             });
         } else {
-            QObject::connect(receiver, &FT::Application::deviceRequested, raw->sink.get(),
-                             [raw](quint64, std::optional<quint64>) {
-                                 raw->receiving->setDevice(raw->sink.get(), false);
-                             });
+            QObject::connect(
+                receiver, &FT::Application::deviceRequested, raw->sink.get(),
+                [raw](quint64, std::optional<quint64>) { raw->receiving->setDevice(raw->sink.get(), false); });
         }
     };
     if (request)
@@ -212,14 +211,14 @@ int main(int argc, char **argv)
         check(setUp->success(), "OMEMO was not set up");
     }
     // Registering the encryption method automatically installs all Jingle adapters.
-    auto *manager = alice.client.jingleManager();
+    auto *manager  = alice.client.jingleManager();
     auto *registry = alice.client.encryptionManager();
     check(manager->dtlsVerification() && bob.client.jingleManager()->dtlsVerification()
               && (!alice.omemo->supportedProtocols().testFlag(OmemoProtocol::Omemo2)
                   || manager->discoFeatures().contains(J::SXE::SxeOmemo::feature())),
           "OMEMO registration did not install Jingle adapters");
-    const auto features = manager->discoFeatures();
-    auto *verification = manager->dtlsVerification();
+    const auto features     = manager->discoFeatures();
+    auto      *verification = manager->dtlsVerification();
     check(!registry->registerMethod(alice.omemo) && manager->dtlsVerification() == verification
               && manager->discoFeatures() == features,
           "Duplicate method registration changed Jingle adapters");
@@ -229,8 +228,7 @@ int main(int argc, char **argv)
     check(!manager->dtlsVerification() && !manager->discoFeatures().contains(J::SXE::SxeOmemo::feature())
               && !manager->discoFeatures().contains(J::JetOmemo::ns()),
           "Jingle adapters survived method unregistration");
-    check(registry->registerMethod(alice.omemo) && manager->dtlsVerification()
-              && manager->discoFeatures() == features,
+    check(registry->registerMethod(alice.omemo) && manager->dtlsVerification() && manager->discoFeatures() == features,
           "Re-registering OMEMO did not restore Jingle adapters");
     if (!alice.client.jingleManager()->discoFeatures().contains(J::JetOmemo::ns())) {
         qInfo("JET-OMEMO tests skipped: no legacy OMEMO or AES-GCM/CTR in QCA");
@@ -264,8 +262,7 @@ int main(int argc, char **argv)
         // A publication policy does not pin its chat encryption method.
         // An unavailable hint is not a reason to fail or send plaintext when
         // the peer supports another authenticated method.
-        t = send(alice, bob, data, true, true, {}, QString(), {}, false, false,
-                 QStringLiteral("unavailable-method"));
+        t = send(alice, bob, data, true, true, {}, QString(), {}, false, false, QStringLiteral("unavailable-method"));
         check(t->offered && t->security && t->receivingEncrypted && t->sink->data() == data,
               "automatic JET selection failed with an unavailable method hint");
 
@@ -273,27 +270,29 @@ int main(int argc, char **argv)
         // the receiver consumes bytes directly and defers its receipt.
         const FT::Range range(1234, 4567);
         t = send(alice, bob, data, true, true, {}, OmemoEncryption::methodId(), range, true, true);
-        check(t->verified && t->deferred && t->sink->data() == data.mid(1234, 4567)
-                  && t->wire.size() == 4567 + 16 && t->receivingEncrypted,
+        check(t->verified && t->deferred && t->sink->data() == data.mid(1234, 4567) && t->wire.size() == 4567 + 16
+                  && t->receivingEncrypted,
               "encrypted streaming range or deferred receipt failed");
         const FT::Range tail(91234, 0);
         t = send(alice, bob, data, true, true, {}, OmemoEncryption::methodId(), tail, true, true);
-        check(t->verified && t->sink->data() == data.mid(91234)
-                  && t->wire.size() == data.size() - 91234 + 16,
+        check(t->verified && t->sink->data() == data.mid(91234) && t->wire.size() == data.size() - 91234 + 16,
               "encrypted range to end of file failed");
 
         // A tampered requested range must not be verified or release a receipt.
-        t = send(alice, bob, data, true, true, [](QDomElement &stanza) {
-            auto ibb = stanza.firstChildElement(QStringLiteral("data"));
-            if (ibb.namespaceURI() != IbbNs || ibb.attribute(QStringLiteral("seq")) != QLatin1String("0"))
-                return;
-            auto bytes = QByteArray::fromBase64(ibb.text().toLatin1());
-            if (!bytes.isEmpty()) {
-                bytes[0] = char(bytes[0] ^ 1);
-                auto text = ibb.firstChild().toText();
-                text.setData(QString::fromLatin1(bytes.toBase64()));
-            }
-        }, OmemoEncryption::methodId(), range, true, true);
+        t = send(
+            alice, bob, data, true, true,
+            [](QDomElement &stanza) {
+                auto ibb = stanza.firstChildElement(QStringLiteral("data"));
+                if (ibb.namespaceURI() != IbbNs || ibb.attribute(QStringLiteral("seq")) != QLatin1String("0"))
+                    return;
+                auto bytes = QByteArray::fromBase64(ibb.text().toLatin1());
+                if (!bytes.isEmpty()) {
+                    bytes[0]  = char(bytes[0] ^ 1);
+                    auto text = ibb.firstChild().toText();
+                    text.setData(QString::fromLatin1(bytes.toBase64()));
+                }
+            },
+            OmemoEncryption::methodId(), range, true, true);
         check(t->offered && !t->verified && t->receivingReason.condition() == J::Reason::SecurityError,
               "tampered encrypted range was accepted");
 
@@ -319,8 +318,7 @@ int main(int argc, char **argv)
             if (!security.isEmpty())
                 security.at(0).toElement().setAttribute(QStringLiteral("cipher"), QStringLiteral("invalid-cipher"));
         });
-        check(t->offered && t->wire.isEmpty() && !t->receivingEncrypted
-                  && t->receivingState == J::State::Finished
+        check(t->offered && t->wire.isEmpty() && !t->receivingEncrypted && t->receivingState == J::State::Finished
                   && t->receivingReason.condition() == J::Reason::SecurityError,
               "Invalid JET envelope was accepted or a transfer was started");
 

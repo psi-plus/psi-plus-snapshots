@@ -343,7 +343,7 @@ public:
     // Local receive status, never serialized as a wire extension.
     enum class DecryptionFailure { None, Failed, NotForThisDevice };
     DecryptionFailure decryptionFailure() const;
-    void setDecryptionFailure(DecryptionFailure failure);
+    void              setDecryptionFailure(DecryptionFailure failure);
 
     Stanza toStanza(Stream *stream) const;
     bool   fromStanza(const Stanza &s);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-#include <iris/ice176.h>
 #include "../../src/irisnet/noncore/stunmessage.h"
+#include <iris/ice176.h>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -31,8 +31,8 @@ static void runPair(bool usingProtocolSignalsIce2, bool omitRemoteCandidatesOnIn
         check(silentStun.bind(QHostAddress::LocalHost), "Cannot bind silent STUN endpoint");
         first.setStunBindService(QHostAddress::LocalHost, silentStun.localPort());
     }
-    int    firstActivity  = 0;
-    int    secondActivity = 0;
+    int firstActivity  = 0;
+    int secondActivity = 0;
     QObject::connect(&first, &Ice176::peerActivity, [&] { ++firstActivity; });
     QObject::connect(&second, &Ice176::peerActivity, [&] { ++secondActivity; });
 
@@ -88,7 +88,7 @@ static void runPair(bool usingProtocolSignalsIce2, bool omitRemoteCandidatesOnIn
 
     bool firstSelected              = false;
     bool secondSelected             = false;
-    int  firstGatherCompletions      = 0;
+    int  firstGatherCompletions     = 0;
     bool firstGatherBeforeSelection = false;
     QObject::connect(&first, &Ice176::localGatheringComplete, [&]() {
         ++firstGatherCompletions;
@@ -170,8 +170,7 @@ static void runPair(bool usingProtocolSignalsIce2, bool omitRemoteCandidatesOnIn
     if (unfinishedStunDiscovery) {
         check(firstGatherCompletions == 1 && first.isLocalGatheringComplete(),
               "Final nomination failed to complete local ICE gathering exactly once");
-        check(!firstGatherBeforeSelection,
-              "Unresponsive STUN discovery unexpectedly finished before ICE nomination");
+        check(!firstGatherBeforeSelection, "Unresponsive STUN discovery unexpectedly finished before ICE nomination");
 
         // Reply only after final nomination. The STUN transaction was already
         // pending, so a real srflx discovery may finish after end-of-candidates.
@@ -219,7 +218,7 @@ int main(int argc, char **argv)
 
     runPair(false);
     runPair(true);
-    runPair(true, true); // RFC 8863: credentials with no signaled remote candidates
+    runPair(true, true);        // RFC 8863: credentials with no signaled remote candidates
     runPair(true, false, true); // Trickle end-of-candidates must survive an unanswered STUN discovery.
 
     qInfo("ICE valid-pair and unfinished discovery regressions passed");

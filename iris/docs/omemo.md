@@ -96,6 +96,44 @@ messages without consuming them. OMEMO uses it for the device-list and bundle no
 application protocols such as AnyKeep synchronization can use exactly the same
 manager.
 
+Psi starts publication after the existing `ServerInfoManager` account
+discovery completes. A successful response describes the PEP service at the
+account's bare JID. A failed discovery leaves the capabilities unknown. An
+account that advertises PEP but offers neither evidence of multi-item storage
+nor a way to configure it is unsuitable for OMEMO 2 bundle publication.
+Either profile can use the standard publishing and node configuration paths
+advertised by the service. [XEP-0163](https://xmpp.org/extensions/xep-0163.html)
+[XEP-0060](https://xmpp.org/extensions/xep-0060.html)
+
+The OMEMO 2 bundle node needs a separate item per device and open access.
+Iris uses `pubsub#max_items=max` as a publication precondition, or verifies
+and applies the required node configuration before publishing through the
+owner path. A PubSub precondition error can trigger configuration repair.
+Other failures, such as a generic resource constraint, end the attempt.
+Legacy uses a bundle node per device. Iris requests open access for legacy
+lists and bundles when the service advertises a configuration path.
+On older PEP services the legacy profile can use regular PEP publication
+under the service's existing access policy. The usual PEP default grants
+access to presence subscribers. [XEP-0384](https://xmpp.org/extensions/xep-0384.html)
+[Legacy XEP-0384](https://xmpp.org/extensions/attic/xep-0384-0.3.0.html)
+
+Each device list is one logical item. Iris requests the latest item and
+accepts alternate item IDs. Its publications use `current`. Concurrent
+requests for a bare JID and profile share an IQ. A valid PEP notification
+satisfies pending readers and supersedes the outstanding IQ. A confirmed
+missing node or item is an empty snapshot. Other retrieval errors leave
+the stored list intact and prohibit writes based on that error.
+
+List updates start from the latest available snapshot. A local entry with a
+matching label and, for OMEMO 2, a valid signature needs no item publication.
+When an update is necessary, Iris copies the other devices' published
+metadata, including labels whose signatures have yet to be verified.
+Before an asynchronous write or retry Iris builds its payload from the
+current snapshot. A SET result only updates the cache if a newer PEP
+notification has yet to arrive. Full disconnect invalidates the network
+state and cancels active Tasks. Successful stream resumption preserves the
+logical session. [XEP-0198](https://xmpp.org/extensions/xep-0198.html)
+
 ## OMEMO implementation
 
 `OmemoEncryption` is one OMEMO engine with two wire profiles:
@@ -110,8 +148,20 @@ blobs because the Signal protocol generations on the wire are different. `libome
 is the X3DH/Double-Ratchet backend for both profiles.
 
 OMEMO 2 is the baseline profile. Legacy support is enabled at runtime only when the active QCA
-provider supplies AES-128-GCM; if it does not, Iris continues to advertise and use OMEMO 2 rather
-than disabling the entire OMEMO method. `supportedProtocols()` exposes the local result.
+provider supplies AES-128-GCM. `supportedProtocols()` reports local
+cryptographic support, and `isReady()` reports the presence of local key
+material. `profileState()` and `readyProtocols()` report network readiness.
+Each ready profile has published a usable bundle and synchronized its
+announcement for this session. `setUp()` reports partial results through
+`successfulProfiles` and `profileErrors` in the aggregate job metadata.
+
+Incoming and archived decryption use the local engine and ratchets.
+Outgoing protocol selection also considers the ready profile set. Entity
+caps advertise the OMEMO 2 namespace when that profile is ready, and
+announce device-list notification interests for locally supported profiles
+while publication remains possible. Iris invalidates the caps hash when
+those features change and Psi refreshes available presence.
+[XEP-0115](https://xmpp.org/extensions/xep-0115.html)
 
 All cryptographic primitives requested through libomemo-c's crypto-provider API and
 all OMEMO payload cryptography go through QCA:
@@ -168,6 +218,18 @@ Ratchet layer rejects a changed identity key for an already known device, while 
 application decides whether a newly learned fingerprint is automatically trusted,
 manual, authenticated or distrusted.
 
+The local device ID and identity are shared. Before announcing a new ID,
+each profile checks its own current list. Storage records the profiles
+that may have attempted an announcement and those whose registration
+completed. A collision can change an unused ID. Once any profile could
+have published the ID, a later collision blocks the affected profile and
+preserves the shared identity and sessions. On restart an unfinished
+profile checks its list again. An existing entry is accepted when the
+account's stored bundle proves ownership, or when an absent OMEMO 2 bundle
+can be restored using a locally signed label. An identity loaded from an
+older store also follows this ownership check. Psi persists the flags
+atomically with the identity in the existing SQLite key-value table.
+
 For an AnyKeep-style explicit recovery flow, set new identities to undecided before
 fetching/building sessions:
 
@@ -175,8 +237,10 @@ fetching/building sessions:
 omemo.setNewIdentityTrustLevel(XMPP::EncryptionTrustLevel::Undecided);
 ```
 
-After the UI/recovery logic approves a fingerprint, call `setTrustLevel()` and retry
-the operation or `refreshBundle()`.
+Use `refreshDevices(..., true)` or `refreshBundle()` to learn fingerprints
+and verify labels. Approval via `setTrustLevel()` allows the sending path
+to build a session when needed. An explicit recovery operation can rebuild
+the affected session and send a new key exchange.
 
 ## Basic use
 
@@ -191,8 +255,8 @@ auto setup = omemo.setUp(QStringLiteral("AnyKeep desktop"));
 
 For OMEMO 2, arbitrary stanzas supported by SCE can be encrypted. When a concrete online
 resource is known, pass its **full JID** in the encryption context. Iris uses its existing
-XEP-0030/entity-caps cache to negotiate the wire profile for that resource and prefers OMEMO 2
-when the resource advertises both profiles:
+XEP-0030/entity-caps cache to negotiate a ready profile for that resource and prefers OMEMO 2
+when both profiles are usable:
 
 ```cpp
 XMPP::EncryptionContext context;
@@ -206,11 +270,11 @@ advertising `urn:xmpp:omemo:2` or `urn:xmpp:omemo:2:devices+notify` selects OMEM
 selection is also recorded in `EncryptionMetadata::details["omemoProtocol"]`, so deferred
 replies retain the same wire profile.
 
-If no full resource is available, the generic API defaults to OMEMO 2. Applications that need
-legacy negotiation should therefore resolve the target resource before encryption rather than
-trying to infer capabilities from a bare JID. For an explicitly selected profile (tests,
-recovery flows or protocol bridging), set `EncryptionContext::options["omemoProtocol"]` to
-`"legacy"` or `"omemo2"`.
+If no full resource is available, Iris considers the peer's known PEP
+devices and prefers a ready OMEMO 2 profile when discovery has no answer.
+An explicitly selected profile, through `EncryptionContext::options["omemoProtocol"]`
+or deferred reply metadata, requires that profile to be ready. A missing
+usable profile fails the encryption job.
 
 Incoming encrypted stanzas are decrypted before normal Iris task dispatch.
 `Task::encryptionMetadata()` is valid while the decrypted stanza is being dispatched.
@@ -223,23 +287,32 @@ auto metadata = *encryptionMetadata();
 client->replyEncrypted(reply, metadata);
 ```
 
-For MUC/group scenarios `EncryptionContext::recipients` must contain the real bare
-JIDs whose devices are intended recipients; the stanza's `to` may remain the room JID.
+Successful message encryption and direct message decryption provide
+`omemoCiphertextFingerprint` in their encryption metadata.
+`OmemoEncryption::ciphertextFingerprint()` computes
+the same value from an archived encrypted element even if the outer stanza ID
+or addresses differ. The application can use the value to find its existing
+plaintext within the same conversation before attempting archive decryption.
+
+MUC encryption uses OMEMO 2 with SCE. `EncryptionContext::recipients` must
+contain the real bare JIDs whose devices are intended recipients. The
+stanza's `to` may remain the room JID.
+
+The MUC manager keeps its most recent confirmed self echoes in memory for the
+XMPP session, including across a room leave and rejoin. A historical copy must
+match the room, original occupant, ciphertext fingerprint and any known room
+archive ID. The same lookup serves join history and application MAM replay.
+Messages carrying `no-store` are released after live reflection.
 
 ## Protocol lifecycle handled by Iris
 
-The OMEMO component itself handles:
+Iris publishes bundles for usable profiles at login. That SET also
+restores a missing bundle and avoids a mandatory bundle GET at every login.
+PreKey consumption and replenishment refresh each usable bundle
+independently. An own PEP removal notification can also trigger a repair.
+Psi exposes explicit publication and PEP diagnostics in the security
+settings.
 
-- fetching/caching device lists and bundles;
-- checking a newly generated local device id for collision before first publication;
-- preserving other active own devices while publishing the device list;
-- verifying signed device labels before exposing them;
-- session construction only for identities accepted by trust policy;
-- re-publishing a bundle after a one-time PreKey is consumed and replenished;
-- empty OMEMO session-management messages and automatic key-exchange acknowledgements;
-- the XEP-0384 ratchet-counter heartbeat rule (counter >= 53 on the first message for a ratchet key);
-- re-announcing the local device when a concurrent PEP device-list update drops it;
-- retrying OMEMO 2 bundle/device publication after repairing an existing PEP node's config;
-- publishing both modern and legacy device-list/bundle representations from the same local key material;
-- selecting legacy versus OMEMO 2 from cached disco features of the concrete full JID;
-- keeping legacy and OMEMO 2 ratchet sessions independent while sharing identity/prekey lifecycle.
+Iris handles empty OMEMO session-management messages and live
+key-exchange acknowledgements, including the XEP-0384 heartbeat at
+counter 53 or greater on the first message for a ratchet key.

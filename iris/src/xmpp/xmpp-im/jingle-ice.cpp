@@ -22,13 +22,13 @@
 #include "jingle-webrtc-datachannel_p.h"
 #endif
 
+#include "jingle-dtls-omemo.h"
 #include "jingle-ice-connection_p.h"
 #include "jingle-ice-dtls_p.h"
 #include "jingle-ice-group_p.h"
 #include "jingle-ice-pad_p.h"
 #include "jingle-ice-udp.h"
 #include "jingle-ice.h"
-#include "jingle-dtls-omemo.h"
 
 #include "dtls.h"
 #include "ice176.h"
@@ -287,13 +287,13 @@ namespace XMPP { namespace Jingle { namespace ICE {
         QPointer<Pad> pad;
         Origin        creator = Origin::None;
 
-        bool initializationStarted     = false;
-        bool remoteFingerprintAccepted = false;
-        bool dtlsAcceptanceStarted     = false;
-        bool remoteFingerprintApplied  = false;
-        bool gatheringComplete         = false;
-        bool checksStarted             = false;
-        quint64 peerBindingActivity     = 0;
+        bool    initializationStarted     = false;
+        bool    remoteFingerprintAccepted = false;
+        bool    dtlsAcceptanceStarted     = false;
+        bool    remoteFingerprintApplied  = false;
+        bool    gatheringComplete         = false;
+        bool    checksStarted             = false;
+        quint64 peerBindingActivity       = 0;
 
         QList<Participant> participants;
 #ifdef JINGLE_SCTP
@@ -492,11 +492,10 @@ namespace XMPP { namespace Jingle { namespace ICE {
                             result.get() = address;
                             resolver->onOneFinished();
                         });
-                connect(dns, &NameResolver::error, resolver,
-                        [host = item.first, resolver](XMPP::NameResolver::Error) {
-                            qWarning("jingle-ice: failed to resolve STUN/TURN host %s", qPrintable(host));
-                            resolver->onOneFinished();
-                        });
+                connect(dns, &NameResolver::error, resolver, [host = item.first, resolver](XMPP::NameResolver::Error) {
+                    qWarning("jingle-ice: failed to resolve STUN/TURN host %s", qPrintable(host));
+                    resolver->onOneFinished();
+                });
                 dns->start(item.first.toLatin1());
             }
         }
@@ -814,14 +813,15 @@ namespace XMPP { namespace Jingle { namespace ICE {
         QObject::connect(ice, &Ice176::error, network, [network, ice, currentIce](Ice176::Error error) {
             if (!currentIce() || !network->runtime)
                 return;
-            const auto id = associationDebugId(network);
+            const auto id      = associationDebugId(network);
             const auto runtime = network->runtime.get();
             qWarning("jingle-ice[%s] ICE failed error=%d checks-started=%d local-candidates=%d remote-candidates=%d "
                      "local-gathering-complete=%d remote-gathering-complete=%d selected-local-components=%d "
                      "authenticated-peer-bindings=%llu",
-                     id.constData(), int(error), int(runtime->checksStarted), int(runtime->localCandidateHistory.size()),
-                     int(runtime->remoteCandidates.size()), int(ice->isLocalGatheringComplete()),
-                     int(runtime->remoteGatheringComplete), int(ice->selectedCandidates().size()),
+                     id.constData(), int(error), int(runtime->checksStarted),
+                     int(runtime->localCandidateHistory.size()), int(runtime->remoteCandidates.size()),
+                     int(ice->isLocalGatheringComplete()), int(runtime->remoteGatheringComplete),
+                     int(ice->selectedCandidates().size()),
                      static_cast<unsigned long long>(runtime->peerBindingActivity));
             network->runtime->pruneParticipants();
             const auto participants = network->runtime->participants;
@@ -832,7 +832,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
         QObject::connect(ice, &Ice176::iceFinished, network, [network, ice, currentIce]() {
             if (!currentIce())
                 return;
-            const auto id = associationDebugId(network);
+            const auto id       = associationDebugId(network);
             const auto selected = ice->selectedCandidates();
             qInfo("jingle-ice[%s] ICE nomination finished selected-local-components=%d", id.constData(),
                   int(selected.size()));
@@ -1016,16 +1016,16 @@ namespace XMPP { namespace Jingle { namespace ICE {
             bool                    hadNetwork    = false;
         };
         QList<QueuedRemoteUpdate> remoteUpdates;
-        bool                      remoteUpdateBusy            = false;
-        bool                      deferredPrepare             = false;
-        bool                      deferredStart               = false;
+        bool                      remoteUpdateBusy = false;
+        bool                      deferredPrepare  = false;
+        bool                      deferredStart    = false;
         std::optional<Hash>       verifiedRemoteHash;
-        bool                      inheritedFingerprint = false;
+        bool                      inheritedFingerprint         = false;
         bool                      receivedProtectedFingerprint = false;
-        bool                      sentProtectedFingerprint = false;
-        bool                      directVerificationRequested = false;
-        bool                      outgoingFingerprintBusy     = false;
-        quint64                   outgoingFingerprintRevision = 0;
+        bool                      sentProtectedFingerprint     = false;
+        bool                      directVerificationRequested  = false;
+        bool                      outgoingFingerprintBusy      = false;
+        quint64                   outgoingFingerprintRevision  = 0;
         QDomDocument              fingerprintDocument;
         QDomElement               protectedOutgoingFingerprint;
 
@@ -1216,9 +1216,9 @@ namespace XMPP { namespace Jingle { namespace ICE {
                 // of all host, srflx and relay candidates after gathering closed.
                 // Standalone and initial/unnegotiated transports still receive
                 // the snapshot so their first offer remains self-contained.
-                const bool establishedBundleFollower
-                    = groupManagedNetwork && pad->ns() == NS && pad->session()->state() == State::Active
-                    && network->runtime->gatheringComplete && network->runtime->participants.size() > 1;
+                const bool establishedBundleFollower = groupManagedNetwork && pad->ns() == NS
+                    && pad->session()->state() == State::Active && network->runtime->gatheringComplete
+                    && network->runtime->participants.size() > 1;
                 if (!establishedBundleFollower && !network->runtime->localCandidateHistory.isEmpty())
                     network->runtime->participants.last().onLocalCandidates(network->runtime->localCandidateHistory);
                 if (network->runtime->gatheringComplete)
@@ -1420,94 +1420,91 @@ namespace XMPP { namespace Jingle { namespace ICE {
 
             // Prefer usable XEP-0215 services; use the configured endpoint for each missing or broken service.
             // Copy configured values before asynchronous discovery: the transport can outlive its manager settings.
-            auto finishWithManualFallback =
-                [guard = QPointer<IceConnection>(network), start, externalHost = manager->extHost,
-                 manualStunHost = manager->stunBindHost, manualStunPort = manager->stunBindPort,
-                 manualTurnUdpHost = manager->stunRelayUdpHost, manualTurnUdpPort = manager->stunRelayUdpPort,
-                 manualTurnUdpUser = manager->stunRelayUdpUser, manualTurnUdpPass = manager->stunRelayUdpPass,
-                 manualTurnTcpHost = manager->stunRelayTcpHost, manualTurnTcpPort = manager->stunRelayTcpPort,
-                 manualTurnTcpUser = manager->stunRelayTcpUser, manualTurnTcpPass = manager->stunRelayTcpPass]() {
-                    if (!guard || !guard->runtime)
-                        return;
-                    auto runtime = guard->runtime.get();
-                    auto usable = [](const QHostAddress &address, int port) {
-                        return port > 0 && isUsableStunServiceAddress(address);
-                    };
-                    auto dropInvalid = [](QHostAddress &address) {
-                        if (!address.isNull() && !isUsableStunServiceAddress(address)) {
-                            qWarning("jingle-ice: ignoring unusable STUN/TURN address %s",
-                                     qPrintable(address.toString()));
-                            address = QHostAddress();
-                        }
-                    };
-                    dropInvalid(runtime->stunBindAddr);
-                    dropInvalid(runtime->stunRelayUdpAddr);
-                    dropInvalid(runtime->stunRelayTcpAddr);
-                    const bool discoveredUsable
-                        = usable(runtime->stunBindAddr, runtime->stunBindPort)
-                        || (usable(runtime->stunRelayUdpAddr, runtime->stunRelayUdpPort)
-                            && !runtime->stunRelayUdpUser.isEmpty())
-                        || (usable(runtime->stunRelayTcpAddr, runtime->stunRelayTcpPort)
-                            && !runtime->stunRelayTcpUser.isEmpty());
+            auto finishWithManualFallback
+                = [guard = QPointer<IceConnection>(network), start, externalHost = manager->extHost,
+                   manualStunHost = manager->stunBindHost, manualStunPort = manager->stunBindPort,
+                   manualTurnUdpHost = manager->stunRelayUdpHost, manualTurnUdpPort = manager->stunRelayUdpPort,
+                   manualTurnUdpUser = manager->stunRelayUdpUser, manualTurnUdpPass = manager->stunRelayUdpPass,
+                   manualTurnTcpHost = manager->stunRelayTcpHost, manualTurnTcpPort = manager->stunRelayTcpPort,
+                   manualTurnTcpUser = manager->stunRelayTcpUser, manualTurnTcpPass = manager->stunRelayTcpPass]() {
+                      if (!guard || !guard->runtime)
+                          return;
+                      auto runtime = guard->runtime.get();
+                      auto usable  = [](const QHostAddress &address, int port) {
+                          return port > 0 && isUsableStunServiceAddress(address);
+                      };
+                      auto dropInvalid = [](QHostAddress &address) {
+                          if (!address.isNull() && !isUsableStunServiceAddress(address)) {
+                              qWarning("jingle-ice: ignoring unusable STUN/TURN address %s",
+                                       qPrintable(address.toString()));
+                              address = QHostAddress();
+                          }
+                      };
+                      dropInvalid(runtime->stunBindAddr);
+                      dropInvalid(runtime->stunRelayUdpAddr);
+                      dropInvalid(runtime->stunRelayTcpAddr);
+                      const bool discoveredUsable = usable(runtime->stunBindAddr, runtime->stunBindPort)
+                          || (usable(runtime->stunRelayUdpAddr, runtime->stunRelayUdpPort)
+                              && !runtime->stunRelayUdpUser.isEmpty())
+                          || (usable(runtime->stunRelayTcpAddr, runtime->stunRelayTcpPort)
+                              && !runtime->stunRelayTcpUser.isEmpty());
 
-                    Resolver::ResolveList resolve;
-                    auto setManualHost = [&resolve](const QString &host, QHostAddress &address) {
-                        if (address.setAddress(host)) {
-                            if (!isUsableStunServiceAddress(address)) {
-                                qWarning("jingle-ice: ignoring configured unusable STUN/TURN address %s",
-                                         qPrintable(host));
-                                address = QHostAddress();
-                            }
-                        } else if (!host.isEmpty()) {
-                            resolve.emplace_back(host, std::ref(address));
-                        }
-                    };
-                    if (!usable(runtime->stunBindAddr, runtime->stunBindPort) && !manualStunHost.isEmpty()
-                        && manualStunPort > 0) {
-                        runtime->stunBindAddr = QHostAddress();
-                        runtime->stunBindPort = manualStunPort;
-                        setManualHost(manualStunHost, runtime->stunBindAddr);
-                    }
-                    if ((!usable(runtime->stunRelayUdpAddr, runtime->stunRelayUdpPort)
-                         || runtime->stunRelayUdpUser.isEmpty())
-                        && !manualTurnUdpHost.isEmpty() && manualTurnUdpPort > 0
-                        && !manualTurnUdpUser.isEmpty()) {
-                        runtime->stunRelayUdpAddr = QHostAddress();
-                        runtime->stunRelayUdpPort = manualTurnUdpPort;
-                        runtime->stunRelayUdpUser = manualTurnUdpUser;
-                        runtime->stunRelayUdpPass = manualTurnUdpPass;
-                        setManualHost(manualTurnUdpHost, runtime->stunRelayUdpAddr);
-                    }
-                    if ((!usable(runtime->stunRelayTcpAddr, runtime->stunRelayTcpPort)
-                         || runtime->stunRelayTcpUser.isEmpty())
-                        && !manualTurnTcpHost.isEmpty() && manualTurnTcpPort > 0
-                        && !manualTurnTcpUser.isEmpty()) {
-                        runtime->stunRelayTcpAddr = QHostAddress();
-                        runtime->stunRelayTcpPort = manualTurnTcpPort;
-                        runtime->stunRelayTcpUser = manualTurnTcpUser;
-                        runtime->stunRelayTcpPass = manualTurnTcpPass;
-                        setManualHost(manualTurnTcpHost, runtime->stunRelayTcpAddr);
-                    }
-                    // Preserve the legacy external-address override when discovery provides no usable service.
-                    if (!discoveredUsable && !externalHost.isEmpty())
-                        setManualHost(externalHost, runtime->extAddr);
+                      Resolver::ResolveList resolve;
+                      auto                  setManualHost = [&resolve](const QString &host, QHostAddress &address) {
+                          if (address.setAddress(host)) {
+                              if (!isUsableStunServiceAddress(address)) {
+                                  qWarning("jingle-ice: ignoring configured unusable STUN/TURN address %s",
+                                                            qPrintable(host));
+                                  address = QHostAddress();
+                              }
+                          } else if (!host.isEmpty()) {
+                              resolve.emplace_back(host, std::ref(address));
+                          }
+                      };
+                      if (!usable(runtime->stunBindAddr, runtime->stunBindPort) && !manualStunHost.isEmpty()
+                          && manualStunPort > 0) {
+                          runtime->stunBindAddr = QHostAddress();
+                          runtime->stunBindPort = manualStunPort;
+                          setManualHost(manualStunHost, runtime->stunBindAddr);
+                      }
+                      if ((!usable(runtime->stunRelayUdpAddr, runtime->stunRelayUdpPort)
+                           || runtime->stunRelayUdpUser.isEmpty())
+                          && !manualTurnUdpHost.isEmpty() && manualTurnUdpPort > 0 && !manualTurnUdpUser.isEmpty()) {
+                          runtime->stunRelayUdpAddr = QHostAddress();
+                          runtime->stunRelayUdpPort = manualTurnUdpPort;
+                          runtime->stunRelayUdpUser = manualTurnUdpUser;
+                          runtime->stunRelayUdpPass = manualTurnUdpPass;
+                          setManualHost(manualTurnUdpHost, runtime->stunRelayUdpAddr);
+                      }
+                      if ((!usable(runtime->stunRelayTcpAddr, runtime->stunRelayTcpPort)
+                           || runtime->stunRelayTcpUser.isEmpty())
+                          && !manualTurnTcpHost.isEmpty() && manualTurnTcpPort > 0 && !manualTurnTcpUser.isEmpty()) {
+                          runtime->stunRelayTcpAddr = QHostAddress();
+                          runtime->stunRelayTcpPort = manualTurnTcpPort;
+                          runtime->stunRelayTcpUser = manualTurnTcpUser;
+                          runtime->stunRelayTcpPass = manualTurnTcpPass;
+                          setManualHost(manualTurnTcpHost, runtime->stunRelayTcpAddr);
+                      }
+                      // Preserve the legacy external-address override when discovery provides no usable service.
+                      if (!discoveredUsable && !externalHost.isEmpty())
+                          setManualHost(externalHost, runtime->extAddr);
 
-                    if (resolve.empty())
-                        start();
-                    else
-                        Resolver::resolve(guard.data(), std::move(resolve), std::move(start));
-                };
+                      if (resolve.empty())
+                          start();
+                      else
+                          Resolver::resolve(guard.data(), std::move(resolve), std::move(start));
+                  };
 
             auto extDisco = q->pad()->session()->manager()->client()->externalServiceDiscovery();
             using namespace std::chrono_literals;
             if (extDisco->isSupported()) {
                 extDisco->services(
                     network,
-                    [guard = QPointer<IceConnection>(network), finishWithManualFallback](
-                        const ExternalServiceList &services) {
+                    [guard = QPointer<IceConnection>(network),
+                     finishWithManualFallback](const ExternalServiceList &services) {
                         if (!guard || !guard->runtime)
                             return;
-                        auto runtime = guard->runtime.get();
+                        auto                 runtime = guard->runtime.get();
                         ExternalService::Ptr stun;
                         ExternalService::Ptr turnUdp;
                         ExternalService::Ptr turnTcp;
@@ -1548,8 +1545,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
                         if (resolve.empty())
                             finishWithManualFallback();
                         else
-                            Resolver::resolve(guard.data(), std::move(resolve),
-                                              std::move(finishWithManualFallback));
+                            Resolver::resolve(guard.data(), std::move(resolve), std::move(finishWithManualFallback));
                     },
                     5min, { "stun", "turn" });
                 return;
@@ -1879,14 +1875,16 @@ namespace XMPP { namespace Jingle { namespace ICE {
     bool Transport::supportsAuthenticatedEncryption() const
     {
 #if defined(IRIS_ENABLE_OMEMO) && defined(JINGLE_SCTP)
-        auto *session = pad()->session();
+        auto *session      = pad()->session();
         auto *verification = session->manager()->dtlsVerification();
-        if (!verification || !Dtls::isSupported() || !session->allowsEncryptionMethod(OmemoDtlsVerification::methodId()))
+        if (!verification || !Dtls::isSupported()
+            || !session->allowsEncryptionMethod(OmemoDtlsVerification::methodId()))
             return false;
         const auto *existing = d->groupManagedNetwork && d->network
-            ? d->network.data() : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
-        if (existing && existing->runtime && !existing->components.isEmpty()
-            && existing->components[0].dtls && existing->components[0].dtls->isConnected())
+            ? d->network.data()
+            : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
+        if (existing && existing->runtime && !existing->components.isEmpty() && existing->components[0].dtls
+            && existing->components[0].dtls->isConnected())
             return existing->runtime->fingerprintAuthenticated();
         if (isRemote()) {
             if (d->receivedProtectedFingerprint)
@@ -1918,8 +1916,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
 
     bool Transport::requiresVerifiedFingerprint() const
     {
-        return encryptionPolicy() == EncryptionPolicy::Required
-            || d->receivedProtectedFingerprint || d->sentProtectedFingerprint;
+        return encryptionPolicy() == EncryptionPolicy::Required || d->receivedProtectedFingerprint
+            || d->sentProtectedFingerprint;
     }
 
     void Transport::processNextRemoteUpdate()
@@ -1974,7 +1972,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
 #ifdef IRIS_ENABLE_OMEMO
                 if (pad()->session()->checkPeerCaps(OmemoDtlsVerification::directFeature())) {
                     const auto *existing = d->groupManagedNetwork && d->network
-                        ? d->network.data() : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
+                        ? d->network.data()
+                        : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
                     if (existing && existing->runtime && existing->runtime->fingerprintAuthenticated()
                         && existing->runtime->compatibleRemoteIce(update)
                         && update.fingerprint.hash == *existing->runtime->authenticatedRemoteHash) {
@@ -1997,10 +1996,10 @@ namespace XMPP { namespace Jingle { namespace ICE {
         // authenticating a newly offered content. This is independent of
         // whether that content is accepted or later rejected.
         const auto *existing = d->groupManagedNetwork && d->network
-            ? d->network.data() : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
-        if (existing && existing->runtime && !existing->components.isEmpty()
-            && existing->components[0].dtls && existing->components[0].dtls->isConnected()
-            && !existing->runtime->fingerprintAuthenticated()) {
+            ? d->network.data()
+            : static_cast<Pad *>(pad())->d->existingExtensionAssociation(this);
+        if (existing && existing->runtime && !existing->components.isEmpty() && existing->components[0].dtls
+            && existing->components[0].dtls->isConnected() && !existing->runtime->fingerprintAuthenticated()) {
             onSecurityFailure(QStringLiteral("Cannot authenticate an already established BUNDLE association"));
             return;
         }
@@ -2033,7 +2032,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
                     return;
                 }
                 if (!error.isEmpty() || plain.isNull() || !update.fingerprint.parse(plain)) {
-                    guard->onSecurityFailure(error.isEmpty() ? QStringLiteral("Invalid authenticated DTLS fingerprint") : error);
+                    guard->onSecurityFailure(error.isEmpty() ? QStringLiteral("Invalid authenticated DTLS fingerprint")
+                                                             : error);
                     return;
                 }
                 if (!provider) {
@@ -2050,7 +2050,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
                 }
                 session->setPeerAuthentication(authentication);
                 provider->setPeerDevice(session->peer(), session->sid(), authentication.deviceId);
-                guard->d->verifiedRemoteHash = update.fingerprint.hash;
+                guard->d->verifiedRemoteHash   = update.fingerprint.hash;
                 guard->d->inheritedFingerprint = false;
                 update.protectedFingerprint.clear();
                 proceed(std::move(update));
@@ -2070,19 +2070,18 @@ namespace XMPP { namespace Jingle { namespace ICE {
 #else
         if (_state >= State::Finishing || d->outgoingFingerprintBusy || !(d->pendingActions & Private::NewFingerprint))
             return;
-        auto      *session   = pad()->session();
-        const bool required  = requiresVerifiedFingerprint();
-        const bool preferred = required || d->verifiedRemoteHash.has_value()
-            || encryptionPolicy() == EncryptionPolicy::Preferred;
+        auto      *session  = pad()->session();
+        const bool required = requiresVerifiedFingerprint();
+        const bool preferred
+            = required || d->verifiedRemoteHash.has_value() || encryptionPolicy() == EncryptionPolicy::Preferred;
         d->protectedOutgoingFingerprint.clear();
-        if (d->groupManagedNetwork && d->network && d->network->runtime
-            && !d->network->components.isEmpty() && d->network->components[0].dtls
-            && d->network->components[0].dtls->isConnected()) {
+        if (d->groupManagedNetwork && d->network && d->network->runtime && !d->network->components.isEmpty()
+            && d->network->components[0].dtls && d->network->components[0].dtls->isConnected()) {
             // A new member cannot upgrade or renegotiate an established
             // association. Its application must use independent protection
             // or negotiate a separate association if this one is insufficient.
-            if (required && (!hasAuthenticatedEncryption()
-                             || !session->checkPeerCaps(OmemoDtlsVerification::directFeature()))) {
+            if (required
+                && (!hasAuthenticatedEncryption() || !session->checkPeerCaps(OmemoDtlsVerification::directFeature()))) {
                 onSecurityFailure(QStringLiteral("Existing BUNDLE association cannot meet the requested protection"));
                 return;
             }
@@ -2097,8 +2096,10 @@ namespace XMPP { namespace Jingle { namespace ICE {
         auto      *verification = session->manager()->dtlsVerification();
         const auto device
             = verification ? verification->peerDevice(session->peer(), session->sid()) : std::optional<quint32> {};
-        const bool direct = d->directVerificationRequested && session->checkPeerCaps(OmemoDtlsVerification::directFeature());
-        if (!verification || !session->allowsEncryptionMethod(OmemoDtlsVerification::methodId()) || (!device && !direct)) {
+        const bool direct
+            = d->directVerificationRequested && session->checkPeerCaps(OmemoDtlsVerification::directFeature());
+        if (!verification || !session->allowsEncryptionMethod(OmemoDtlsVerification::methodId())
+            || (!device && !direct)) {
             if (required) {
                 const auto message = QStringLiteral("No OMEMO device available for DTLS verification");
                 if (isLocal() && session->state() == State::ApprovedToSend && !d->directVerificationRequested
@@ -2143,7 +2144,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
                 guard->onSecurityFailure(QStringLiteral("OMEMO DTLS verifier was unloaded"));
         });
         verification->encryptFingerprint(
-            session, plain, [guard, revision](const QDomElement &protectedFingerprint, const QString &error) {
+            session, plain,
+            [guard, revision](const QDomElement &protectedFingerprint, const QString &error) {
                 if (!guard || guard->_state >= State::Finishing)
                     return;
                 guard->d->outgoingFingerprintBusy = false;
@@ -2152,7 +2154,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
                     return;
                 }
                 if (!error.isEmpty() || protectedFingerprint.isNull()) {
-                    guard->onSecurityFailure(error.isEmpty() ? QStringLiteral("Cannot encrypt DTLS fingerprint") : error);
+                    guard->onSecurityFailure(error.isEmpty() ? QStringLiteral("Cannot encrypt DTLS fingerprint")
+                                                             : error);
                     return;
                 } else {
                     guard->d->protectedOutgoingFingerprint
@@ -2164,7 +2167,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
                     guard->d->deferredStart = false;
                     guard->start();
                 }
-            }, direct);
+            },
+            direct);
 #endif
     }
 
@@ -2245,15 +2249,16 @@ namespace XMPP { namespace Jingle { namespace ICE {
             return;
         }
         if (requiresVerifiedFingerprint()) {
-            const auto auth = pad()->session()->peerAuthentication();
-            const auto trust = EncryptionTrustLevel(auth.trustLevel);
-            const auto *runtime = d->network ? d->network->runtime.get() : nullptr;
-            const bool verified = runtime && runtime->remoteFingerprint
+            const auto  auth     = pad()->session()->peerAuthentication();
+            const auto  trust    = EncryptionTrustLevel(auth.trustLevel);
+            const auto *runtime  = d->network ? d->network->runtime.get() : nullptr;
+            const bool  verified = runtime && runtime->remoteFingerprint
                 && ((d->verifiedRemoteHash && runtime->remoteFingerprint->hash == *d->verifiedRemoteHash)
                     || (d->inheritedFingerprint && d->groupManagedNetwork && runtime->fingerprintAuthenticated()
                         && d->remoteState->fingerprint.hash == *runtime->authenticatedRemoteHash));
             if (!verified || !auth.isValid()
-                || (trust != EncryptionTrustLevel::AutomaticallyTrusted && trust != EncryptionTrustLevel::ManuallyTrusted
+                || (trust != EncryptionTrustLevel::AutomaticallyTrusted
+                    && trust != EncryptionTrustLevel::ManuallyTrusted
                     && trust != EncryptionTrustLevel::Authenticated)) {
                 onSecurityFailure(QStringLiteral("DTLS peer fingerprint was not verified and trusted"));
                 return;
@@ -2394,7 +2399,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
         }
 
         const bool protectedFingerprint = hasFingerprint && !d->protectedOutgoingFingerprint.isNull();
-        const auto fingerprintHash = e.fingerprint.hash;
+        const auto fingerprintHash      = e.fingerprint.hash;
         const QPointer<IceConnection> association(d->network);
         if (protectedFingerprint) {
             const auto fingerprint = transportXml.firstChildElement(QStringLiteral("fingerprint"));

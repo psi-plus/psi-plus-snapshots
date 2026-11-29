@@ -16,14 +16,18 @@
 #include "xmpp_client.h"
 #include "xmpp_pubsub.h"
 #include "xmpp_sce.h"
+#include "xmpp_serverinfomanager.h"
 
 #include <QtCrypto>
 
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QDateTime>
 #include <QDomDocument>
+#include <QHash>
+#include <QIODevice>
 #include <QPointer>
 #include <QSet>
-#include <QTimer>
 
 #include <algorithm>
 #include <array>
@@ -47,6 +51,10 @@ extern "C" {
 
 namespace XMPP {
 namespace {
+    using JobError        = EncryptionJob::Error;
+    using PepResult       = std::function<void(JobError, const QString &)>;
+    using StanzaCondition = Stanza::Error::ErrorCond;
+
     constexpr auto OmemoNs               = "urn:xmpp:omemo:2";
     constexpr auto DevicesNode           = "urn:xmpp:omemo:2:devices";
     constexpr auto BundlesNode           = "urn:xmpp:omemo:2:bundles";
@@ -63,6 +71,22 @@ namespace {
     constexpr auto TransportIvDetail     = "transportIv";
     constexpr int  PreKeyTarget          = 100;
     constexpr int  PreKeyMinimum         = 25;
+
+    template <typename Callback> void onJobFinished(EncryptionJob *job, QObject *context, const Callback &callback)
+    {
+        if (job->isFinished())
+            callback();
+        else
+            QObject::connect(job, &EncryptionJob::finished, context, callback);
+    }
+
+    void finishJob(EncryptionJob *job, JobError error, const QString &message)
+    {
+        if (error == JobError::None)
+            job->complete(QByteArray());
+        else
+            job->fail(error, message);
+    }
 
     QString localName(const QDomElement &element)
     {
@@ -329,6 +353,42 @@ namespace {
         return std::nullopt;
     }
 
+    bool appendCiphertextElement(QDataStream &data, const QDomElement &element, int depth)
+    {
+        // encrypted/header/keys/key is the deepest OMEMO 2 path. Do not
+        // recurse into arbitrarily nested input from an archived stanza.
+        if (depth > 3)
+            return false;
+        QMap<QPair<QString, QString>, QString> attributes;
+        const auto                             map = element.attributes();
+        for (int i = 0; i < map.size(); ++i) {
+            const auto attr = map.item(i).toAttr();
+            if (attr.name() == QLatin1String("xmlns") || attr.prefix() == QLatin1String("xmlns"))
+                continue;
+            const auto ns   = attr.namespaceURI();
+            const auto name = attr.localName().isEmpty() ? attr.name() : attr.localName();
+            attributes.insert({ ns.isEmpty() ? QStringLiteral("") : ns, name }, attr.value());
+        }
+        // QDataStream container iteration differs between Qt 5 and Qt 6.
+        data << element.namespaceURI() << localName(element) << quint32(attributes.size());
+        for (auto it = attributes.cbegin(); it != attributes.cend(); ++it)
+            data << it.key().first << it.key().second << it.value();
+        QString text;
+        for (auto child = element.firstChild(); !child.isNull(); child = child.nextSibling()) {
+            if (child.isElement()) {
+                data << true;
+                if (!appendCiphertextElement(data, child.toElement(), depth + 1))
+                    return false;
+            } else if (child.isText() || child.isCDATASection()) {
+                text.append(child.nodeValue());
+            }
+        }
+        // XML formatting and whitespace in base64 do not change the ciphertext.
+        text = text.simplified().remove(QLatin1Char(' '));
+        data << false << (text.isEmpty() ? QStringLiteral("") : text);
+        return true;
+    }
+
     EncryptionJob::Error signalErrorToJob(int error)
     {
         switch (error) {
@@ -383,6 +443,36 @@ public:
         | EncryptionTrustLevel::ManuallyTrusted | EncryptionTrustLevel::Authenticated;
     EncryptionTrustLevel newIdentityTrust = EncryptionTrustLevel::AutomaticallyTrusted;
     QSet<QString>        fetchedDeviceLists;
+    using DeviceListCallback = std::function<void(bool, QString)>;
+    struct DeviceListRequest {
+        QList<DeviceListCallback> callbacks;
+        PubSubItemsTask          *task = nullptr;
+    };
+    QHash<QString, std::shared_ptr<DeviceListRequest>> pendingDeviceLists;
+    // Keep the PEP owner's exact payload for merging updates. Labels that have
+    // not been verified are still part of that device's published metadata.
+    QMap<OmemoProtocol, QDomDocument>        ownDeviceLists;
+    QSet<QString>                            configuredNodes;
+    QHash<Task *, std::function<void(bool)>> pepTasks;
+    bool                                     cancellingPep = false;
+    QList<QPointer<EncryptionJob>>           discoveryWaiters;
+    std::unique_ptr<QObject>                 queuedWork;
+    struct Publication {
+        QPointer<EncryptionJob> setup;
+        QPointer<EncryptionJob> bundle;
+        QPointer<EncryptionJob> devices;
+        QDomDocument            checkedList;
+        bool                    bundlePublished      = false;
+        bool                    listPublished        = false;
+        bool                    bundleFailed         = false;
+        bool                    listFailed           = false;
+        bool                    unsupported          = false;
+        bool                    bundleRefreshPending = false;
+        ProfileState            reportedState        = ProfileState::ServerUnknown;
+    };
+    QMap<OmemoProtocol, Publication> publications;
+    Features                         announcedFeatures;
+    bool                             replenishmentScheduled = false;
     // OMEMO 2 identities shared by two devices of one owner: pinned from another device's bundle by an earlier
     // build, for all but one of them. Each is checked against the device's own bundle before it is trusted again.
     QSet<QPair<QString, uint32_t>> ambiguousPins;
@@ -511,6 +601,167 @@ public:
             return;
         ready = value;
         emit q->readyChanged(ready);
+    }
+
+    bool pepConnected() const { return client && client->hasStream() && client->isActive() && !cancellingPep; }
+
+    bool accountDiscovered() const
+    {
+        return client
+            && client->serverInfoManager()->accountDiscovery() == ServerInfoManager::AccountDiscovery::Succeeded;
+    }
+
+    bool pepFeature(const char *feature) const
+    {
+        return accountDiscovered()
+            && client->serverInfoManager()->accountFeatures().test(QStringLiteral("http://jabber.org/protocol/pubsub#")
+                                                                   + QLatin1String(feature));
+    }
+
+    bool serverSupportsPublication(OmemoProtocol protocol) const
+    {
+        if (publications.value(protocol).unsupported)
+            return false;
+        if (!accountDiscovered())
+            return true; // An unavailable disco result is inconclusive.
+        if (!client->serverInfoManager()->hasPEP())
+            return false;
+        // No single optional feature is required. Some PEP implementations
+        // advertise only the configuration path or only their storage capability.
+        if (protocol == OmemoProtocol::Legacy || pepFeature("publish-options") || ownerConfigurationAdvertised())
+            return true;
+        // Treat a sparse disco response as inconclusive. A PEP service which
+        // advertises ordinary persistent publication without any of the above
+        // only offers the PEP default of a single item per node.
+        return !(pepFeature("publish") && pepFeature("persistent-items") && pepFeature("retrieve-items"));
+    }
+
+    ProfileState profileState(OmemoProtocol protocol) const
+    {
+        if (!supportedProtocols.testFlag(protocol))
+            return ProfileState::LocalUnavailable;
+        if (!serverSupportsPublication(protocol))
+            return ProfileState::ServerUnsupported;
+        const auto publication = publications.value(protocol);
+        if (publication.bundlePublished && publication.listPublished && ready)
+            return ProfileState::Ready;
+        if (publication.setup || publication.bundle || publication.devices)
+            return ProfileState::Initializing;
+        if (publication.bundleFailed || publication.listFailed)
+            return ProfileState::PublicationError;
+        return accountDiscovered() ? ProfileState::NeedsSetup : ProfileState::ServerUnknown;
+    }
+
+    void updateProfileStates()
+    {
+        if (cancellingPep)
+            return;
+        const auto features = q->features();
+        if (!(announcedFeatures == features)) {
+            announcedFeatures = features;
+            emit q->featuresChanged();
+        }
+        for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+            const auto state    = profileState(protocol);
+            auto      &reported = publications[protocol].reportedState;
+            if (reported != state) {
+                reported = state;
+                emit q->profileStateChanged(protocol);
+            }
+        }
+    }
+
+    template <typename Reply> void runPepTask(Task *task, Reply callback)
+    {
+        if (!pepConnected()) {
+            task->safeDelete();
+            callback(false);
+            return;
+        }
+        pepTasks.insert(task, std::move(callback));
+        connect(task, &Task::finished, q, [this, task]() {
+            if (const auto callback = pepTasks.take(task))
+                callback(true);
+        });
+        task->go(true);
+    }
+
+    void invalidatePep()
+    {
+        cancellingPep = true;
+        queuedWork.reset();
+        auto tasks   = std::exchange(pepTasks, {});
+        auto waiters = std::exchange(discoveryWaiters, {});
+        for (auto it = tasks.cbegin(); it != tasks.cend(); ++it)
+            it.key()->safeDelete();
+        ownDeviceLists.clear();
+        fetchedDeviceLists.clear();
+        pendingDeviceLists.clear();
+        configuredNodes.clear();
+        replenishmentScheduled = false;
+        for (const auto &callback : std::as_const(tasks))
+            callback(false);
+        for (const auto &job : std::as_const(waiters)) {
+            if (job)
+                job->fail(JobError::Cancelled, QStringLiteral("OMEMO setup was cancelled"));
+        }
+        for (auto &publication : publications) {
+            const auto previous       = publication.reportedState;
+            publication               = {};
+            publication.reportedState = previous;
+        }
+        cancellingPep = false;
+    }
+
+    template <typename Work> void queueWork(Work work)
+    {
+        if (!queuedWork)
+            queuedWork = std::make_unique<QObject>();
+        QMetaObject::invokeMethod(queuedWork.get(), std::move(work), Qt::QueuedConnection);
+    }
+
+    void refreshPublishedBundle(OmemoProtocol protocol)
+    {
+        auto &publication = publications[protocol];
+        if (!pepConnected() || !supportedProtocols.testFlag(protocol) || !serverSupportsPublication(protocol))
+            return;
+        if (const auto running = publication.bundle) {
+            if (!publication.bundleRefreshPending) {
+                publication.bundleRefreshPending = true;
+                onJobFinished(running, q, [this, running, protocol]() {
+                    publications[protocol].bundleRefreshPending = false;
+                    if (running->error() != JobError::Cancelled)
+                        refreshPublishedBundle(protocol);
+                });
+            }
+            return;
+        }
+        auto *job = q->publishOwnBundle(protocol);
+        onJobFinished(job, q, [this, job, protocol]() {
+            job->deleteLater();
+            if (!job->success() && job->error() != JobError::Cancelled)
+                emit q->warning(QStringLiteral("%1 OMEMO bundle refresh failed: %2")
+                                    .arg(protocolName(protocol), job->errorString()));
+        });
+    }
+
+    void replenishPreKeys()
+    {
+        if (replenishmentScheduled)
+            return;
+        replenishmentScheduled = true;
+        // Defer network work until the libomemo-c storage callback has returned.
+        queueWork([this]() {
+            replenishmentScheduled = false;
+            QString error;
+            if (!data.ownDevice || !ensurePreKeys(&error)) {
+                if (!error.isEmpty())
+                    emit q->warning(QStringLiteral("OMEMO pre-key replenishment failed: %1").arg(error));
+                return;
+            }
+            for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy })
+                refreshPublishedBundle(protocol);
+        });
     }
 
     static int cryptoRandom(uint8_t *out, size_t length, void *)
@@ -752,21 +1003,8 @@ public:
             return SG_ERR_UNKNOWN;
         d->data.preKeyPairs.remove(id);
         d->updateReady();
-        if (d->data.preKeyPairs.size() < PreKeyTarget) {
-            QTimer::singleShot(0, d->q, [q = d->q]() {
-                QString error;
-                if (!q->d->ensurePreKeys(&error)) {
-                    emit q->warning(QStringLiteral("OMEMO pre-key replenishment failed: %1").arg(error));
-                    return;
-                }
-                auto job = q->publishOwnBundle();
-                QObject::connect(job, &EncryptionJob::finished, q, [q, job]() {
-                    if (!job->success())
-                        emit q->warning(QStringLiteral("OMEMO bundle republish failed: %1").arg(job->errorString()));
-                    job->deleteLater();
-                });
-            });
-        }
+        if (d->data.preKeyPairs.size() < PreKeyTarget)
+            d->replenishPreKeys();
         return SG_SUCCESS;
     }
 
@@ -1003,11 +1241,19 @@ public:
         return acceptedTrust.testFlag(trustLevel(owner, wireIdentity));
     }
 
-    bool createOwnIdentity(const QString &label, QString *error)
+    uint32_t newDeviceId() const
     {
         uint32_t deviceId = 0;
         if (signal_protocol_key_helper_generate_registration_id(&deviceId, 1, signalContext) != SG_SUCCESS
-            || deviceId == 0 || deviceId > static_cast<uint32_t>(INT32_MAX)) {
+            || deviceId > static_cast<uint32_t>(INT32_MAX))
+            return 0;
+        return deviceId;
+    }
+
+    bool createOwnIdentity(const QString &label, QString *error)
+    {
+        const auto deviceId = newDeviceId();
+        if (!deviceId) {
             if (error)
                 *error = QStringLiteral("Could not generate an OMEMO device id");
             return false;
@@ -1032,6 +1278,7 @@ public:
         own.privateIdentityKey   = privResult == SG_SUCCESS ? fromSignalBuffer(privateBuffer) : QByteArray();
         own.latestSignedPreKeyId = 1;
         own.latestPreKeyId       = 1;
+        own.registrationAttempts = {};
         signal_buffer_free(publicBuffer);
         signal_buffer_bzero_free(privateBuffer);
         SIGNAL_UNREF(identity);
@@ -1152,36 +1399,6 @@ public:
                 *error = QStringLiteral("Could not persist pre-key metadata");
             return false;
         }
-        updateReady();
-        return true;
-    }
-
-    bool clearLocalKeyMaterial(QString *error)
-    {
-        const auto signedIds = data.signedPreKeyPairs.keys();
-        for (const auto id : signedIds) {
-            if (!storage->removeSignedPreKeyPair(id)) {
-                if (error)
-                    *error = QStringLiteral("Could not remove an old OMEMO signed pre-key");
-                return false;
-            }
-        }
-        const auto preKeyIds = data.preKeyPairs.keys();
-        for (const auto id : preKeyIds) {
-            if (!storage->removePreKeyPair(id)) {
-                if (error)
-                    *error = QStringLiteral("Could not remove an old OMEMO pre-key");
-                return false;
-            }
-        }
-        if (!storage->setOwnDevice(std::nullopt)) {
-            if (error)
-                *error = QStringLiteral("Could not clear the old OMEMO identity");
-            return false;
-        }
-        data.signedPreKeyPairs.clear();
-        data.preKeyPairs.clear();
-        data.ownDevice.reset();
         updateReady();
         return true;
     }
@@ -1439,8 +1656,11 @@ public:
 
         for (const auto &deviceElement : directChildrenNS(devicesElement, QStringLiteral("device"), ns)) {
             uint32_t id = 0;
-            if (!parsePositiveInt32(deviceElement.attribute(QStringLiteral("id")), &id))
-                continue;
+            if (!parsePositiveInt32(deviceElement.attribute(QStringLiteral("id")), &id) || activeIds.contains(id)) {
+                if (error)
+                    *error = QStringLiteral("OMEMO device list contains an invalid or duplicate id");
+                return false;
+            }
             activeIds.insert(id);
             auto device                     = previous.value(id);
             auto state                      = device.protocols.value(protocol);
@@ -1497,6 +1717,11 @@ public:
         }
         data.devices.insert(bare, next);
         fetchedDeviceLists.insert(fetchedListKey(bare, protocol));
+        if (bare == client->jid().bare()) {
+            QDomDocument snapshot;
+            snapshot.appendChild(snapshot.importNode(devicesElement, true));
+            ownDeviceLists.insert(protocol, snapshot);
+        }
         for (const auto id : changedIds) {
             if (fullyRemovedIds.contains(id))
                 emit q->deviceRemoved(Jid(bare), id);
@@ -1506,85 +1731,68 @@ public:
         return true;
     }
 
-    QDomDocument makeDeviceListDocument(OmemoProtocol                  protocol,
-                                        const std::optional<uint32_t> &excludedDeviceId = {}) const
+    static QDomElement listedDevice(const QDomElement &list, uint32_t deviceId)
     {
-        QDomDocument document;
-        const auto   ns       = protocolNamespace(protocol);
-        const auto   rootName = protocol == OmemoProtocol::Legacy ? QStringLiteral("list") : QStringLiteral("devices");
-        auto         devices  = document.createElementNS(ns, rootName);
-        document.appendChild(devices);
-        if (!data.ownDevice)
-            return document;
-
-        const QString  ownBare = client->jid().bare();
-        const auto     known   = data.devices.value(ownBare);
-        QSet<uint32_t> ids;
-        ids.insert(data.ownDevice->id);
-        for (auto it = known.cbegin(); it != known.cend(); ++it) {
-            if (protocolActive(it.value(), protocol))
-                ids.insert(it.key());
+        for (const auto &device : directChildrenNS(list, QStringLiteral("device"), list.namespaceURI())) {
+            if (device.attribute(QStringLiteral("id")).toUInt() == deviceId)
+                return device;
         }
-        QList<uint32_t> sorted = ids.values();
-        std::sort(sorted.begin(), sorted.end());
-        const auto ownSignature = protocol == OmemoProtocol::Omemo2 ? signOwnLabel() : QByteArray();
-        for (const auto id : std::as_const(sorted)) {
-            if (excludedDeviceId && id == *excludedDeviceId)
-                continue;
-            auto device = document.createElementNS(ns, QStringLiteral("device"));
-            device.setAttribute(QStringLiteral("id"), QString::number(id));
-            if (id == data.ownDevice->id && !data.ownDevice->label.isEmpty()) {
-                device.setAttribute(QStringLiteral("label"), data.ownDevice->label);
-                if (protocol == OmemoProtocol::Omemo2 && ownSignature.size() == CURVE_SIGNATURE_LEN)
-                    device.setAttribute(QStringLiteral("labelsig"), QString::fromLatin1(ownSignature.toBase64()));
-            } else {
-                const auto stored = known.value(id).protocols.value(protocol);
-                if (protocol == OmemoProtocol::Legacy) {
-                    if (!stored.label.isEmpty())
-                        device.setAttribute(QStringLiteral("label"), stored.label);
-                } else if (stored.labelVerified && !stored.label.isEmpty()
-                           && stored.labelSignature.size() == CURVE_SIGNATURE_LEN) {
-                    device.setAttribute(QStringLiteral("label"), stored.label);
-                    device.setAttribute(QStringLiteral("labelsig"),
-                                        QString::fromLatin1(stored.labelSignature.toBase64()));
-                }
-            }
-            devices.appendChild(device);
-        }
-        return document;
+        return {};
     }
 
-    bool markOwnDeviceRetired(uint32_t deviceId, const QList<OmemoProtocol> &protocols, QString *error)
+    static QByteArray labelSignature(const QDomElement &device)
     {
-        const auto ownBare = client->jid().bare();
-        auto       devices = data.devices.value(ownBare);
-        auto       it      = devices.find(deviceId);
-        if (it == devices.end()) {
-            if (error)
-                *error = QStringLiteral("OMEMO device is not known for this account");
-            return false;
-        }
+        return QByteArray::fromBase64(device.attribute(QStringLiteral("labelsig")).toLatin1(),
+                                      QByteArray::AbortOnBase64DecodingErrors);
+    }
 
-        auto       device    = it.value();
-        bool       wasActive = deviceActive(device);
-        const auto now       = QDateTime::currentDateTimeUtc();
-        for (const auto protocol : protocols) {
-            auto state                      = device.protocols.value(protocol);
-            state.removalFromDeviceListDate = now;
-            device.protocols.insert(protocol, state);
-        }
-        if (!storage->addDevice(ownBare, deviceId, device)) {
-            if (error)
-                *error = QStringLiteral("Could not persist the retired OMEMO device");
+    bool ownDeviceMatches(OmemoProtocol protocol, const QDomElement &list) const
+    {
+        const auto device = listedDevice(list, data.ownDevice->id);
+        const auto label  = device.attribute(QStringLiteral("label"));
+        if (device.isNull() || label != data.ownDevice->label)
             return false;
+        if (protocol == OmemoProtocol::Legacy)
+            return true;
+        return label.isEmpty() ? !device.hasAttribute(QStringLiteral("labelsig"))
+                               : verifyDeviceLabel(ownWireIdentity(), label, labelSignature(device));
+    }
+
+    QDomDocument makeDeviceListDocument(OmemoProtocol protocol, const QDomElement &snapshot,
+                                        std::optional<uint32_t> excludedDeviceId, QString *error) const
+    {
+        const bool updateOwn = !ownDeviceMatches(protocol, snapshot);
+        if (!updateOwn && (!excludedDeviceId || listedDevice(snapshot, *excludedDeviceId).isNull()))
+            return {};
+
+        QDomDocument document;
+        auto         list = document.importNode(snapshot, true).toElement();
+        document.appendChild(list);
+        if (excludedDeviceId)
+            list.removeChild(listedDevice(list, *excludedDeviceId));
+        if (updateOwn) {
+            auto own = listedDevice(list, data.ownDevice->id);
+            if (own.isNull()) {
+                own = document.createElementNS(protocolNamespace(protocol), QStringLiteral("device"));
+                own.setAttribute(QStringLiteral("id"), QString::number(data.ownDevice->id));
+                list.appendChild(own);
+            }
+            own.removeAttribute(QStringLiteral("label"));
+            own.removeAttribute(QStringLiteral("labelsig"));
+            const auto label = data.ownDevice->label;
+            if (!label.isEmpty()) {
+                own.setAttribute(QStringLiteral("label"), label);
+                if (protocol == OmemoProtocol::Omemo2) {
+                    const auto signature = signOwnLabel();
+                    if (signature.size() != CURVE_SIGNATURE_LEN) {
+                        *error = QStringLiteral("Could not sign the local OMEMO device label");
+                        return {};
+                    }
+                    own.setAttribute(QStringLiteral("labelsig"), QString::fromLatin1(signature.toBase64()));
+                }
+            }
         }
-        it.value() = device;
-        data.devices.insert(ownBare, devices);
-        if (wasActive && !deviceActive(device))
-            emit q->deviceRemoved(Jid(ownBare), deviceId);
-        else
-            emit q->deviceChanged(Jid(ownBare), deviceId);
-        return true;
+        return document;
     }
 
     QDomDocument makeBundleDocument(OmemoProtocol protocol, QString *error) const
@@ -1920,9 +2128,22 @@ public:
         return result;
     }
 
-    std::optional<OmemoProtocol> preferredKnownProtocolFor(const QString &owner) const
+    OmemoProtocols advertisedProtocols(const Jid &fullJid) const
     {
-        const auto protocols = knownProtocolsFor(owner);
+        OmemoProtocols result;
+        if (!client || !fullJid.isValid() || fullJid.resource().isEmpty())
+            return result;
+        const auto features = client->capsManager()->features(fullJid);
+        if (features.test(QLatin1String(OmemoNs))
+            || features.test(protocolDevicesNode(OmemoProtocol::Omemo2) + QStringLiteral("+notify")))
+            result |= OmemoProtocol::Omemo2;
+        if (features.test(protocolDevicesNode(OmemoProtocol::Legacy) + QStringLiteral("+notify")))
+            result |= OmemoProtocol::Legacy;
+        return result;
+    }
+
+    static std::optional<OmemoProtocol> preferredProtocol(OmemoProtocols protocols)
+    {
         if (protocols.testFlag(OmemoProtocol::Omemo2))
             return OmemoProtocol::Omemo2;
         if (protocols.testFlag(OmemoProtocol::Legacy))
@@ -1954,43 +2175,233 @@ public:
         return result;
     }
 
-    void publishPepItem(const QString &node, const PubSubItem &item, const PubSubOptions &options,
-                        const std::function<void(bool, QString)> &callback)
+    void runProfileJobs(EncryptionJob *job, const std::function<EncryptionJob *(OmemoProtocol)> &start)
     {
-        const auto service = client->jid().bare();
-        auto       first   = client->pubSubManager()->publish(service, node, item, options);
-        connect(first, &Task::finished, q, [this, first, service, node, item, options, callback]() {
-            if (first->success()) {
-                callback(true, {});
+        struct Result {
+            int                  pending = 0;
+            EncryptionJob::Error error   = EncryptionJob::Error::None;
+            QStringList          succeeded;
+            QVariantMap          errors;
+        };
+        const auto           result = std::make_shared<Result>();
+        QList<OmemoProtocol> protocols;
+        for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+            if (supportedProtocols.testFlag(protocol))
+                protocols.append(protocol);
+        }
+        result->pending = protocols.size();
+        if (protocols.isEmpty()) {
+            job->fail(EncryptionJob::Error::Unsupported, QStringLiteral("No OMEMO wire profile is available"));
+            return;
+        }
+        const QPointer<EncryptionJob> guarded(job);
+        for (const auto protocol : protocols) {
+            auto      *child = start(protocol);
+            const auto done  = [guarded, child, protocol, result]() {
+                const auto name = protocolName(protocol);
+                if (child->success()) {
+                    result->succeeded.append(name);
+                } else {
+                    if (result->error == EncryptionJob::Error::None)
+                        result->error = child->error();
+                    result->errors.insert(name, child->errorString());
+                }
+                child->deleteLater();
+                if (--result->pending || !guarded)
+                    return;
+                EncryptionMetadata metadata;
+                metadata.details.insert(QStringLiteral("successfulProfiles"), result->succeeded);
+                metadata.details.insert(QStringLiteral("profileErrors"), result->errors);
+                if (result->errors.isEmpty()) {
+                    guarded->complete(QByteArray(), metadata);
+                } else {
+                    QStringList messages;
+                    for (auto it = result->errors.cbegin(); it != result->errors.cend(); ++it)
+                        messages.append(it.key() + QStringLiteral(": ") + it.value().toString());
+                    guarded->fail(result->error, messages.join(QStringLiteral("; ")), metadata);
+                }
+            };
+            if (child->isFinished())
+                done();
+            else
+                QObject::connect(child, &EncryptionJob::finished, q, done);
+        }
+    }
+
+    bool ownerConfigurationAdvertised() const
+    {
+        return pepFeature("config-node") || pepFeature("config-node-max") || pepFeature("multi-items")
+            || pepFeature("create-and-configure");
+    }
+
+    PubSubOptions optionsFor(OmemoProtocol protocol, bool bundle = false) const
+    {
+        PubSubOptions options;
+        if (protocol == OmemoProtocol::Omemo2 || pepFeature("publish-options") || ownerConfigurationAdvertised())
+            options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
+        if (bundle && protocol == OmemoProtocol::Omemo2)
+            options.insert(QStringLiteral("pubsub#max_items"), { QStringLiteral("max") });
+        return options;
+    }
+
+    static bool pubSubError(const Task *task, const char *condition)
+    {
+        const auto &element = task->error().appSpec;
+        return element.namespaceURI() == QLatin1String("http://jabber.org/protocol/pubsub#errors")
+            && localName(element) == QLatin1String(condition);
+    }
+
+    static JobError pepTaskError(const Task *task)
+    {
+        if (task->success())
+            return JobError::None;
+        if (task->error().condition == StanzaCondition::FeatureNotImplemented || pubSubError(task, "unsupported")
+            || pubSubError(task, "unsupported-access-model"))
+            return JobError::Unsupported;
+        return JobError::NetworkError;
+    }
+
+    void ensureNodeOptions(const QString &node, const PubSubOptions &options, bool createIfMissing,
+                           const PepResult &done)
+    {
+        if (options.isEmpty() || configuredNodes.contains(node)) {
+            done(JobError::None, {});
+            return;
+        }
+        const auto service    = client->jid().bare();
+        auto      *read       = client->pubSubManager()->nodeConfig(service, node);
+        const auto configured = [this, node, done](Task *task, bool current) {
+            if (!current) {
+                done(JobError::Cancelled, QStringLiteral("OMEMO PEP operation cancelled"));
                 return;
             }
-            const auto firstError = first->statusString();
-            if (options.isEmpty()) {
-                callback(false, firstError.isEmpty() ? QStringLiteral("Could not publish PEP item") : firstError);
+            if (task->success())
+                configuredNodes.insert(node);
+            const auto error = task->error().condition == StanzaCondition::NotAcceptable ? JobError::Unsupported
+                                                                                         : pepTaskError(task);
+            done(error, task->statusString());
+        };
+        runPepTask(read, [this, read, service, node, options, createIfMissing, configured, done](bool current) {
+            if (!current) {
+                done(JobError::Cancelled, QStringLiteral("OMEMO PEP operation cancelled"));
                 return;
             }
-            auto configure = client->pubSubManager()->configureNode(service, node, options);
-            connect(
-                configure, &Task::finished, q, [this, configure, service, node, item, options, callback, firstError]() {
-                    if (!configure->success()) {
-                        callback(false,
-                                 firstError.isEmpty() ? QStringLiteral("Could not publish or configure PEP node")
-                                                      : firstError);
-                        return;
-                    }
-                    auto retry = client->pubSubManager()->publish(service, node, item, options);
-                    connect(retry, &Task::finished, q, [retry, callback]() {
-                        callback(retry->success(),
-                                 retry->success()
-                                     ? QString()
-                                     : (retry->statusString().isEmpty() ? QStringLiteral("Could not publish PEP item")
-                                                                        : retry->statusString()));
+            const auto error = pepTaskError(read);
+            if (!read->success()) {
+                if (createIfMissing
+                    && (read->error().condition == StanzaCondition::ItemNotFound
+                        || (error == JobError::Unsupported && pepFeature("create-and-configure")))) {
+                    auto *create = client->pubSubManager()->createNode(service, node, options);
+                    runPepTask(create, [this, create, node, options, configured, done](bool active) {
+                        if (active && create->success() && !pepFeature("create-and-configure"))
+                            ensureNodeOptions(node, options, false, done);
+                        else
+                            configured(create, active);
                     });
-                    retry->go(true);
-                });
-            configure->go(true);
+                } else {
+                    done(error, read->statusString());
+                }
+                return;
+            }
+            const auto    existing = read->options();
+            PubSubOptions changes;
+            for (auto it = options.cbegin(); it != options.cend(); ++it) {
+                if (!existing.contains(it.key())) {
+                    done(JobError::Unsupported, QStringLiteral("The PEP node does not expose %1").arg(it.key()));
+                    return;
+                }
+                if (existing.value(it.key()) != it.value())
+                    changes.insert(it.key(), it.value());
+            }
+            if (changes.isEmpty()) {
+                configuredNodes.insert(node);
+                done(JobError::None, {});
+                return;
+            }
+            auto *write = client->pubSubManager()->configureNode(service, node, changes);
+            runPepTask(write, [write, configured](bool active) { configured(write, active); });
         });
-        first->go(true);
+    }
+
+    void publishPepItem(OmemoProtocol protocol, const QString &node, const QString &itemId,
+                        const PubSubOptions &options, const std::function<QDomDocument(QString *)> &makeDocument,
+                        const PepResult &done)
+    {
+        const auto send = [this, protocol, node, itemId, makeDocument,
+                           done](const PubSubOptions                            &preconditions,
+                                 const std::function<void(PubSubPublishTask *)> &reply) {
+            if (!serverSupportsPublication(protocol)) {
+                done(JobError::Unsupported, QStringLiteral("The account's PEP service cannot publish this profile"));
+                return;
+            }
+            QString    error;
+            const auto document = makeDocument(&error);
+            if (document.documentElement().isNull()) {
+                done(error.isEmpty() ? JobError::None : JobError::CryptoError, error);
+                return;
+            }
+            auto *task = client->pubSubManager()->publish(
+                client->jid().bare(), node, PubSubItem(itemId, document.documentElement()), preconditions);
+            runPepTask(task, [task, reply, done](bool current) {
+                if (current)
+                    reply(task);
+                else
+                    done(JobError::Cancelled, QStringLiteral("OMEMO PEP operation cancelled"));
+            });
+        };
+        const auto finish = [this, node, done](PubSubPublishTask *task) {
+            if (pubSubError(task, "precondition-not-met"))
+                configuredNodes.remove(node);
+            done(pepTaskError(task), task->statusString());
+        };
+        if (options.isEmpty()) {
+            send({}, finish);
+            return;
+        }
+
+        const auto configureThenPublish = [this, protocol, node, options, send, finish, done](bool keepPreconditions) {
+            ensureNodeOptions(
+                node, options, true,
+                [protocol, options, keepPreconditions, send, finish, done](JobError error, const QString &text) {
+                    if (error == JobError::None)
+                        send(keepPreconditions ? options : PubSubOptions(), finish);
+                    else if (error == JobError::Unsupported && protocol == OmemoProtocol::Legacy)
+                        send({}, finish);
+                    else
+                        done(error, text);
+                });
+        };
+        if (accountDiscovered() && !pepFeature("publish-options") && ownerConfigurationAdvertised()) {
+            configureThenPublish(false);
+            return;
+        }
+
+        send(options, [this, protocol, node, configureThenPublish, send, finish](PubSubPublishTask *task) {
+            if (task->success()) {
+                configuredNodes.insert(node);
+                finish(task);
+                return;
+            }
+            const bool  unmetPrecondition = pubSubError(task, "precondition-not-met");
+            const auto &error             = task->error();
+            const bool  missingNode       = error.condition == StanzaCondition::ItemNotFound;
+            const bool  optionsRejected   = pubSubError(task, "unsupported-access-model")
+                || (pubSubError(task, "unsupported")
+                    && error.appSpec.attribute(QStringLiteral("feature")) == QLatin1String("publish-options"))
+                || (error.condition == StanzaCondition::FeatureNotImplemented && error.appSpec.isNull());
+            if (unmetPrecondition || missingNode || optionsRejected) {
+                configuredNodes.remove(node);
+                if (!accountDiscovered() || ownerConfigurationAdvertised() || unmetPrecondition) {
+                    configureThenPublish(unmetPrecondition || (missingNode && pepFeature("publish-options")));
+                    return;
+                }
+                if (protocol == OmemoProtocol::Legacy && optionsRejected) {
+                    send({}, finish);
+                    return;
+                }
+            }
+            finish(task);
+        });
     }
 
     QDomDocument emptyDeviceList(OmemoProtocol protocol) const
@@ -2001,46 +2412,106 @@ public:
         return document;
     }
 
-    void fetchDeviceList(const QString &owner, OmemoProtocol protocol,
-                         const std::function<void(bool, QString)> &callback)
+    void fetchDeviceList(const QString &owner, OmemoProtocol protocol, const DeviceListCallback &callback)
     {
-        const QStringList ids
-            = protocol == OmemoProtocol::Omemo2 ? QStringList { QStringLiteral("current") } : QStringList {};
-        const int maxItems = protocol == OmemoProtocol::Legacy ? 1 : 0;
-        auto task = client->pubSubManager()->items(Jid(owner).bare(), protocolDevicesNode(protocol), ids, maxItems);
-        connect(task, &Task::finished, q, [this, task, owner, protocol, callback]() {
+        if (!pepConnected()) {
+            callback(false, QStringLiteral("Disconnected"));
+            return;
+        }
+        const auto key = fetchedListKey(Jid(owner).bare(), protocol);
+        if (const auto pending = pendingDeviceLists.value(key)) {
+            pending->callbacks.append(callback);
+            return;
+        }
+        const auto request = std::make_shared<DeviceListRequest>();
+        request->callbacks.append(callback);
+        pendingDeviceLists.insert(key, request);
+        // Both profiles publish one logical list. Fetch the latest item even
+        // when an older client used an item id other than "current".
+        auto task     = client->pubSubManager()->items(Jid(owner).bare(), protocolDevicesNode(protocol), {}, 1);
+        request->task = task;
+        runPepTask(task, [this, task, owner, protocol, key, request](bool current) {
+            const auto finish = [this, key, request](bool ok, const QString &error) {
+                if (pendingDeviceLists.value(key) == request)
+                    pendingDeviceLists.remove(key);
+                const auto callbacks = std::exchange(request->callbacks, {});
+                for (const auto &done : callbacks)
+                    done(ok, error);
+            };
+            if (!current || pendingDeviceLists.value(key) != request) {
+                finish(false, QStringLiteral("Device list request invalidated"));
+                return;
+            }
             if (!task->success()) {
                 if (task->error().condition == Stanza::Error::ErrorCond::ItemNotFound) {
                     auto       empty = emptyDeviceList(protocol);
                     QString    mergeError;
                     const bool ok = mergeDeviceList(owner, protocol, empty.documentElement(), &mergeError);
-                    callback(ok, mergeError);
+                    finish(ok, mergeError);
                     return;
                 }
-                callback(false,
-                         task->statusString().isEmpty()
-                             ? QStringLiteral("Could not fetch %1 OMEMO device list").arg(protocolName(protocol))
-                             : task->statusString());
+                finish(false,
+                       task->statusString().isEmpty()
+                           ? QStringLiteral("Could not fetch %1 OMEMO device list").arg(protocolName(protocol))
+                           : task->statusString());
                 return;
             }
-            QDomElement payload;
-            for (const auto &item : task->items()) {
-                if ((protocol == OmemoProtocol::Omemo2 && item.id() == QLatin1String("current")) || payload.isNull())
-                    payload = item.payload();
-            }
-            if (payload.isNull()) {
-                auto empty = emptyDeviceList(protocol);
-                payload    = empty.documentElement();
-                QString    mergeError;
-                const bool ok = mergeDeviceList(owner, protocol, payload, &mergeError);
-                callback(ok, mergeError);
+            const auto items = task->items();
+            if (items.size() > 1) {
+                finish(false, QStringLiteral("The PEP service returned multiple OMEMO device-list items"));
                 return;
             }
+            const auto empty   = items.isEmpty() ? emptyDeviceList(protocol) : QDomDocument();
+            const auto payload = items.isEmpty() ? empty.documentElement() : items.constFirst().payload();
             QString    mergeError;
             const bool ok = mergeDeviceList(owner, protocol, payload, &mergeError);
-            callback(ok, mergeError);
+            finish(ok, mergeError);
         });
-        task->go(true);
+    }
+
+    void acceptDeviceListEvent(const QString &owner, OmemoProtocol protocol, const QDomElement &payload)
+    {
+        QString error;
+        if (!mergeDeviceList(owner, protocol, payload, &error)) {
+            emit q->warning(error);
+            return;
+        }
+        // The authoritative event also satisfies callers waiting for the GET.
+        // Cancel that Task so a late result cannot apply an older snapshot.
+        if (const auto request = pendingDeviceLists.take(fetchedListKey(owner, protocol))) {
+            pepTasks.remove(request->task);
+            request->task->safeDelete();
+            const auto callbacks = std::exchange(request->callbacks, {});
+            for (const auto &done : callbacks)
+                done(true, {});
+        }
+        if (owner != client->jid().bare() || !data.ownDevice || !data.ownDevice->registeredProtocols.testFlag(protocol)
+            || !serverSupportsPublication(protocol)
+            || ownDeviceMatches(protocol, ownDeviceLists.value(protocol).documentElement()))
+            return;
+
+        auto &publication         = publications[protocol];
+        publication.listPublished = false;
+        if (publication.bundlePublished && !publication.setup && !publication.devices) {
+            auto *job = q->publishOwnDevice(protocol);
+            onJobFinished(job, q, [this, job, protocol]() {
+                job->deleteLater();
+                if (!job->success() && job->error() != JobError::Cancelled)
+                    emit q->warning(QStringLiteral("%1 OMEMO device reannouncement failed: %2")
+                                        .arg(protocolName(protocol), job->errorString()));
+            });
+        }
+        updateProfileStates();
+    }
+
+    void ensureOwnDeviceList(OmemoProtocol protocol, const DeviceListCallback &callback)
+    {
+        const auto owner = client->jid().bare();
+        if (fetchedDeviceLists.contains(fetchedListKey(owner, protocol))) {
+            callback(true, {});
+            return;
+        }
+        fetchDeviceList(owner, protocol, callback);
     }
 
     static QString missingBundle(OmemoProtocol protocol, uint32_t id)
@@ -2053,109 +2524,429 @@ public:
         return error.contains(QLatin1String(" OMEMO bundle is published for device "));
     }
 
-    void fetchBundle(const QString &owner, uint32_t id, OmemoProtocol protocol, bool build,
-                     const std::function<void(bool, EncryptionJob::Error, QString)> &callback)
+    void requestBundle(const QString &owner, uint32_t id, OmemoProtocol protocol,
+                       const std::function<void(std::optional<Bundle>, JobError, const QString &)> &callback)
     {
         const QStringList ids
             = protocol == OmemoProtocol::Omemo2 ? QStringList { QString::number(id) } : QStringList {};
         const int maxItems = protocol == OmemoProtocol::Legacy ? 1 : 0;
         auto task = client->pubSubManager()->items(Jid(owner).bare(), protocolBundleNode(protocol, id), ids, maxItems);
-        connect(task, &Task::finished, q, [this, task, owner, id, protocol, build, callback]() {
-            if (!task->success() && task->error().condition == Stanza::Error::ErrorCond::ItemNotFound) {
-                // A legacy bundle node that does not exist: the device published no bundle.
-                callback(false, EncryptionJob::Error::ProtocolError, missingBundle(protocol, id));
+        runPepTask(task, [this, task, id, protocol, callback](bool current) {
+            if (!current) {
+                callback({}, JobError::Cancelled, QStringLiteral("OMEMO bundle request cancelled"));
                 return;
             }
             if (!task->success()) {
-                callback(false, EncryptionJob::Error::NetworkError,
-                         task->statusString().isEmpty()
-                             ? QStringLiteral("Could not fetch %1 OMEMO bundle").arg(protocolName(protocol))
-                             : task->statusString());
+                if (task->error().condition == StanzaCondition::ItemNotFound)
+                    callback({}, JobError::None, missingBundle(protocol, id));
+                else
+                    callback({}, JobError::NetworkError, task->statusString());
                 return;
             }
-            // OMEMO 2 keeps the bundles of all devices in one node: only the item of this device is its
-            // bundle. A server that ignores the requested item (or keeps one item per node) must not get
-            // another device's identity pinned for this one. A legacy node holds this device's bundle only.
+
+            // A server that ignores item ids must not cause a pin to another
+            // device's bundle. Legacy nodes contain one logical bundle each.
             QDomElement payload;
-            for (const auto &item : task->items()) {
-                if (protocol == OmemoProtocol::Omemo2 ? item.id() == QString::number(id) : payload.isNull())
-                    payload = item.payload();
+            const auto  items = task->items();
+            for (const auto &item : items) {
+                if (protocol == OmemoProtocol::Omemo2 && item.id() != QString::number(id))
+                    continue;
+                if (!payload.isNull() || item.payload().isNull()) {
+                    callback({}, JobError::ProtocolError, QStringLiteral("Invalid OMEMO bundle items"));
+                    return;
+                }
+                payload = item.payload();
             }
             if (payload.isNull()) {
-                callback(false, EncryptionJob::Error::ProtocolError, missingBundle(protocol, id));
+                callback({}, JobError::None, missingBundle(protocol, id));
                 return;
             }
             QString    parseError;
             const auto bundle = parseBundle(payload, protocol, &parseError);
-            if (!bundle) {
-                callback(false, EncryptionJob::Error::ProtocolError, parseError);
-                return;
-            }
+            callback(bundle, bundle ? JobError::None : JobError::ProtocolError, parseError);
+        });
+    }
 
-            const auto bare      = Jid(owner).bare();
-            const auto stored    = storedIdentityFromWire(bundle->identityKey, protocol);
-            const auto canonical = wireIdentityFromStored(stored, OmemoProtocol::Omemo2);
-            if (stored.isEmpty() || canonical.isEmpty()) {
-                callback(false, EncryptionJob::Error::ProtocolError,
-                         QStringLiteral("Remote OMEMO identity key could not be decoded"));
+    void fetchBundle(const QString &owner, uint32_t id, OmemoProtocol protocol, bool build,
+                     const std::function<void(bool, JobError, QString)> &callback)
+    {
+        requestBundle(owner, id, protocol,
+                      [this, owner, id, protocol, build, callback](const std::optional<Bundle> &bundle, JobError error,
+                                                                   const QString &message) {
+                          if (!bundle) {
+                              callback(false, error == JobError::None ? JobError::ProtocolError : error, message);
+                              return;
+                          }
+
+                          const auto bare      = Jid(owner).bare();
+                          const auto stored    = storedIdentityFromWire(bundle->identityKey, protocol);
+                          const auto canonical = wireIdentityFromStored(stored, OmemoProtocol::Omemo2);
+                          if (stored.isEmpty() || canonical.isEmpty()) {
+                              callback(false, JobError::ProtocolError,
+                                       QStringLiteral("Remote OMEMO identity key could not be decoded"));
+                              return;
+                          }
+                          const auto pin    = qMakePair(bare, id);
+                          auto       device = data.devices.value(bare).value(id);
+                          auto       state  = device.protocols.value(protocol);
+                          if (protocol == OmemoProtocol::Omemo2 && ambiguousPins.contains(pin)) {
+                              if (!state.keyId.isEmpty() && state.keyId != stored) {
+                                  if (!forgetPin(bare, id, protocol)) {
+                                      callback(false, JobError::StorageError,
+                                               QStringLiteral("Could not forget a wrong OMEMO identity"));
+                                      return;
+                                  }
+                                  device = data.devices.value(bare).value(id);
+                                  state  = device.protocols.value(protocol);
+                              } else {
+                                  ambiguousPins.remove(pin); // the device's own bundle confirms it
+                              }
+                          }
+                          if (!state.keyId.isEmpty() && state.keyId != stored) {
+                              callback(
+                                  false, JobError::AuthenticationFailed,
+                                  QStringLiteral("Remote %1 OMEMO identity key changed").arg(protocolName(protocol)));
+                              return;
+                          }
+                          const bool newIdentity = state.keyId.isEmpty();
+                          const bool verified    = protocol == OmemoProtocol::Omemo2
+                              && verifyDeviceLabel(bundle->identityKey, state.label, state.labelSignature);
+                          if (newIdentity || verified != state.labelVerified) {
+                              state.keyId         = stored;
+                              state.labelVerified = verified;
+                              device.protocols.insert(protocol, state);
+                              if (!setDevice(bare, id, device)) {
+                                  callback(false, JobError::StorageError,
+                                           QStringLiteral("Could not persist remote OMEMO identity"));
+                                  return;
+                              }
+                              if (newIdentity && trustLevel(bare, canonical) == EncryptionTrustLevel::Undecided
+                                  && newIdentityTrust != EncryptionTrustLevel::Undecided) {
+                                  if (!trustStorage->setTrustLevel(OmemoEncryption::methodId(), Jid(bare), canonical,
+                                                                   newIdentityTrust)) {
+                                      callback(false, JobError::StorageError,
+                                               QStringLiteral("Could not persist OMEMO trust state"));
+                                      return;
+                                  }
+                                  emit q->trustChanged(Jid(bare), canonical, newIdentityTrust);
+                              }
+                          }
+                          if (!build) {
+                              callback(true, JobError::None, {});
+                              return;
+                          }
+                          if (!identityAccepted(bare, canonical)) {
+                              callback(false, JobError::UntrustedIdentity,
+                                       QStringLiteral("Remote OMEMO identity is not trusted by policy"));
+                              return;
+                          }
+                          QString   buildError;
+                          const int code = buildSession(owner, id, protocol, *bundle, &buildError);
+                          callback(code == SG_SUCCESS, signalErrorToJob(code), buildError);
+                      });
+    }
+
+    void fetchBundleIdentities(const QList<QPair<QString, uint32_t>> &targets, OmemoProtocol protocol, int index,
+                               const PepResult &done)
+    {
+        if (index == targets.size()) {
+            done(JobError::None, {});
+            return;
+        }
+        const auto &target = targets.at(index);
+        fetchBundle(target.first, target.second, protocol, false,
+                    [this, targets, protocol, index, done](bool ok, JobError error, const QString &message) {
+                        if (ok)
+                            fetchBundleIdentities(targets, protocol, index + 1, done);
+                        else
+                            done(error, message);
+                    });
+    }
+
+    void prepareRegistration(OmemoProtocol protocol, const PepResult &done)
+    {
+        if (data.ownDevice->registeredProtocols.testFlag(protocol)) {
+            done(JobError::None, {});
+            return;
+        }
+        ensureOwnDeviceList(protocol, [this, protocol, done](bool ok, const QString &error) {
+            if (!ok || !data.ownDevice) {
+                done(pepConnected() ? JobError::NetworkError : JobError::Cancelled, error);
                 return;
             }
-            const auto pin    = qMakePair(bare, id);
-            auto       device = data.devices.value(bare).value(id);
-            auto       state  = device.protocols.value(protocol);
-            if (protocol == OmemoProtocol::Omemo2 && ambiguousPins.contains(pin)) {
-                if (!state.keyId.isEmpty() && state.keyId != stored) {
-                    if (!forgetPin(bare, id, protocol)) {
-                        callback(false, EncryptionJob::Error::StorageError,
-                                 QStringLiteral("Could not forget a wrong OMEMO identity"));
-                        return;
-                    }
-                    device = data.devices.value(bare).value(id);
-                    state  = device.protocols.value(protocol);
-                } else {
-                    ambiguousPins.remove(pin); // the device's own bundle confirms it
-                }
-            }
-            if (!state.keyId.isEmpty() && state.keyId != stored) {
-                callback(false, EncryptionJob::Error::AuthenticationFailed,
-                         QStringLiteral("Remote %1 OMEMO identity key changed").arg(protocolName(protocol)));
-                return;
-            }
-            if (state.keyId.isEmpty()) {
-                state.keyId = stored;
-                if (protocol == OmemoProtocol::Omemo2 && !state.label.isEmpty())
-                    state.labelVerified = verifyDeviceLabel(bundle->identityKey, state.label, state.labelSignature);
-                device.protocols.insert(protocol, state);
-                if (!setDevice(bare, id, device)) {
-                    callback(false, EncryptionJob::Error::StorageError,
-                             QStringLiteral("Could not persist remote OMEMO identity"));
+            const auto snapshot = ownDeviceLists.value(protocol);
+            auto       own      = *data.ownDevice;
+            const auto listed   = listedDevice(snapshot.documentElement(), own.id);
+            const auto checked  = [this, protocol, snapshot, done]() {
+                publications[protocol].checkedList = snapshot;
+                done(JobError::None, {});
+            };
+            if (!listed.isNull() && own.registrationAttempts.testFlag(protocol)) {
+                // If a reply was lost (or an older client wrote the store), prove
+                // that the id already in PEP belongs to this identity.
+                if (publications.value(protocol).bundlePublished
+                    && publications.value(protocol).checkedList == snapshot) {
+                    checked();
                     return;
                 }
-                if (trustLevel(bare, canonical) == EncryptionTrustLevel::Undecided
-                    && newIdentityTrust != EncryptionTrustLevel::Undecided) {
-                    if (!trustStorage->setTrustLevel(OmemoEncryption::methodId(), Jid(bare), canonical,
-                                                     newIdentityTrust)) {
-                        callback(false, EncryptionJob::Error::StorageError,
-                                 QStringLiteral("Could not persist OMEMO trust state"));
-                        return;
-                    }
-                    emit q->trustChanged(Jid(bare), canonical, newIdentityTrust);
+                requestBundle(
+                    client->jid().bare(), own.id, protocol,
+                    [this, protocol, snapshot, listed, checked, done](const std::optional<Bundle> &bundle,
+                                                                      JobError error, const QString &message) {
+                        if (error != JobError::None) {
+                            done(error, message);
+                            return;
+                        }
+                        if (snapshot != ownDeviceLists.value(protocol)) {
+                            done(JobError::NetworkError,
+                                 QStringLiteral("The OMEMO device list changed during registration"));
+                            return;
+                        }
+                        const bool ours = bundle ? bundle->identityKey == ownWireIdentity(protocol)
+                                                 : protocol == OmemoProtocol::Omemo2
+                                && verifyDeviceLabel(ownWireIdentity(), listed.attribute(QStringLiteral("label")),
+                                                     labelSignature(listed));
+                        if (ours) {
+                            checked();
+                        } else {
+                            done(JobError::ProtocolError,
+                                 bundle ? QStringLiteral("The OMEMO device id belongs to another identity") : message);
+                        }
+                    });
+                return;
+            }
+            if (!listed.isNull()) {
+                if (own.registeredProtocols || own.registrationAttempts) {
+                    done(JobError::ProtocolError,
+                         QStringLiteral("The device id is already used in %1 OMEMO").arg(protocolName(protocol)));
+                    return;
+                }
+                // Only a device id which could never have reached PEP can be changed.
+                constexpr int MaxCollisionRetries = 32;
+                for (int attempt = 0; attempt < MaxCollisionRetries; ++attempt) {
+                    own.id = newDeviceId();
+                    if (own.id
+                        && std::none_of(ownDeviceLists.cbegin(), ownDeviceLists.cend(), [&own](const auto &list) {
+                               return !listedDevice(list.documentElement(), own.id).isNull();
+                           }))
+                        break;
+                    own.id = 0;
+                }
+                if (!own.id) {
+                    done(JobError::CryptoError, QStringLiteral("Could not generate a unique OMEMO device id"));
+                    return;
                 }
             }
-            if (!build) {
-                callback(true, EncryptionJob::Error::None, {});
-                return;
+            if (!own.registrationAttempts.testFlag(protocol)) {
+                own.registrationAttempts |= protocol;
+                if (!setOwn(own)) {
+                    done(JobError::StorageError, QStringLiteral("Could not persist the OMEMO registration attempt"));
+                    return;
+                }
             }
-            if (!identityAccepted(bare, canonical)) {
-                callback(false, EncryptionJob::Error::UntrustedIdentity,
-                         QStringLiteral("Remote OMEMO identity is not trusted by policy"));
-                return;
-            }
-            QString   buildError;
-            const int code = buildSession(owner, id, protocol, *bundle, &buildError);
-            callback(code == SG_SUCCESS, signalErrorToJob(code), buildError);
+            checked();
         });
-        task->go(true);
+    }
+
+    bool publicationAllowed(OmemoProtocol protocol, EncryptionJob *job) const
+    {
+        if (!supportedProtocols.testFlag(protocol)) {
+            job->fail(JobError::Unsupported,
+                      QStringLiteral("The %1 OMEMO wire profile is unavailable locally").arg(protocolName(protocol)));
+        } else if (!pepConnected()) {
+            job->fail(JobError::NetworkError, QStringLiteral("No active XMPP connection for OMEMO publication"));
+        } else if (!serverSupportsPublication(protocol)) {
+            job->fail(JobError::Unsupported,
+                      QStringLiteral("The account's PEP service cannot publish %1 OMEMO").arg(protocolName(protocol)));
+        } else if (!ready) {
+            job->fail(JobError::NoSession, QStringLiteral("The local OMEMO key material is incomplete"));
+        }
+        return !job->isFinished();
+    }
+
+    EncryptionJob *followJob(EncryptionJob *running)
+    {
+        auto *job = new EncryptionJob(q);
+        onJobFinished(running, job, [job, running]() {
+            if (running->success())
+                job->complete(running->data(), running->metadata());
+            else
+                job->fail(running->error(), running->errorString(), running->metadata());
+        });
+        return job;
+    }
+
+    void writeOwnDeviceList(OmemoProtocol protocol, std::optional<uint32_t> excluded, int retries,
+                            const PepResult &done)
+    {
+        const auto node     = protocolDevicesNode(protocol);
+        const auto options  = optionsFor(protocol);
+        const auto snapshot = ownDeviceLists.value(protocol);
+        const auto matches  = [this, protocol, excluded](const QDomElement &list) {
+            return ownDeviceMatches(protocol, list) && (!excluded || listedDevice(list, *excluded).isNull());
+        };
+        const bool verifyOpen = ownerConfigurationAdvertised()
+            || (protocol == OmemoProtocol::Omemo2 && !data.ownDevice->registeredProtocols.testFlag(protocol));
+        if (matches(snapshot.documentElement()) && !configuredNodes.contains(node) && verifyOpen) {
+            // The contents need no write, but an existing node may still have
+            // presence-only access. Repair its configuration independently.
+            ensureNodeOptions(node, options, false,
+                              [this, protocol, excluded, retries, done](JobError error, const QString &message) {
+                                  if (error == JobError::None
+                                      || (error == JobError::Unsupported && protocol == OmemoProtocol::Legacy)) {
+                                      // Legacy can keep operating with the service's access policy if open is
+                                      // unavailable.
+                                      if (error == JobError::Unsupported) {
+                                          done(JobError::None, {});
+                                          return;
+                                      }
+                                      writeOwnDeviceList(protocol, excluded, retries, done);
+                                  } else {
+                                      done(error, message);
+                                  }
+                              });
+            return;
+        }
+
+        struct Write {
+            QDomDocument base;
+            QDomDocument document;
+        };
+        const auto write = std::make_shared<Write>();
+        publishPepItem(
+            protocol, node, QStringLiteral("current"), options,
+            [this, protocol, excluded, write](QString *error) {
+                write->base = ownDeviceLists.value(protocol);
+                if (!data.ownDevice->registeredProtocols.testFlag(protocol)
+                    && publications.value(protocol).checkedList != write->base
+                    && !listedDevice(write->base.documentElement(), data.ownDevice->id).isNull()) {
+                    *error = QStringLiteral("The device id appeared in the OMEMO device list during registration");
+                    return QDomDocument();
+                }
+                write->document = makeDeviceListDocument(protocol, write->base.documentElement(), excluded, error);
+                return write->document;
+            },
+            [this, protocol, excluded, retries, write, matches, done](JobError error, const QString &message) {
+                if (error != JobError::None) {
+                    done(error, message);
+                    return;
+                }
+                const auto payload = write->document.documentElement();
+                if (!payload.isNull() && ownDeviceLists.value(protocol) == write->base) {
+                    QString mergeError;
+                    if (!mergeDeviceList(client->jid().bare(), protocol, payload, &mergeError)) {
+                        done(JobError::StorageError, mergeError);
+                        return;
+                    }
+                }
+                // A PEP event supersedes the base of an outstanding SET even if
+                // the SET succeeded. Recompute a needed correction from that event.
+                if (matches(ownDeviceLists.value(protocol).documentElement())) {
+                    done(JobError::None, {});
+                } else if (retries) {
+                    writeOwnDeviceList(protocol, excluded, retries - 1, done);
+                } else {
+                    done(JobError::NetworkError, QStringLiteral("The OMEMO device list changed during publication"));
+                }
+            });
+    }
+
+    EncryptionJob *setUpProfile(OmemoProtocol protocol)
+    {
+        if (const auto running = publications.value(protocol).setup)
+            return followJob(running);
+        auto *job = new EncryptionJob(q);
+        if (!publicationAllowed(protocol, job))
+            return job;
+        publications[protocol].setup = job;
+        updateProfileStates();
+        const auto done = [this, job, protocol](JobError error, const QString &message) {
+            publications[protocol].setup.clear();
+            updateProfileStates();
+            finishJob(job, error, message);
+        };
+        auto *bundle = q->publishOwnBundle(protocol);
+        onJobFinished(bundle, job, [this, job, bundle, protocol, done]() {
+            bundle->deleteLater();
+            if (!bundle->success()) {
+                done(bundle->error(), bundle->errorString());
+                return;
+            }
+            auto *list = q->publishOwnDevice(protocol);
+            onJobFinished(list, job, [list, done]() {
+                list->deleteLater();
+                done(list->error(), list->errorString());
+            });
+        });
+        return job;
+    }
+
+    EncryptionJob *updateOwnDeviceList(OmemoProtocol protocol, std::optional<uint32_t> excluded = {})
+    {
+        auto *job = new EncryptionJob(q);
+        if (!publicationAllowed(protocol, job))
+            return job;
+        if (const auto running = publications.value(protocol).devices) {
+            onJobFinished(running, job, [this, job, running, protocol, excluded]() {
+                if (!running->success()) {
+                    finishJob(job, running->error(), running->errorString());
+                } else {
+                    auto *next = updateOwnDeviceList(protocol, excluded);
+                    onJobFinished(next, job, [next, job]() {
+                        next->deleteLater();
+                        finishJob(job, next->error(), next->errorString());
+                    });
+                }
+            });
+            return job;
+        }
+        if (!publications.value(protocol).bundlePublished) {
+            job->fail(JobError::NoSession, QStringLiteral("Publish the OMEMO bundle before announcing its device"));
+            return job;
+        }
+
+        auto *worker                   = new EncryptionJob(q);
+        publications[protocol].devices = worker;
+        onJobFinished(worker, job, [job, worker]() { finishJob(job, worker->error(), worker->errorString()); });
+        updateProfileStates();
+        const auto done = [this, worker, protocol](JobError error, const QString &message) {
+            auto &publication = publications[protocol];
+            publication.devices.clear();
+            publication.listPublished = error == JobError::None;
+            publication.listFailed    = error != JobError::None && error != JobError::Cancelled;
+            publication.unsupported |= error == JobError::Unsupported;
+            updateProfileStates();
+            worker->deleteLater();
+            finishJob(worker, error, message);
+        };
+
+        ensureOwnDeviceList(protocol, [this, protocol, excluded, done](bool ok, const QString &error) {
+            if (!ok) {
+                done(pepConnected() ? JobError::NetworkError : JobError::Cancelled, error);
+                return;
+            }
+            prepareRegistration(protocol, [this, protocol, excluded, done](JobError error, const QString &message) {
+                if (error != JobError::None) {
+                    done(error, message);
+                    return;
+                }
+                writeOwnDeviceList(
+                    protocol, excluded, 1, [this, protocol, done](JobError error, const QString &message) {
+                        if (error == JobError::None && !data.ownDevice->registeredProtocols.testFlag(protocol)) {
+                            auto own = *data.ownDevice;
+                            own.registeredProtocols |= protocol;
+                            own.registrationAttempts &= ~OmemoProtocols(protocol);
+                            if (!setOwn(own)) {
+                                done(JobError::StorageError,
+                                     QStringLiteral("Could not persist the OMEMO registration"));
+                                return;
+                            }
+                        }
+                        done(error, message);
+                    });
+            });
+        });
+        return job;
     }
 
     void
@@ -2173,6 +2964,11 @@ public:
         if (!protocol || !supportedProtocols.testFlag(*protocol)) {
             callback(false, EncryptionJob::Error::Unsupported,
                      QStringLiteral("OMEMO recovery context has no supported wire profile"), metadata);
+            return;
+        }
+        if (buildSession && profileState(*protocol) != ProfileState::Ready) {
+            callback(false, JobError::NoSession, QStringLiteral("The OMEMO wire profile is not ready for recovery"),
+                     metadata);
             return;
         }
 
@@ -2240,12 +3036,12 @@ public:
         // latency must not accumulate one RTT at a time, but avoid flooding
         // PEP services with an unlimited number of simultaneous requests.
         constexpr int MaxConcurrentDeviceLists = 4;
-        const int     end = qMin(index + MaxConcurrentDeviceLists, owners.size());
+        const int     end                      = qMin(index + MaxConcurrentDeviceLists, owners.size());
         struct Batch {
             int     pending = 0;
             QString firstError;
         };
-        auto batch = std::make_shared<Batch>();
+        auto batch     = std::make_shared<Batch>();
         batch->pending = end - index;
 
         const auto completed = [this, batch, owners, protocol, end, callback](bool ok, const QString &error) {
@@ -2265,19 +3061,16 @@ public:
             if (fetchedDeviceLists.contains(fetchedListKey(owner, protocol))) {
                 completed(true, {});
             } else {
-                fetchDeviceList(owner, protocol, [completed](bool ok, const QString &error) {
-                    completed(ok, error);
-                });
+                fetchDeviceList(owner, protocol, [completed](bool ok, const QString &error) { completed(ok, error); });
             }
         }
     }
 
-    void ensureSessions(const QList<QPair<QString, uint32_t>> &targets, OmemoProtocol protocol, int index,
-                        bool                                    skipUnusableBundles,
-                        const std::function<void(bool, EncryptionJob::Error, QString, QList<QPair<QString, uint32_t>>,
-                                                 QStringList)> &callback,
-                        QList<QPair<QString, uint32_t>> readyTargets = {}, QStringList skippedTargets = {},
-                        QString trustError = {})
+    void ensureSessions(
+        const QList<QPair<QString, uint32_t>> &targets, OmemoProtocol protocol, int index, bool skipUnusableBundles,
+        const std::function<void(bool, EncryptionJob::Error, QString, QList<QPair<QString, uint32_t>>, QStringList)>
+                                       &callback,
+        QList<QPair<QString, uint32_t>> readyTargets = {}, QStringList skippedTargets = {}, QString trustError = {})
     {
         if (index >= targets.size()) {
             // Discover every pending identity before asking the host for a
@@ -2289,8 +3082,8 @@ public:
         }
         const auto target = targets.at(index);
         if (data.ownDevice && target.first == client->jid().bare() && target.second == data.ownDevice->id) {
-            ensureSessions(targets, protocol, index + 1, skipUnusableBundles, callback, readyTargets,
-                           skippedTargets, trustError);
+            ensureSessions(targets, protocol, index + 1, skipUnusableBundles, callback, readyTargets, skippedTargets,
+                           trustError);
             return;
         }
         if (protocol == OmemoProtocol::Omemo2 && ambiguousPins.contains(target)
@@ -2353,23 +3146,24 @@ public:
     }
 
     std::optional<OmemoProtocol> selectProtocol(const QDomElement &stanza, const EncryptionContext &context,
-                                                QString *error) const
+                                                OmemoProtocols *available, QString *error) const
     {
+        *available = q->readyProtocols();
+        if (localName(stanza) != QLatin1String("message"))
+            *available &= ~OmemoProtocols(OmemoProtocol::Legacy);
         if (context.replyTo) {
             if (const auto explicitReply
                 = protocolFromName(context.replyTo->details.value(QLatin1String(OmemoProtocolOption)))) {
-                if (!supportedProtocols.testFlag(*explicitReply)) {
-                    if (error)
-                        *error = QStringLiteral("The requested OMEMO wire profile is unavailable locally");
+                if (!available->testFlag(*explicitReply)) {
+                    *error = QStringLiteral("The requested OMEMO wire profile is not ready");
                     return std::nullopt;
                 }
                 return explicitReply;
             }
         }
         if (const auto explicitProtocol = protocolFromName(context.options.value(QLatin1String(OmemoProtocolOption)))) {
-            if (!supportedProtocols.testFlag(*explicitProtocol)) {
-                if (error)
-                    *error = QStringLiteral("The requested OMEMO wire profile is unavailable locally");
+            if (!available->testFlag(*explicitProtocol)) {
+                *error = QStringLiteral("The requested OMEMO wire profile is not ready");
                 return std::nullopt;
             }
             return explicitProtocol;
@@ -2386,7 +3180,7 @@ public:
                 resources.append(to);
         }
 
-        std::optional<OmemoProtocol> selected;
+        bool hasAdvertisement = false;
         for (const auto &resource : resources) {
             // Wire-profile selection for a concrete online resource must use
             // that resource's entity capabilities first. PEP device lists are
@@ -2394,21 +3188,18 @@ public:
             // legacy-only resource merely because the bare JID has an OMEMO 2
             // device entry belonging to another resource. If resource caps are
             // unavailable, fall back to the cached PEP device state.
-            auto current = q->preferredProtocolFor(resource);
-            if (!current)
-                current = preferredKnownProtocolFor(resource.bare());
-            if (!current)
-                continue;
-            if (selected && *selected != *current) {
-                if (error)
-                    *error = QStringLiteral(
-                        "Recipients require different OMEMO wire profiles; split the operation by full JID");
-                return std::nullopt;
+            const auto advertised = advertisedProtocols(resource);
+            if (advertised) {
+                hasAdvertisement = true;
+                *available &= advertised;
             }
-            selected = current;
         }
-        if (selected)
-            return selected;
+        if (!*available) {
+            *error = QStringLiteral("No ready OMEMO wire profile is shared with the recipients");
+            return std::nullopt;
+        }
+        if (hasAdvertisement)
+            return preferredProtocol(*available);
 
         // A bare/offline JID may still have a cached PEP device list.  Prefer
         // that information before choosing the modern profile as the default.
@@ -2424,32 +3215,24 @@ public:
                 owners.append(to.bare());
         }
         for (const auto &owner : owners) {
-            if (const auto known = preferredKnownProtocolFor(owner))
+            if (const auto known = preferredProtocol(knownProtocolsFor(owner) & *available))
                 return known;
         }
-
-        if (supportedProtocols.testFlag(OmemoProtocol::Omemo2))
-            return OmemoProtocol::Omemo2;
-        if (supportedProtocols.testFlag(OmemoProtocol::Legacy))
-            return OmemoProtocol::Legacy;
-        if (error)
-            *error = QStringLiteral("No OMEMO wire profile is available locally");
-        return std::nullopt;
+        return preferredProtocol(*available);
     }
 
     // Only a confirmed empty device list can justify omitting an absent
     // room member. A list containing distrusted devices is not empty.
-    bool mayOmitRoomRecipient(const QDomElement &stanza, const EncryptionContext &context,
-                              const QString &owner, OmemoProtocol protocol) const
+    bool mayOmitRoomRecipient(const QDomElement &stanza, const EncryptionContext &context, const QString &owner,
+                              OmemoProtocol protocol) const
     {
         if (stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat")
             || !context.options.value(QStringLiteral("offlineRecipients")).toStringList().contains(owner)
             || !fetchedDeviceLists.contains(fetchedListKey(owner, protocol)))
             return false;
         const auto devices = data.devices.value(owner);
-        return std::none_of(devices.cbegin(), devices.cend(), [protocol](const auto &device) {
-            return protocolActive(device, protocol);
-        });
+        return std::none_of(devices.cbegin(), devices.cend(),
+                            [protocol](const auto &device) { return protocolActive(device, protocol); });
     }
 
     QList<QPair<QString, uint32_t>> selectTargets(const QDomElement &stanza, const EncryptionContext &context,
@@ -2530,8 +3313,8 @@ public:
 
     EncryptionJob *doEncrypt(const QDomElement &xml, const EncryptionContext &context) override
     {
-        auto        job     = new EncryptionJob(this);
-        auto        d       = method_->d.get();
+        auto job = new EncryptionJob(this);
+        auto d   = method_->d.get();
         if (!d->ready) {
             job->fail(EncryptionJob::Error::NoSession, QStringLiteral("OMEMO has not been set up locally"));
             return job;
@@ -2546,13 +3329,14 @@ public:
             job->fail(EncryptionJob::Error::NoRecipients, QStringLiteral("OMEMO groupchat requires member JIDs"));
             return job;
         }
-        QString protocolError;
-        auto protocolValue = groupchat
-            ? (d->supportedProtocols.testFlag(OmemoProtocol::Omemo2)
-                   ? std::optional<OmemoProtocol>(OmemoProtocol::Omemo2) : std::nullopt)
-            : d->selectProtocol(xml, context, &protocolError);
+        QString        protocolError;
+        OmemoProtocols available;
+        auto           protocolValue = groupchat ? (method_->readyProtocols().testFlag(OmemoProtocol::Omemo2)
+                                                        ? std::optional<OmemoProtocol>(OmemoProtocol::Omemo2)
+                                                        : std::nullopt)
+                                                 : d->selectProtocol(xml, context, &available, &protocolError);
         if (groupchat && !protocolValue)
-            protocolError = QStringLiteral("OMEMO groupchat requires OMEMO 2");
+            protocolError = QStringLiteral("OMEMO groupchat requires a ready OMEMO 2 profile");
         if (!protocolValue) {
             job->fail(EncryptionJob::Error::Unsupported, protocolError);
             return job;
@@ -2560,7 +3344,7 @@ public:
         // A wire profile chosen explicitly (a reply, the caller's option) is kept.
         const bool legacyFallback = !groupchat && *protocolValue == OmemoProtocol::Omemo2 && !context.replyTo
             && !context.options.contains(QLatin1String(OmemoProtocolOption))
-            && d->supportedProtocols.testFlag(OmemoProtocol::Legacy) && localName(xml) == QLatin1String("message");
+            && available.testFlag(OmemoProtocol::Legacy);
         encryptWith(xml, *protocolValue, legacyFallback, context, job);
         return job;
     }
@@ -2571,7 +3355,7 @@ public:
     void encryptWith(const QDomElement &xml, OmemoProtocol protocol, bool legacyFallback,
                      const EncryptionContext &context, EncryptionJob *job)
     {
-        auto        d       = method_->d.get();
+        auto d = method_->d.get();
         if (protocol == OmemoProtocol::Legacy && localName(xml) != QLatin1String("message")) {
             job->fail(EncryptionJob::Error::Unsupported, QStringLiteral("Legacy OMEMO supports message stanzas only"));
             return;
@@ -2583,9 +3367,9 @@ public:
         if (stanza.attribute(QStringLiteral("from")).isEmpty() && d->client->jid().isValid())
             stanza.setAttribute(QStringLiteral("from"), d->client->jid().full());
 
-        QDomElement preparedOuter;
-        QByteArray  plaintext;
-        bool        legacyHasPayload = false;
+        QDomDocument preparedOuter = inputDocument;
+        QByteArray   plaintext;
+        bool         legacyHasPayload = false;
         if (protocol == OmemoProtocol::Omemo2) {
             StanzaContentEncryption::Profile profile;
             profile.affixes = StanzaContentEncryption::RandomPadding | StanzaContentEncryption::From;
@@ -2598,10 +3382,9 @@ public:
                 job->fail(EncryptionJob::Error::InvalidInput, sceError);
                 return;
             }
-            preparedOuter = prepared->outerDocument.documentElement();
+            preparedOuter = prepared->outerDocument;
             plaintext     = prepared->envelopeDocument.toByteArray(-1);
         } else {
-            preparedOuter   = stanza;
             const auto body = stanza.firstChildElement(QStringLiteral("body"));
             if (!body.isNull()) {
                 legacyHasPayload = true;
@@ -2629,9 +3412,14 @@ public:
                     guardedJob->fail(EncryptionJob::Error::NetworkError, error);
                     return;
                 }
+                if (d->profileState(protocol) != OmemoEncryption::ProfileState::Ready) {
+                    guardedJob->fail(JobError::NoSession, QStringLiteral("The OMEMO wire profile is not ready"));
+                    return;
+                }
                 QStringList ignored;
                 QString     targetError;
-                const auto  targets = d->selectTargets(preparedOuter, context, protocol, &ignored, &targetError);
+                const auto  targets
+                    = d->selectTargets(preparedOuter.documentElement(), context, protocol, &ignored, &targetError);
                 if (targets.isEmpty()) {
                     guardedJob->fail(EncryptionJob::Error::NoRecipients,
                                      targetError.isEmpty() ? QStringLiteral("No active OMEMO recipient devices")
@@ -2654,8 +3442,14 @@ public:
                             guardedJob->fail(sessionError, sessionErrorString, metadata);
                             return;
                         }
+                        if (d->profileState(protocol) != OmemoEncryption::ProfileState::Ready) {
+                            guardedJob->fail(JobError::NoSession,
+                                             QStringLiteral("The OMEMO wire profile is not ready"));
+                            return;
+                        }
 
-                        if (legacyFallback && !skippedTargets.isEmpty()) {
+                        if (legacyFallback && !skippedTargets.isEmpty()
+                            && d->profileState(OmemoProtocol::Legacy) == OmemoEncryption::ProfileState::Ready) {
                             bool keepsReady = true, reachesSkipped = false;
                             for (const auto &target : targets) {
                                 const bool legacy
@@ -2674,9 +3468,9 @@ public:
                             }
                         }
 
-                        const auto ownBare = d->client->jid().bare();
+                        const auto  ownBare = d->client->jid().bare();
                         QStringList omittedRecipients;
-                        bool remoteCovered = false;
+                        bool        remoteCovered = false;
                         for (const auto &owner : owners) {
                             if (owner == ownBare)
                                 continue;
@@ -2685,7 +3479,8 @@ public:
                                               [&owner](const auto &target) { return target.first == owner; });
                             if (covered) {
                                 remoteCovered = true;
-                            } else if (d->mayOmitRoomRecipient(preparedOuter, context, owner, protocol)) {
+                            } else if (d->mayOmitRoomRecipient(preparedOuter.documentElement(), context, owner,
+                                                               protocol)) {
                                 omittedRecipients.append(owner);
                             } else {
                                 guardedJob->fail(EncryptionJob::Error::NoRecipients,
@@ -2757,7 +3552,7 @@ public:
                         }
 
                         QDomDocument outputDocument;
-                        auto         outer = outputDocument.importNode(preparedOuter, true).toElement();
+                        auto outer = outputDocument.importNode(preparedOuter.documentElement(), true).toElement();
                         outputDocument.appendChild(outer);
                         const auto ns        = protocolNamespace(protocol);
                         auto       encrypted = outputDocument.createElementNS(ns, QStringLiteral("encrypted"));
@@ -2839,6 +3634,9 @@ public:
                             metadata.details.insert(QLatin1String(TransportIvDetail), legacyIv);
                         }
                         metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
+                        if (localName(outer) == QLatin1String("message"))
+                            metadata.details.insert(QStringLiteral("omemoCiphertextFingerprint"),
+                                                    OmemoEncryption::ciphertextFingerprint(outer));
                         if (!omittedRecipients.isEmpty())
                             metadata.details.insert(QStringLiteral("uncoveredRecipients"), omittedRecipients);
                         guardedJob->complete(outer, metadata);
@@ -2877,8 +3675,7 @@ public:
         const Jid  outerSender(xml.attribute(QStringLiteral("from")));
         const bool isMuc = xml.attribute(QStringLiteral("type")) == QLatin1String("groupchat");
         if (!outerSender.isValid()) {
-            job->fail(EncryptionJob::Error::AuthenticationFailed,
-                      QStringLiteral("OMEMO stanza has no valid sender"));
+            job->fail(EncryptionJob::Error::AuthenticationFailed, QStringLiteral("OMEMO stanza has no valid sender"));
             return job;
         }
         Jid sender = outerSender;
@@ -3018,7 +3815,7 @@ public:
                 const auto oldBody = restoredStanza.firstChildElement(QStringLiteral("body"));
                 if (!oldBody.isNull())
                     restoredStanza.removeChild(oldBody);
-                auto body = restoredDocument.createElement(QStringLiteral("body"));
+                auto body = restoredDocument.createElementNS(restoredStanza.namespaceURI(), QStringLiteral("body"));
                 body.appendChild(restoredDocument.createTextNode(QString::fromUtf8(decrypted->data)));
                 restoredStanza.appendChild(body);
             }
@@ -3074,8 +3871,8 @@ public:
                 checkedOuter.setAttribute(QStringLiteral("to"), outerSender.bare());
             }
             QString sceError;
-            auto    restored = StanzaContentEncryption::restore(checkedOuter, envelopeDocument.documentElement(),
-                                                                profile, &sceError);
+            auto restored = StanzaContentEncryption::restore(checkedOuter, envelopeDocument.documentElement(), profile,
+                                                             &sceError);
             if (!restored) {
                 job->fail(EncryptionJob::Error::AuthenticationFailed, sceError);
                 return job;
@@ -3130,25 +3927,24 @@ public:
                                 static_cast<int>(d->trustLevel(sender.bare(), wireIdentity)));
         metadata.details.insert(QStringLiteral("empty"), protocolOnly);
         metadata.details.insert(QStringLiteral("ratchetCounter"), messageCounter);
+        if (localName(xml) == QLatin1String("message") && !isMuc)
+            metadata.details.insert(QStringLiteral("omemoCiphertextFingerprint"),
+                                    OmemoEncryption::ciphertextFingerprint(xml));
         job->complete(restoredStanza, metadata);
 
         if (protocol == OmemoProtocol::Omemo2) {
             const bool heartbeatRequired = firstForRatchet && messageCounter >= 53;
             if (!context.isArchiveReplay() && (keyExchange || heartbeatRequired)) {
-                QTimer::singleShot(0, method_, [method = method_, sender, senderDevice]() {
+                d->queueWork([method = method_, sender, senderDevice]() {
+                    const auto d = method->d.get();
+                    if (!d->pepConnected() || !d->data.ownDevice
+                        || !d->data.ownDevice->registeredProtocols.testFlag(OmemoProtocol::Omemo2)
+                        || !d->serverSupportsPublication(OmemoProtocol::Omemo2))
+                        return;
                     auto ack = method->sendEmptyMessage(sender.bare(), senderDevice);
-                    if (!ack->success() && ack->isFinished())
+                    if (!ack->success())
                         emit method->warning(
                             QStringLiteral("OMEMO key-exchange acknowledgement failed: %1").arg(ack->errorString()));
-                    else if (!ack->isFinished()) {
-                        QObject::connect(ack, &EncryptionJob::finished, method, [method, ack]() {
-                            if (!ack->success())
-                                emit method->warning(QStringLiteral("OMEMO key-exchange acknowledgement failed: %1")
-                                                         .arg(ack->errorString()));
-                            ack->deleteLater();
-                        });
-                        return;
-                    }
                     ack->deleteLater();
                 });
             }
@@ -3171,6 +3967,19 @@ QString OmemoEncryption::legacyBundleNode(uint32_t deviceId)
     return protocolBundleNode(OmemoProtocol::Legacy, deviceId);
 }
 
+QString OmemoEncryption::ciphertextFingerprint(const QDomElement &message)
+{
+    const auto encrypted = findOmemoElement(message);
+    if (!encrypted)
+        return {};
+    QByteArray  serialized;
+    QDataStream data(&serialized, QIODevice::WriteOnly);
+    data.setVersion(QDataStream::Qt_5_0);
+    if (!appendCiphertextElement(data, encrypted->element, 0))
+        return {};
+    return QString::fromLatin1(QCryptographicHash::hash(serialized, QCryptographicHash::Sha256).toHex());
+}
+
 OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, EncryptionTrustStorage *trustStorage,
                                  QObject *parent) :
     EncryptionMethod(parent ? parent : client), d(std::make_unique<Private>(this, client, storage, trustStorage))
@@ -3179,7 +3988,15 @@ OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, Encrypti
         emit warning(QStringLiteral("OMEMO requires an XMPP Client"));
         return;
     }
+    d->announcedFeatures = features();
     client->encryptionManager()->registerMethod(this);
+    connect(this, &OmemoEncryption::readyChanged, this, [this]() { d->updateProfileStates(); });
+    connect(client, &Client::disconnected, this, [this]() {
+        d->invalidatePep();
+        d->updateProfileStates();
+    });
+    connect(client->serverInfoManager(), &ServerInfoManager::accountDiscoveryFinished, this,
+            [this]() { d->updateProfileStates(); });
     connect(client->pubSubManager(), &PubSubManager::itemPublished, this,
             [this](const Jid &service, const QString &node, const PubSubItem &item) {
                 std::optional<OmemoProtocol> protocol;
@@ -3187,43 +4004,46 @@ OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, Encrypti
                     protocol = OmemoProtocol::Omemo2;
                 else if (node == legacyDevicesNode())
                     protocol = OmemoProtocol::Legacy;
-                if (!protocol)
+                if (!protocol || !d->pepConnected() || !service.isValid() || !service.resource().isEmpty())
                     return;
 
-                const auto owner = service.bare();
-                if (owner.isEmpty())
+                d->acceptDeviceListEvent(service.bare(), *protocol, item.payload());
+            });
+    connect(client->pubSubManager(), &PubSubManager::eventReceived, this,
+            [this](const Jid &service, const PubSubEvent &event) {
+                if (!d->pepConnected() || !service.resource().isEmpty() || service.bare() != d->client->jid().bare())
                     return;
-                const auto ns                 = protocolNamespace(*protocol);
-                bool       ownPresentInUpdate = true;
-                if (d->data.ownDevice && owner == d->client->jid().bare()) {
-                    ownPresentInUpdate = false;
-                    for (const auto &device : directChildrenNS(item.payload(), QStringLiteral("device"), ns)) {
-                        uint32_t id = 0;
-                        if (parsePositiveInt32(device.attribute(QStringLiteral("id")), &id)
-                            && id == d->data.ownDevice->id) {
-                            ownPresentInUpdate = true;
-                            break;
-                        }
+                const auto type = event.type();
+                const auto node = event.node();
+                if (type == PubSubEvent::Type::Configuration || type == PubSubEvent::Type::Delete)
+                    d->configuredNodes.remove(node);
+                if (!d->data.ownDevice)
+                    return;
+                const auto  id          = ownDeviceId();
+                const auto &retractions = event.retractions();
+                for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+                    if (node == protocolDevicesNode(protocol)
+                        && (type == PubSubEvent::Type::Delete || type == PubSubEvent::Type::Purge)) {
+                        d->acceptDeviceListEvent(service.bare(), protocol,
+                                                 d->emptyDeviceList(protocol).documentElement());
+                        continue;
                     }
-                }
-                QString error;
-                if (!d->mergeDeviceList(owner, *protocol, item.payload(), &error)) {
-                    emit warning(error);
-                    return;
-                }
-                if (d->data.ownDevice && owner == d->client->jid().bare() && !ownPresentInUpdate) {
-                    auto job = publishOwnDevice(*protocol);
-                    connect(job, &EncryptionJob::finished, this, [this, job, protocol]() {
-                        if (!job->success())
-                            emit warning(QStringLiteral("%1 OMEMO device reannouncement failed: %2")
-                                             .arg(protocolName(*protocol), job->errorString()));
-                        job->deleteLater();
-                    });
+                    auto &publication = d->publications[protocol];
+                    if (node != protocolBundleNode(protocol, id) || !publication.bundlePublished)
+                        continue;
+                    const auto ownItem
+                        = protocol == OmemoProtocol::Omemo2 ? QString::number(id) : QStringLiteral("current");
+                    if (type == PubSubEvent::Type::Delete || type == PubSubEvent::Type::Purge
+                        || std::any_of(retractions.cbegin(), retractions.cend(),
+                                       [&ownItem](const auto &item) { return item.id() == ownItem; })) {
+                        publication.bundlePublished = false;
+                        d->refreshPublishedBundle(protocol);
+                    }
                 }
             });
 }
 
-OmemoEncryption::~OmemoEncryption() = default;
+OmemoEncryption::~OmemoEncryption() { d->invalidatePep(); }
 
 QString                        OmemoEncryption::id() const { return methodId(); }
 QString                        OmemoEncryption::name() const { return QStringLiteral("OMEMO"); }
@@ -3236,7 +4056,7 @@ EncryptionMethod::GroupchatRequirements OmemoEncryption::groupchatRequirements()
 {
     return MembersOnly | NonAnonymous | MemberJids;
 }
-EncryptedSession              *OmemoEncryption::startSession(Capabilities caps, const EncryptionContext &context)
+EncryptedSession *OmemoEncryption::startSession(Capabilities caps, const EncryptionContext &context)
 {
     if (!caps.testFlag(XmppStanza) || (caps & capabilities()) != caps)
         return nullptr;
@@ -3245,11 +4065,11 @@ EncryptedSession              *OmemoEncryption::startSession(Capabilities caps, 
 Features OmemoEncryption::features() const
 {
     Features result;
-    if (d->supportedProtocols.testFlag(OmemoProtocol::Omemo2)) {
+    if (d->profileState(OmemoProtocol::Omemo2) == ProfileState::Ready)
         result.addFeature(namespaceUri());
+    if (d->supportedProtocols.testFlag(OmemoProtocol::Omemo2) && d->serverSupportsPublication(OmemoProtocol::Omemo2))
         result.addFeature(devicesNode() + QStringLiteral("+notify"));
-    }
-    if (d->supportedProtocols.testFlag(OmemoProtocol::Legacy))
+    if (d->supportedProtocols.testFlag(OmemoProtocol::Legacy) && d->serverSupportsPublication(OmemoProtocol::Legacy))
         result.addFeature(legacyDevicesNode() + QStringLiteral("+notify"));
     return result;
 }
@@ -3262,48 +4082,53 @@ bool OmemoEncryption::canDecrypt(const QDomElement &stanza) const
 
 EncryptionMethod::Availability OmemoEncryption::availability(const Jid &peer) const
 {
-    if (supportedProtocols() == OmemoProtocols())
+    const auto unavailable = [this](OmemoProtocol protocol) {
+        const auto state = profileState(protocol);
+        return state == ProfileState::LocalUnavailable || state == ProfileState::ServerUnsupported;
+    };
+    if (unavailable(OmemoProtocol::Omemo2) && unavailable(OmemoProtocol::Legacy))
         return Availability::Unavailable;
-    if (!peer.resource().isEmpty() && preferredProtocolFor(peer))
-        return Availability::Available;
+    const auto ready      = readyProtocols();
+    const auto advertised = d->advertisedProtocols(peer);
+    if (advertised) {
+        if (advertised & ready)
+            return Availability::Available;
+        if ((!advertised.testFlag(OmemoProtocol::Omemo2) || unavailable(OmemoProtocol::Omemo2))
+            && (!advertised.testFlag(OmemoProtocol::Legacy) || unavailable(OmemoProtocol::Legacy)))
+            return Availability::Unavailable;
+        return Availability::Unknown;
+    }
 
     // Missing caps information does not mean the recipient lacks OMEMO.
     // A cached active PEP device is sufficient to confirm availability.
-    const auto supported = supportedProtocols();
-    for (const auto &device : devices(peer)) {
-        if (device.active && (device.protocols & supported) != OmemoProtocols())
-            return Availability::Available;
-    }
-    return Availability::Unknown;
+    return (d->knownProtocolsFor(peer.bare()) & ready) ? Availability::Available : Availability::Unknown;
 }
 
 OmemoProtocols OmemoEncryption::supportedProtocols() const { return d->supportedProtocols; }
 
-OmemoProtocols OmemoEncryption::protocolsFor(const Jid &fullJid) const
+OmemoEncryption::ProfileState OmemoEncryption::profileState(OmemoProtocol protocol) const
+{
+    return d->profileState(protocol);
+}
+
+OmemoProtocols OmemoEncryption::readyProtocols() const
 {
     OmemoProtocols result;
-    if (!d->client || !fullJid.isValid() || fullJid.resource().isEmpty())
-        return result;
-    const auto features = d->client->capsManager()->features(fullJid);
-    if (d->supportedProtocols.testFlag(OmemoProtocol::Omemo2)
-        && (features.test(namespaceUri()) || features.test(devicesNode() + QStringLiteral("+notify")))) {
-        result |= OmemoProtocol::Omemo2;
-    }
-    if (d->supportedProtocols.testFlag(OmemoProtocol::Legacy)
-        && features.test(legacyDevicesNode() + QStringLiteral("+notify"))) {
-        result |= OmemoProtocol::Legacy;
+    for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+        if (profileState(protocol) == ProfileState::Ready)
+            result |= protocol;
     }
     return result;
 }
 
+OmemoProtocols OmemoEncryption::protocolsFor(const Jid &fullJid) const
+{
+    return supportedProtocols() & d->advertisedProtocols(fullJid);
+}
+
 std::optional<OmemoProtocol> OmemoEncryption::preferredProtocolFor(const Jid &fullJid) const
 {
-    const auto protocols = protocolsFor(fullJid);
-    if (protocols.testFlag(OmemoProtocol::Omemo2))
-        return OmemoProtocol::Omemo2;
-    if (protocols.testFlag(OmemoProtocol::Legacy))
-        return OmemoProtocol::Legacy;
-    return std::nullopt;
+    return Private::preferredProtocol(protocolsFor(fullJid) & readyProtocols());
 }
 
 bool       OmemoEncryption::isReady() const { return d->ready; }
@@ -3363,108 +4188,43 @@ void OmemoEncryption::setMinimumEnvelopeSize(int bytes) { d->minimumEnvelopeSize
 
 EncryptionJob *OmemoEncryption::setUp(const QString &deviceLabel)
 {
-    auto job = new EncryptionJob(this);
+    auto *job = new EncryptionJob(this);
     if (!d->signalContext || d->supportedProtocols == OmemoProtocols()) {
-        job->fail(EncryptionJob::Error::Unsupported,
+        job->fail(JobError::Unsupported,
                   QStringLiteral("OMEMO is unavailable because its cryptographic backend did not initialize"));
         return job;
     }
-    const bool freshIdentity = !d->data.ownDevice;
-    QString    error;
-    if (!d->ensureLocalKeyMaterial(deviceLabel, &error)) {
-        job->fail(EncryptionJob::Error::StorageError, error);
+    if (!d->pepConnected()) {
+        job->fail(JobError::NetworkError, QStringLiteral("No active XMPP connection for OMEMO publication"));
         return job;
     }
-
-    QPointer<EncryptionJob> guarded(job);
-    auto                    publish = std::make_shared<std::function<void()>>();
-    *publish                        = [this, guarded]() {
-        if (!guarded)
+    const auto start = [this, job, deviceLabel]() {
+        if (job->isFinished())
             return;
-        auto bundleJob = publishOwnBundle();
-        connect(bundleJob, &EncryptionJob::finished, this, [this, bundleJob, guarded]() {
-            if (!guarded)
-                return;
-            if (!bundleJob->success()) {
-                guarded->fail(bundleJob->error(), bundleJob->errorString());
-                bundleJob->deleteLater();
-                return;
-            }
-            bundleJob->deleteLater();
-            auto deviceJob = publishOwnDevice();
-            connect(deviceJob, &EncryptionJob::finished, this, [deviceJob, guarded]() {
-                if (!guarded)
-                    return;
-                if (deviceJob->success())
-                    guarded->complete(QByteArray());
-                else
-                    guarded->fail(deviceJob->error(), deviceJob->errorString());
-                deviceJob->deleteLater();
-            });
-        });
-    };
-
-    if (!freshIdentity) {
-        (*publish)();
-        return job;
-    }
-
-    const auto self                     = d->client->jid().bare();
-    auto       checkCollisionAndPublish = [this, guarded, deviceLabel, self, publish]() {
-        if (!guarded)
+        if (!d->serverSupportsPublication(OmemoProtocol::Omemo2)
+            && (!d->supportedProtocols.testFlag(OmemoProtocol::Legacy)
+                || !d->serverSupportsPublication(OmemoProtocol::Legacy))) {
+            d->runProfileJobs(job, [this](OmemoProtocol protocol) { return d->setUpProfile(protocol); });
             return;
-
-        constexpr int MaxCollisionRetries = 32;
-        for (int attempt = 0; attempt < MaxCollisionRetries; ++attempt) {
-            if (!d->data.ownDevice) {
-                guarded->fail(EncryptionJob::Error::StorageError, QStringLiteral("OMEMO local device is unavailable"));
-                return;
-            }
-            const auto known    = d->data.devices.value(self);
-            const auto existing = known.constFind(d->data.ownDevice->id);
-            bool collision = existing != known.cend() && Private::protocolActive(*existing, OmemoProtocol::Omemo2);
-            if (d->supportedProtocols.testFlag(OmemoProtocol::Legacy))
-                collision = collision
-                    || (existing != known.cend() && Private::protocolActive(*existing, OmemoProtocol::Legacy));
-            if (!collision) {
-                (*publish)();
-                return;
-            }
-
-            QString regenerateError;
-            if (!d->clearLocalKeyMaterial(&regenerateError)
-                || !d->ensureLocalKeyMaterial(deviceLabel, &regenerateError)) {
-                guarded->fail(EncryptionJob::Error::StorageError, regenerateError);
-                return;
-            }
         }
-        guarded->fail(EncryptionJob::Error::CryptoError, QStringLiteral("Could not generate a unique OMEMO device id"));
+        QString error;
+        if (!d->ensureLocalKeyMaterial(deviceLabel, &error)) {
+            job->fail(JobError::StorageError, error);
+            return;
+        }
+        d->runProfileJobs(job, [this](OmemoProtocol protocol) { return d->setUpProfile(protocol); });
     };
 
-    d->fetchDeviceList(self, OmemoProtocol::Omemo2,
-                       [this, guarded, self, checkCollisionAndPublish](bool modernOk, const QString &modernError) {
-                           if (!guarded)
-                               return;
-                           if (!modernOk) {
-                               guarded->fail(EncryptionJob::Error::NetworkError, modernError);
-                               return;
-                           }
-                           if (!d->supportedProtocols.testFlag(OmemoProtocol::Legacy)) {
-                               checkCollisionAndPublish();
-                               return;
-                           }
-                           d->fetchDeviceList(
-                               self, OmemoProtocol::Legacy,
-                               [guarded, checkCollisionAndPublish](bool legacyOk, const QString &legacyError) {
-                                   if (!guarded)
-                                       return;
-                                   if (!legacyOk) {
-                                       guarded->fail(EncryptionJob::Error::NetworkError, legacyError);
-                                       return;
-                                   }
-                                   checkCollisionAndPublish();
-                               });
-                       });
+    auto *disco = d->client->serverInfoManager();
+    if (disco->accountDiscovery() == ServerInfoManager::AccountDiscovery::InProgress) {
+        d->discoveryWaiters.append(job);
+        connect(disco, &ServerInfoManager::accountDiscoveryFinished, job, [this, job, start]() {
+            d->discoveryWaiters.removeAll(job);
+            start();
+        });
+    } else {
+        start();
+    }
     return job;
 }
 
@@ -3476,25 +4236,22 @@ EncryptionJob *OmemoEncryption::refreshDevices(const Jid &owner, OmemoProtocol p
                   QStringLiteral("The %1 OMEMO wire profile is unavailable locally").arg(protocolName(protocol)));
         return job;
     }
-    const auto bare = owner.isValid() ? owner.bare() : d->client->jid().bare();
-    d->fetchDeviceList(bare, protocol, [this, job, bare, protocol, fetchBundles](bool ok, const QString &error) {
-        if (!ok) {
-            job->fail(EncryptionJob::Error::NetworkError, error);
+    const auto                    bare = owner.isValid() ? owner.bare() : d->client->jid().bare();
+    const QPointer<EncryptionJob> guarded(job);
+    d->fetchDeviceList(bare, protocol, [this, guarded, bare, protocol, fetchBundles](bool ok, const QString &error) {
+        if (!guarded)
+            return;
+        if (!ok || !fetchBundles) {
+            const auto result
+                = ok ? JobError::None : (d->pepConnected() ? JobError::NetworkError : JobError::Cancelled);
+            finishJob(guarded, result, error);
             return;
         }
-        if (!fetchBundles) {
-            job->complete(QByteArray());
-            return;
-        }
-        const auto targets = d->activeDevicesFor(bare, protocol);
-        d->ensureSessions(targets, protocol, 0, false,
-                          [job](bool sessionsOk, EncryptionJob::Error jobError, const QString &message,
-                                QList<QPair<QString, uint32_t>>, QStringList) {
-                              if (sessionsOk)
-                                  job->complete(QByteArray());
-                              else
-                                  job->fail(jobError, message);
-                          });
+        d->fetchBundleIdentities(d->activeDevicesFor(bare, protocol), protocol, 0,
+                                 [guarded](JobError error, const QString &message) {
+                                     if (guarded)
+                                         finishJob(guarded, error, message);
+                                 });
     });
     return job;
 }
@@ -3517,12 +4274,11 @@ EncryptionJob *OmemoEncryption::refreshBundle(const Jid &owner, uint32_t deviceI
         job->fail(EncryptionJob::Error::InvalidInput, QStringLiteral("Invalid OMEMO bundle address"));
         return job;
     }
-    d->fetchBundle(owner.bare(), deviceId, protocol, buildSession,
-                   [job](bool ok, EncryptionJob::Error jobError, const QString &message) {
-                       if (ok)
-                           job->complete(QByteArray());
-                       else
-                           job->fail(jobError, message);
+    const QPointer<EncryptionJob> guarded(job);
+    d->fetchBundle(owner.bare(), deviceId, protocol, buildSession && !d->hasSession(owner.bare(), deviceId, protocol),
+                   [guarded](bool ok, JobError error, const QString &message) {
+                       if (guarded)
+                           finishJob(guarded, ok ? JobError::None : error, message);
                    });
     return job;
 }
@@ -3534,262 +4290,149 @@ EncryptionJob *OmemoEncryption::refreshBundle(const Jid &owner, uint32_t deviceI
 
 EncryptionJob *OmemoEncryption::publishOwnBundle(OmemoProtocol protocol)
 {
-    auto job = new EncryptionJob(this);
-    if (!d->supportedProtocols.testFlag(protocol)) {
-        job->fail(EncryptionJob::Error::Unsupported,
-                  QStringLiteral("The %1 OMEMO wire profile is unavailable locally").arg(protocolName(protocol)));
-        return job;
-    }
-    QString    error;
-    const auto document = d->makeBundleDocument(protocol, &error);
-    if (document.documentElement().isNull() || !d->data.ownDevice) {
-        job->fail(EncryptionJob::Error::NoSession, error);
-        return job;
-    }
-    PubSubOptions options;
-    if (protocol == OmemoProtocol::Omemo2) {
-        options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
-        options.insert(QStringLiteral("pubsub#max_items"), { QStringLiteral("max") });
-    }
-    const QString    itemId = protocol == OmemoProtocol::Omemo2 ? QString::number(d->data.ownDevice->id) : QString();
-    const PubSubItem item(itemId, document.documentElement());
-    d->publishPepItem(protocolBundleNode(protocol, d->data.ownDevice->id), item, options,
-                      [job, protocol](bool ok, const QString &publishError) {
-                          if (ok)
-                              job->complete(QByteArray());
-                          else
-                              job->fail(
-                                  EncryptionJob::Error::NetworkError,
-                                  publishError.isEmpty()
-                                      ? QStringLiteral("Could not publish %1 OMEMO bundle").arg(protocolName(protocol))
-                                      : publishError);
-                      });
+    if (const auto running = d->publications.value(protocol).bundle)
+        return d->followJob(running);
+    auto *worker = new EncryptionJob(this);
+    if (!d->publicationAllowed(protocol, worker))
+        return worker;
+    auto *job                        = d->followJob(worker);
+    d->publications[protocol].bundle = worker;
+    d->updateProfileStates();
+
+    const auto done = [this, worker, protocol](JobError error, const QString &message) {
+        auto &publication = d->publications[protocol];
+        publication.bundle.clear();
+        publication.bundlePublished = error == JobError::None;
+        publication.bundleFailed    = error != JobError::None && error != JobError::Cancelled;
+        publication.unsupported |= error == JobError::Unsupported;
+        d->updateProfileStates();
+        worker->deleteLater();
+        finishJob(worker, error, message);
+    };
+    d->prepareRegistration(protocol, [this, protocol, done](JobError error, const QString &message) {
+        if (error != JobError::None) {
+            done(error, message);
+            return;
+        }
+        const auto id     = d->data.ownDevice->id;
+        const auto node   = protocolBundleNode(protocol, id);
+        const auto itemId = protocol == OmemoProtocol::Omemo2 ? QString::number(id) : QStringLiteral("current");
+        d->publishPepItem(
+            protocol, node, itemId, d->optionsFor(protocol, true),
+            [this, protocol, id](QString *error) {
+                const auto snapshot = d->ownDeviceLists.value(protocol);
+                if (!d->data.ownDevice->registeredProtocols.testFlag(protocol)
+                    && d->publications.value(protocol).checkedList != snapshot
+                    && !Private::listedDevice(snapshot.documentElement(), id).isNull()) {
+                    *error = QStringLiteral("The device id appeared in the OMEMO device list during registration");
+                    return QDomDocument();
+                }
+                return d->makeBundleDocument(protocol, error);
+            },
+            done);
+    });
     return job;
 }
 
-EncryptionJob *OmemoEncryption::publishOwnDevice(OmemoProtocol protocol)
-{
-    auto job = new EncryptionJob(this);
-    if (!d->supportedProtocols.testFlag(protocol)) {
-        job->fail(EncryptionJob::Error::Unsupported,
-                  QStringLiteral("The %1 OMEMO wire profile is unavailable locally").arg(protocolName(protocol)));
-        return job;
-    }
-    if (!d->data.ownDevice) {
-        job->fail(EncryptionJob::Error::NoSession, QStringLiteral("OMEMO local device is unavailable"));
-        return job;
-    }
-    const auto    document = d->makeDeviceListDocument(protocol);
-    PubSubOptions options;
-    if (protocol == OmemoProtocol::Omemo2)
-        options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
-    const QString    itemId = protocol == OmemoProtocol::Omemo2 ? QStringLiteral("current") : QString();
-    const PubSubItem item(itemId, document.documentElement());
-    d->publishPepItem(
-        protocolDevicesNode(protocol), item, options, [this, job, protocol](bool ok, const QString &publishError) {
-            if (ok) {
-                d->fetchedDeviceLists.insert(Private::fetchedListKey(d->client->jid().bare(), protocol));
-                job->complete(QByteArray());
-            } else {
-                job->fail(EncryptionJob::Error::NetworkError,
-                          publishError.isEmpty()
-                              ? QStringLiteral("Could not publish %1 OMEMO device list").arg(protocolName(protocol))
-                              : publishError);
-            }
-        });
-    return job;
-}
+EncryptionJob *OmemoEncryption::publishOwnDevice(OmemoProtocol protocol) { return d->updateOwnDeviceList(protocol); }
 
 EncryptionJob *OmemoEncryption::publishOwnBundle()
 {
-    auto job    = new EncryptionJob(this);
-    auto modern = publishOwnBundle(OmemoProtocol::Omemo2);
-    connect(modern, &EncryptionJob::finished, this, [this, job, modern]() {
-        if (!modern->success()) {
-            job->fail(modern->error(), modern->errorString());
-            modern->deleteLater();
-            return;
-        }
-        modern->deleteLater();
-        if (!d->supportedProtocols.testFlag(OmemoProtocol::Legacy)) {
-            job->complete(QByteArray());
-            return;
-        }
-        auto legacy = publishOwnBundle(OmemoProtocol::Legacy);
-        connect(legacy, &EncryptionJob::finished, this, [job, legacy]() {
-            if (legacy->success())
-                job->complete(QByteArray());
-            else
-                job->fail(legacy->error(), legacy->errorString());
-            legacy->deleteLater();
-        });
-    });
+    auto *job = new EncryptionJob(this);
+    d->runProfileJobs(job, [this](OmemoProtocol protocol) { return publishOwnBundle(protocol); });
     return job;
 }
 
 EncryptionJob *OmemoEncryption::publishOwnDevice()
 {
-    auto job    = new EncryptionJob(this);
-    auto modern = publishOwnDevice(OmemoProtocol::Omemo2);
-    connect(modern, &EncryptionJob::finished, this, [this, job, modern]() {
-        if (!modern->success()) {
-            job->fail(modern->error(), modern->errorString());
-            modern->deleteLater();
-            return;
-        }
-        modern->deleteLater();
-        if (!d->supportedProtocols.testFlag(OmemoProtocol::Legacy)) {
-            job->complete(QByteArray());
-            return;
-        }
-        auto legacy = publishOwnDevice(OmemoProtocol::Legacy);
-        connect(legacy, &EncryptionJob::finished, this, [job, legacy]() {
-            if (legacy->success())
-                job->complete(QByteArray());
-            else
-                job->fail(legacy->error(), legacy->errorString());
-            legacy->deleteLater();
-        });
-    });
+    auto *job = new EncryptionJob(this);
+    d->runProfileJobs(job, [this](OmemoProtocol protocol) { return publishOwnDevice(protocol); });
     return job;
 }
 
 EncryptionJob *OmemoEncryption::sanitizeOwnPep()
 {
     auto *job = new EncryptionJob(this);
-    if (!d->data.ownDevice || !isReady()) {
-        job->fail(EncryptionJob::Error::NoSession, QStringLiteral("OMEMO has not been set up locally"));
+    if (profileState(OmemoProtocol::Omemo2) != ProfileState::Ready) {
+        job->fail(JobError::NoSession, QStringLiteral("Set up OMEMO 2 before checking its published devices"));
         return job;
     }
 
-    const auto ownBare = d->client->jid().bare();
-    d->fetchDeviceList(ownBare, OmemoProtocol::Omemo2, [this, job, ownBare](bool listOk, const QString &listError) {
+    const QPointer<EncryptionJob> guarded(job);
+    const auto                    self = d->client->jid().bare();
+    d->ensureOwnDeviceList(OmemoProtocol::Omemo2, [this, guarded, self](bool listOk, const QString &listError) {
+        if (!guarded)
+            return;
         if (!listOk) {
-            job->fail(EncryptionJob::Error::NetworkError, listError);
+            guarded->fail(JobError::NetworkError, listError);
             return;
         }
 
-        auto       targets   = d->activeDevicesFor(ownBare, OmemoProtocol::Omemo2);
-        const auto ownTarget = qMakePair(ownBare, d->data.ownDevice->id);
-        if (!targets.contains(ownTarget))
-            targets.append(ownTarget);
-        auto                                                next = std::make_shared<std::function<void(qsizetype)>>();
-        const std::weak_ptr<std::function<void(qsizetype)>> weakNext = next;
-        *next = [this, job, ownBare, targets, weakNext](qsizetype index) {
-            const auto next = weakNext.lock();
-            if (!next) {
-                job->fail(EncryptionJob::Error::Cancelled, QStringLiteral("OMEMO PEP sanitization was cancelled"));
+        auto       targets = d->activeDevicesFor(self, OmemoProtocol::Omemo2);
+        const auto local   = qMakePair(self, ownDeviceId());
+        if (!targets.contains(local))
+            targets.append(local);
+        auto step = std::make_shared<std::function<void(qsizetype)>>();
+        *step     = [this, guarded, self, targets,
+                 weakStep = std::weak_ptr<std::function<void(qsizetype)>>(step)](qsizetype index) {
+            const auto step = weakStep.lock();
+            if (!guarded || !step)
                 return;
-            }
             if (index == targets.size()) {
-                // Also repair a device list from which the current device was lost.
-                auto publish = publishOwnDevice(OmemoProtocol::Omemo2);
-                connect(publish, &EncryptionJob::finished, this, [job, publish]() {
-                    if (publish->success())
-                        job->complete(QByteArray());
-                    else
-                        job->fail(publish->error(), publish->errorString());
+                auto *publish = publishOwnDevice(OmemoProtocol::Omemo2);
+                onJobFinished(publish, this, [guarded, publish]() {
                     publish->deleteLater();
+                    if (guarded)
+                        finishJob(guarded, publish->error(), publish->errorString());
                 });
                 return;
             }
 
-            const auto target = targets.at(index);
-            d->fetchBundle(
-                ownBare, target.second, OmemoProtocol::Omemo2, false,
-                [this, job, ownBare, target, index, next](bool ok, EncryptionJob::Error error, const QString &message) {
-                    if (ok) {
-                        (*next)(index + 1);
+            const auto id      = targets.at(index).second;
+            const auto advance = [this, guarded, step, index](EncryptionJob *operation) {
+                onJobFinished(operation, this, [guarded, operation, step, index]() {
+                    operation->deleteLater();
+                    if (!guarded)
                         return;
-                    }
-                    if (error != EncryptionJob::Error::ProtocolError) {
-                        job->fail(error, message);
+                    if (operation->success())
+                        (*step)(index + 1);
+                    else
+                        guarded->fail(operation->error(), operation->errorString());
+                });
+            };
+            d->requestBundle(
+                self, id, OmemoProtocol::Omemo2,
+                [this, guarded, self, id, index, step, advance](const std::optional<Private::Bundle> &bundle,
+                                                                JobError error, const QString &message) {
+                    if (!guarded)
                         return;
+                    if (bundle) {
+                        (*step)(index + 1);
+                    } else if (id == ownDeviceId() && (error == JobError::None || error == JobError::ProtocolError)) {
+                        advance(publishOwnBundle(OmemoProtocol::Omemo2));
+                    } else if (error != JobError::None) {
+                        guarded->fail(error, message);
+                    } else {
+                        // A missing OMEMO 2 item does not establish that the device is gone.
+                        d->requestBundle(
+                            self, id, OmemoProtocol::Legacy,
+                            [this, guarded, id, index, step, advance](const std::optional<Private::Bundle> &legacy,
+                                                                      JobError error, const QString &message) {
+                                if (!guarded)
+                                    return;
+                                if (legacy)
+                                    (*step)(index + 1);
+                                else if (error != JobError::None)
+                                    guarded->fail(error, message);
+                                else
+                                    advance(retireOwnDevice(id));
+                            });
                     }
-
-                    if (target.second == d->data.ownDevice->id) {
-                        auto repair = publishOwnBundle(OmemoProtocol::Omemo2);
-                        connect(repair, &EncryptionJob::finished, this, [job, repair, index, next]() {
-                            if (repair->success())
-                                (*next)(index + 1);
-                            else
-                                job->fail(repair->error(), repair->errorString());
-                            repair->deleteLater();
-                        });
-                        return;
-                    }
-
-                    // A server keeping one item per PEP node (old ejabberd) holds the OMEMO 2 bundle of one
-                    // device only; the others are alive if their legacy bundle (a node per device) is there.
-                    // A device with neither cannot receive anything: it is retired from both device lists.
-                    // If it is alive after all, it announces itself again (XEP-0384 5.3.1).
-                    d->fetchBundle(ownBare, target.second, OmemoProtocol::Legacy, false,
-                                   [this, job, ownBare, target, index,
-                                    next](bool alive, EncryptionJob::Error legacyError, const QString &legacyMessage) {
-                                       if (alive) {
-                                           (*next)(index + 1);
-                                           return;
-                                       }
-                                       if (legacyError != EncryptionJob::Error::ProtocolError) {
-                                           job->fail(legacyError, legacyMessage);
-                                           return;
-                                       }
-                                       retireDeadOwnDevice(job, ownBare, target.second,
-                                                           [index, next]() { (*next)(index + 1); });
-                                   });
                 });
         };
-        (*next)(0);
+        (*step)(0);
     });
     return job;
-}
-
-void OmemoEncryption::retireDeadOwnDevice(EncryptionJob *job, const QString &ownBare, uint32_t deviceId,
-                                          const std::function<void()> &next)
-{
-    // Its OMEMO 2 item may linger in the shared bundles node; ItemNotFound is the desired state already.
-    auto retract = d->client->pubSubManager()->retract(
-        Jid(ownBare), protocolBundleNode(OmemoProtocol::Omemo2, deviceId), QString::number(deviceId));
-    connect(retract, &Task::finished, this, [this, job, retract, ownBare, deviceId, next]() {
-        if (!retract->success() && retract->error().condition != Stanza::Error::ErrorCond::ItemNotFound) {
-            const auto error = retract->statusString();
-            retract->deleteLater();
-            job->fail(EncryptionJob::Error::NetworkError,
-                      error.isEmpty() ? QStringLiteral("Could not retract broken OMEMO bundle") : error);
-            return;
-        }
-        retract->deleteLater();
-        qInfo("OMEMO: own device %u has no bundle; retiring it", deviceId);
-        auto       protocols = std::make_shared<QList<OmemoProtocol>>();
-        const auto device    = d->data.devices.value(ownBare).value(deviceId);
-        for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy })
-            if (Private::protocolActive(device, protocol))
-                protocols->append(protocol);
-        // Each retirement's completion holds the step, so nothing outlives the last one.
-        auto step = std::make_shared<std::function<void()>>();
-        *step     = [this, job, deviceId, next, protocols, weakStep = std::weak_ptr<std::function<void()>>(step)]() {
-            if (protocols->isEmpty()) {
-                next();
-                return;
-            }
-            auto retire   = retireOwnDevice(deviceId, protocols->takeFirst());
-            auto finished = [job, retire, step = weakStep.lock()]() {
-                retire->deleteLater();
-                if (!retire->success()) {
-                    job->fail(retire->error(), retire->errorString());
-                    return;
-                }
-                if (step)
-                    (*step)();
-            };
-            if (retire->isFinished())
-                finished();
-            else
-                connect(retire, &EncryptionJob::finished, this, finished);
-        };
-        (*step)();
-    });
-    retract->go(true);
 }
 
 EncryptionJob *OmemoEncryption::retireOwnDevice(uint32_t deviceId, OmemoProtocol protocol)
@@ -3804,40 +4447,8 @@ EncryptionJob *OmemoEncryption::retireOwnDevice(uint32_t deviceId, OmemoProtocol
         return job;
     }
 
-    const auto ownBare = d->client->jid().bare();
-    const auto known   = d->data.devices.value(ownBare);
-    const auto device  = known.constFind(deviceId);
-    if (device == known.cend() || !Private::protocolActive(*device, protocol)) {
-        job->fail(EncryptionJob::Error::InvalidInput,
-                  QStringLiteral("%1 OMEMO device %2 is not active for this account")
-                      .arg(protocolName(protocol), QString::number(deviceId)));
-        return job;
-    }
-
-    const auto    document = d->makeDeviceListDocument(protocol, deviceId);
-    PubSubOptions options;
-    if (protocol == OmemoProtocol::Omemo2)
-        options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
-    const QString itemId = QStringLiteral("current");
-
-    d->publishPepItem(
-        protocolDevicesNode(protocol), PubSubItem(itemId, document.documentElement()), options,
-        [this, job, deviceId, protocol](bool ok, const QString &publishError) {
-            if (!ok) {
-                job->fail(EncryptionJob::Error::NetworkError,
-                          publishError.isEmpty()
-                              ? QStringLiteral("Could not update %1 OMEMO device list").arg(protocolName(protocol))
-                              : publishError);
-                return;
-            }
-            QString error;
-            if (!d->markOwnDeviceRetired(deviceId, { protocol }, &error)) {
-                job->fail(EncryptionJob::Error::StorageError, error);
-                return;
-            }
-            job->complete(QByteArray());
-        });
-    return job;
+    job->deleteLater();
+    return d->updateOwnDeviceList(protocol, deviceId);
 }
 
 EncryptionJob *OmemoEncryption::retireOwnDevice(uint32_t deviceId)
@@ -3883,29 +4494,14 @@ EncryptionJob *OmemoEncryption::retireOwnDevice(uint32_t deviceId)
             return;
         }
 
-        const auto    protocol = protocols.at(index);
-        const auto    document = d->makeDeviceListDocument(protocol, deviceId);
-        PubSubOptions options;
-        if (protocol == OmemoProtocol::Omemo2)
-            options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
-        const QString itemId = QStringLiteral("current");
-        d->publishPepItem(
-            protocolDevicesNode(protocol), PubSubItem(itemId, document.documentElement()), options,
-            [this, job, deviceId, protocol, index, publishNext](bool ok, const QString &publishError) {
-                if (!ok) {
-                    job->fail(EncryptionJob::Error::NetworkError,
-                              publishError.isEmpty()
-                                  ? QStringLiteral("Could not update %1 OMEMO device list").arg(protocolName(protocol))
-                                  : publishError);
-                    return;
-                }
-                QString error;
-                if (!d->markOwnDeviceRetired(deviceId, { protocol }, &error)) {
-                    job->fail(EncryptionJob::Error::StorageError, error);
-                    return;
-                }
+        auto *child = retireOwnDevice(deviceId, protocols.at(index));
+        onJobFinished(child, job, [job, child, index, publishNext]() {
+            child->deleteLater();
+            if (child->success())
                 (*publishNext)(index + 1);
-            });
+            else
+                finishJob(job, child->error(), child->errorString());
+        });
     };
     (*publishNext)(0);
     return job;
@@ -3971,6 +4567,11 @@ EncryptionJob *OmemoEncryption::sendProtocolMessage(const Jid &recipient, uint32
     if (!d->supportedProtocols.testFlag(protocol)) {
         job->fail(EncryptionJob::Error::Unsupported,
                   QStringLiteral("The requested OMEMO wire profile is unavailable locally"));
+        return job;
+    }
+    if (!d->pepConnected() || !d->serverSupportsPublication(protocol)
+        || !d->data.ownDevice->registeredProtocols.testFlag(protocol)) {
+        job->fail(JobError::NoSession, QStringLiteral("The OMEMO wire profile is not registered for this connection"));
         return job;
     }
     if (!d->hasSession(bare, deviceId, protocol)) {
@@ -4096,7 +4697,7 @@ EncryptionJob *OmemoEncryption::encryptElement(const Jid &recipient, OmemoProtoc
     }
     session->setParent(job);
     auto *inner  = session->encrypt(wrapper);
-    auto finish = [job, inner, protocol]() {
+    auto  finish = [job, inner, protocol]() {
         const auto encrypted
             = inner->success() ? inner->stanza().firstChildElement(QStringLiteral("encrypted")) : QDomElement();
         if (!inner->success())
@@ -4135,7 +4736,7 @@ EncryptionJob *OmemoEncryption::decryptElement(const Jid &sender, const QDomElem
     }
     session->setParent(job);
     auto *inner  = session->decrypt(wrapper);
-    auto finish = [job, inner]() {
+    auto  finish = [job, inner]() {
         if (!inner->success()) {
             job->fail(inner->error(), inner->errorString(), inner->metadata());
             return;
@@ -4177,8 +4778,10 @@ bool OmemoEncryption::resetAllLocally()
     if (!d->storage->resetAll())
         return false;
     d->data = d->storage->allData();
-    d->fetchedDeviceLists.clear();
+    d->invalidatePep();
+    d->ambiguousPins.clear();
     d->updateReady();
+    d->updateProfileStates();
     return true;
 }
 

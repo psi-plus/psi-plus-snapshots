@@ -10,10 +10,9 @@
 #include <QDateTime>
 #include <QDomDocument>
 #include <QHash>
-#include <QSet>
+#include <QList>
 #include <QObject>
 #include <QStringList>
-#include <QList>
 
 namespace XMPP {
 
@@ -26,12 +25,12 @@ public:
 
     QString password(const QString &host, const QString &room) const;
     QString nick(const QString &host, const QString &room) const;
-    bool join(const QString &host, const QString &room, const QString &nick, const QString &password,
-              int maxchars, int maxstanzas, int seconds, const QDateTime &since, const Status &status);
-    void changeNick(const QString &host, const QString &room, const QString &nick, const Status &status);
-    void setStatus(const QString &host, const QString &room, const Status &status);
-    void leave(const QString &host, const QString &room, const QString &reason);
-    void leaveAll(const QString &reason);
+    bool    join(const QString &host, const QString &room, const QString &nick, const QString &password, int maxchars,
+                 int maxstanzas, int seconds, const QDateTime &since, const Status &status);
+    void    changeNick(const QString &host, const QString &room, const QString &nick, const Status &status);
+    void    setStatus(const QString &host, const QString &room, const Status &status);
+    void    leave(const QString &host, const QString &room, const QString &reason);
+    void    leaveAll(const QString &reason);
 
     // Return true for presence addressed to a currently tracked room.
     bool handlePresence(const Jid &occupant, const Status &status);
@@ -41,14 +40,15 @@ public:
 
     enum class EchoDisposition { NotEcho, Delivered, Duplicate };
     struct EchoResult {
-        EchoDisposition   disposition = EchoDisposition::NotEcho;
-        QDomDocument      plaintext;
+        EchoDisposition    disposition = EchoDisposition::NotEcho;
+        QDomDocument       plaintext;
         EncryptionMetadata metadata;
     };
     // Called only after OMEMO encryption succeeds, before writing the stanza.
-    void rememberEncryptedEcho(const QDomElement &original, const QString &methodId);
+    void       rememberEncryptedEcho(const QDomElement &original, const QString &methodId, const QString &fingerprint);
     EchoResult resolveEncryptedEcho(const QDomElement &stanza, const QString &methodId);
-    void clear();
+    QDomDocument archivedEcho(const QDomElement &stanza, const QString &archiveId) const;
+    void         clear();
 
 signals:
     void joined(const Jid &room);
@@ -59,25 +59,32 @@ signals:
 private:
     enum class State { Connecting, Connected, Closing };
     struct Room {
-        Jid jid;
-        State state = State::Connecting;
+        Jid     jid;
+        State   state = State::Connecting;
         QString password;
         // Presence-scoped; a nick is never a durable identity.
         QHash<QString, Jid> realJids;
     };
+    struct Echo {
+        QDomDocument plaintext;
+        Jid          occupant;
+        QString      fingerprint;
+        QString      archiveId;
+        bool         currentVisit = true;
+    };
 
-    Room *findRoom(const Jid &room);
-    const Room *findRoom(const Jid &room) const;
+    Room          *findRoom(const Jid &room);
+    const Room    *findRoom(const Jid &room) const;
     static QString echoKey(const Jid &room, const QString &id);
-    void clearRoomEchoes(const Jid &room);
-    void sendPresence(const Jid &jid, const Status &status);
+    void           clearLiveEchoes(const Jid &room);
+    void           sendPresence(const Jid &jid, const Status &status);
 
-    Client *client_ = nullptr;
-    QList<Room> rooms_;
-    QHash<QString, QDomDocument> pendingEchoes_;
-    QStringList pendingOrder_;
-    QSet<QString> completedEchoes_;
-    QStringList completedOrder_;
+    Client              *client_ = nullptr;
+    QList<Room>          rooms_;
+    QHash<QString, Echo> pendingEchoes_;
+    QStringList          pendingOrder_;
+    QHash<QString, Echo> completedEchoes_;
+    QStringList          completedOrder_;
 };
 
 } // namespace XMPP

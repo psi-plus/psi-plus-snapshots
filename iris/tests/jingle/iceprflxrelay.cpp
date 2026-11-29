@@ -24,8 +24,8 @@ static bool waitUntil(const std::function<bool()> &condition, int timeoutMs)
     if (condition())
         return true;
     QEventLoop loop;
-    QTimer poll;
-    QTimer deadline;
+    QTimer     poll;
+    QTimer     deadline;
     deadline.setSingleShot(true);
     QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
         if (condition())
@@ -53,8 +53,8 @@ int main(int argc, char **argv)
     check(relayFront.bind(QHostAddress::LocalHost), "Cannot bind simulated relay");
     check(natBack.bind(QHostAddress::LocalHost), "Cannot bind simulated NAT mapping");
 
-    Ice176 sender;
-    Ice176 receiver;
+    Ice176                            sender;
+    Ice176                            receiver;
     const QList<Ice176::LocalAddress> loopback { Ice176::LocalAddress { QHostAddress::LocalHost } };
     for (Ice176 *ice : { &sender, &receiver }) {
         ice->setLocalAddresses(loopback);
@@ -64,20 +64,21 @@ int main(int argc, char **argv)
 
     QList<Ice176::Candidate> senderCandidates;
     QList<Ice176::Candidate> receiverCandidates;
-    bool senderStarted = false;
-    bool receiverStarted = false;
-    QObject::connect(&sender, &Ice176::localCandidatesReady,
-                     [&](const auto &list) { senderCandidates += list; });
-    QObject::connect(&receiver, &Ice176::localCandidatesReady,
-                     [&](const auto &list) { receiverCandidates += list; });
+    bool                     senderStarted   = false;
+    bool                     receiverStarted = false;
+    QObject::connect(&sender, &Ice176::localCandidatesReady, [&](const auto &list) { senderCandidates += list; });
+    QObject::connect(&receiver, &Ice176::localCandidatesReady, [&](const auto &list) { receiverCandidates += list; });
     QObject::connect(&sender, &Ice176::started, [&]() { senderStarted = true; });
     QObject::connect(&receiver, &Ice176::started, [&]() { receiverStarted = true; });
 
     sender.start(Ice176::Initiator);
     receiver.start(Ice176::Responder);
-    check(waitUntil([&]() {
-              return senderStarted && receiverStarted && !senderCandidates.isEmpty() && !receiverCandidates.isEmpty();
-          }, 3000),
+    check(waitUntil(
+              [&]() {
+                  return senderStarted && receiverStarted && !senderCandidates.isEmpty()
+                      && !receiverCandidates.isEmpty();
+              },
+              3000),
           "ICE did not gather the host candidates");
 
     // The sender advertises host candidates only, never its translated port.
@@ -86,16 +87,16 @@ int main(int argc, char **argv)
     const auto realReceiver = receiverCandidates.first();
 
     QHostAddress senderHost;
-    quint16 senderPort = 0;
-    int frontForwarded = 0;
-    int backForwarded = 0;
+    quint16      senderPort     = 0;
+    int          frontForwarded = 0;
+    int          backForwarded  = 0;
 
     QObject::connect(&relayFront, &QUdpSocket::readyRead, [&]() {
         while (relayFront.hasPendingDatagrams()) {
             const auto datagram = relayFront.receiveDatagram();
-            senderHost = datagram.senderAddress();
-            senderPort = datagram.senderPort();
-            const auto size = natBack.writeDatagram(datagram.data(), realReceiver.ip, realReceiver.port);
+            senderHost          = datagram.senderAddress();
+            senderPort          = datagram.senderPort();
+            const auto size     = natBack.writeDatagram(datagram.data(), realReceiver.ip, realReceiver.port);
             check(size == datagram.data().size(), "Simulated NAT failed to forward outgoing datagram");
             ++frontForwarded;
         }
@@ -112,14 +113,14 @@ int main(int argc, char **argv)
 
     // The only candidate available to the initiator appears to be a relay.
     // Its advertised socket is the front of our forwarder, not the real peer.
-    auto relayCandidate = realReceiver;
-    relayCandidate.ip = QHostAddress::LocalHost;
-    relayCandidate.port = relayFront.localPort();
-    relayCandidate.type = QStringLiteral("relay");
-    relayCandidate.priority = 16777215;
+    auto relayCandidate       = realReceiver;
+    relayCandidate.ip         = QHostAddress::LocalHost;
+    relayCandidate.port       = relayFront.localPort();
+    relayCandidate.type       = QStringLiteral("relay");
+    relayCandidate.priority   = 16777215;
     relayCandidate.foundation = QStringLiteral("simulated-relay");
-    relayCandidate.rel_addr = QHostAddress();
-    relayCandidate.rel_port = -1;
+    relayCandidate.rel_addr   = QHostAddress();
+    relayCandidate.rel_port   = -1;
 
     sender.setRemoteCredentials(receiver.localUfrag(), receiver.localPassword());
     receiver.setRemoteCredentials(sender.localUfrag(), sender.localPassword());
@@ -129,12 +130,12 @@ int main(int argc, char **argv)
     sender.setRemoteGatheringComplete();
     receiver.setRemoteGatheringComplete();
 
-    int senderActivity = 0;
-    int receiverActivity = 0;
-    bool senderSelected = false;
-    bool receiverSelected = false;
-    bool receivedData = false;
-    bool sentData = false;
+    int              senderActivity   = 0;
+    int              receiverActivity = 0;
+    bool             senderSelected   = false;
+    bool             receiverSelected = false;
+    bool             receivedData     = false;
+    bool             sentData         = false;
     const QByteArray payload("host-only-prflx-over-relay");
 
     QObject::connect(&sender, &Ice176::peerActivity, [&]() { ++senderActivity; });
@@ -157,13 +158,15 @@ int main(int argc, char **argv)
     sender.startChecks();
     receiver.startChecks();
 
-    check(waitUntil([&]() {
-              if (!sentData && senderSelected && receiverSelected) {
-                  sentData = true;
-                  sender.writeDatagram(0, payload);
-              }
-              return receivedData;
-          }, 8000),
+    check(waitUntil(
+              [&]() {
+                  if (!sentData && senderSelected && receiverSelected) {
+                      sentData = true;
+                      sender.writeDatagram(0, payload);
+                  }
+                  return receivedData;
+              },
+              8000),
           "Host-only initiator did not reach receiver through the translated relay route");
     check(senderActivity > 0 && receiverActivity > 0, "ICE peer checks did not pass on both sides");
     check(frontForwarded > 0 && backForwarded > 0, "UDP forwarder did not exercise both directions");

@@ -86,7 +86,7 @@ namespace XMPP { namespace Jingle {
 
     bool JetOmemo::canEncrypt(const Jid &peer) const
     {
-        if (!d->manager || !d->omemo || !d->omemo->isReady())
+        if (!d->manager || !d->omemo)
             return false;
         const auto protocol = d->omemo->preferredProtocolFor(peer);
         return protocol && JET::StreamCipher::isSupported(keySizeFor(*protocol))

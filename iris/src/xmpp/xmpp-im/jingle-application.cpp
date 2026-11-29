@@ -819,7 +819,7 @@ namespace XMPP { namespace Jingle {
     void Application::lockEncryptionPolicy()
     {
         if (!encryptionPolicyLocked_) {
-            encryptionPolicy_ = encryptionPolicy();
+            encryptionPolicy_       = encryptionPolicy();
             encryptionPolicyLocked_ = true;
         }
     }

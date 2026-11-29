@@ -176,8 +176,8 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
         QList<Hash>                        incomingChecksum;
         QTimer                            *finalizeTimer = nullptr;
         FileHasher                        *hasher        = nullptr;
-        QPointer<JET::Protection> protection;
-        bool nativeProtection = false;
+        QPointer<JET::Protection>          protection;
+        bool                               nativeProtection = false;
 
         bool writeToConnection(const QByteArray &data)
         {
@@ -198,21 +198,21 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
         void setState(State s)
         {
             QPointer<Application> guard(q);
-            const auto previous = q->_state;
-            q->_state = s;
+            const auto            previous = q->_state;
+            q->_state                      = s;
             if (s == State::Finished && previous != State::Finished) {
                 const auto condition = lastReason.condition();
-                const auto name = file.name();
-                const auto sid = q->pad()->session()->sid();
+                const auto name      = file.name();
+                const auto sid       = q->pad()->session()->sid();
                 const auto direction = amISender() ? "send" : "receive";
                 if (condition == Reason::Success || condition == Reason::Cancel) {
-                    qInfo() << "Jingle file transfer ended:" << direction << "file=" << name
-                            << "sid=" << sid << "reason=" << (condition == Reason::Success ? "success" : "cancel");
+                    qInfo() << "Jingle file transfer ended:" << direction << "file=" << name << "sid=" << sid
+                            << "reason=" << (condition == Reason::Success ? "success" : "cancel");
                 } else {
-                    qWarning() << "Jingle file transfer failed:" << direction << "file=" << name
-                               << "sid=" << sid << "previous-state=" << int(previous)
-                               << "reason-code=" << int(condition) << "reason=" << lastReason.text()
-                               << "remaining-bytes=" << (bytesLeft ? QString::number(*bytesLeft) : QStringLiteral("unknown"));
+                    qWarning() << "Jingle file transfer failed:" << direction << "file=" << name << "sid=" << sid
+                               << "previous-state=" << int(previous) << "reason-code=" << int(condition)
+                               << "reason=" << lastReason.text() << "remaining-bytes="
+                               << (bytesLeft ? QString::number(*bytesLeft) : QStringLiteral("unknown"));
                 }
             }
             if (s >= State::Finishing && connection)
@@ -771,10 +771,10 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
     {
         d->q = this;
         setParent(pad);
-        _pad         = pad;
-        _contentName = contentName;
-        _creator     = creator;
-        _senders     = senders;
+        _pad          = pad;
+        _contentName  = contentName;
+        _creator      = creator;
+        _senders      = senders;
         d->protection = pad->session()->manager()->jet()->pad(pad->session())->createProtection(this, contentName);
         connect(d->protection, &JET::Protection::failed, this, [this](const QString &error) {
             if (_state < State::Finishing)
@@ -923,8 +923,9 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
             remove(Reason::SecurityError, QStringLiteral("Replacement transport cannot authenticate the peer"));
             return;
         }
-        if (!_transport || !_transport->setEncryptionPolicy(d->nativeProtection ? EncryptionPolicy::Required
-                                                                                : EncryptionPolicy::Disabled)) {
+        if (!_transport
+            || !_transport->setEncryptionPolicy(d->nativeProtection ? EncryptionPolicy::Required
+                                                                    : EncryptionPolicy::Disabled)) {
             remove(Reason::SecurityError, QStringLiteral("Transport protection policy is incompatible"));
             return;
         }
@@ -1058,20 +1059,24 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
         lockEncryptionPolicy();
 
         if (!d->protection->hasIncomingSecurity() && !d->protection->prepared()
-            && (isRemote() || encryptionPolicy() != EncryptionPolicy::Disabled) && _transport->supportsAuthenticatedEncryption())
+            && (isRemote() || encryptionPolicy() != EncryptionPolicy::Disabled)
+            && _transport->supportsAuthenticatedEncryption())
             d->nativeProtection = _transport->requireAuthenticatedEncryption();
         QPointer<Application> guard(this);
-        d->protection->prepare(creator() == pad()->session()->role(), encryptionPolicy(), [guard](const QString &error) {
-            if (!guard || guard->_state >= State::Finishing)
-                return;
-            if (!error.isEmpty()) {
-                guard->remove(Reason::SecurityError, error);
-                return;
-            }
-            guard->d->setState(State::ApprovedToSend);
-            if (guard)
-                guard->prepareTransport();
-        }, d->nativeProtection);
+        d->protection->prepare(
+            creator() == pad()->session()->role(), encryptionPolicy(),
+            [guard](const QString &error) {
+                if (!guard || guard->_state >= State::Finishing)
+                    return;
+                if (!error.isEmpty()) {
+                    guard->remove(Reason::SecurityError, error);
+                    return;
+                }
+                guard->d->setState(State::ApprovedToSend);
+                if (guard)
+                    guard->prepareTransport();
+            },
+            d->nativeProtection);
     }
 
     void Application::start()
@@ -1139,10 +1144,7 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
             && (_senders == Origin::Initiator || _senders == Origin::Responder);
     }
 
-    bool Application::isTransportEncrypted() const
-    {
-        return d->protection->encrypted();
-    }
+    bool Application::isTransportEncrypted() const { return d->protection->encrypted(); }
 
     void Application::setDevice(QIODevice *dev, bool closeOnFinish)
     {

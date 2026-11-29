@@ -26,14 +26,22 @@
 namespace XMPP {
 ServerInfoManager::ServerInfoManager(Client *client) : QObject(client), _client(client), _canMessageCarbons(false)
 {
-    deinitialize();
     // NOTE we can use this class for any server, but for this we shouldn't use roster signal here
-    connect(_client, SIGNAL(rosterRequestFinished(bool, int, const QString &)), SLOT(initialize()),
-            Qt::QueuedConnection);
+    connect(_client, &Client::rosterRequestFinished, this, &ServerInfoManager::initialize, Qt::QueuedConnection);
+    connect(_client, &Client::disconnected, this, &ServerInfoManager::deinitialize);
 }
 
 void ServerInfoManager::reset()
 {
+    for (auto *task : { _serverDisco.data(), _accountDisco.data() }) {
+        if (task) {
+            task->setAllowCache(false);
+            task->safeDelete();
+        }
+    }
+    _serverDisco.clear();
+    _accountDisco.clear();
+    _accountDiscovery     = AccountDiscovery::NotStarted;
     _hasPEP               = false;
     _serverFeaturesReady  = false;
     _serverFeatures       = Features();
@@ -43,15 +51,17 @@ void ServerInfoManager::reset()
     _multicastService.clear();
     _extraServerInfo.clear();
     disconnect(CapsRegistry::instance());
-    disconnect(_client, SIGNAL(disconnected()), this, SLOT(deinitialize()));
 }
 
 void ServerInfoManager::initialize()
 {
-    connect(_client, &XMPP::Client::disconnected, this, &ServerInfoManager::deinitialize);
+    if (!_client->isActive() || !_client->hasStream() || _accountDiscovery != AccountDiscovery::NotStarted)
+        return;
+    _accountDiscovery = AccountDiscovery::InProgress;
 
     {
         JT_DiscoInfo *jt = new JT_DiscoInfo(_client->rootTask());
+        _serverDisco     = jt;
         connect(jt, &JT_DiscoInfo::finished, this, &ServerInfoManager::server_disco_finished);
         jt->get(_client->jid().domain());
         jt->go(true);
@@ -59,6 +69,7 @@ void ServerInfoManager::initialize()
 
     {
         JT_DiscoInfo *jt = new JT_DiscoInfo(_client->rootTask());
+        _accountDisco    = jt;
         connect(jt, &JT_DiscoInfo::finished, this, &ServerInfoManager::account_disco_finished);
         jt->get(_client->jid().bare());
         jt->go(true);
@@ -280,7 +291,10 @@ QVariant ServerInfoManager::serviceMeta(const Jid &service, const QString &key)
 
 void ServerInfoManager::server_disco_finished()
 {
-    JT_DiscoInfo *jt     = static_cast<JT_DiscoInfo *>(sender());
+    JT_DiscoInfo *jt = static_cast<JT_DiscoInfo *>(sender());
+    if (_serverDisco != jt)
+        return;
+    _serverDisco.clear();
     _serverFeaturesReady = true;
     if (jt->success()) {
         _serverFeatures = jt->item().features();
@@ -308,6 +322,10 @@ void ServerInfoManager::server_disco_finished()
 void ServerInfoManager::account_disco_finished()
 {
     JT_DiscoInfo *jt = static_cast<JT_DiscoInfo *>(sender());
+    if (_accountDisco != jt)
+        return;
+    _accountDisco.clear();
+    _accountDiscovery = jt->success() ? AccountDiscovery::Succeeded : AccountDiscovery::Failed;
     if (jt->success()) {
         // Identities
         DiscoItem::Identities is = jt->item().identities();
@@ -321,5 +339,6 @@ void ServerInfoManager::account_disco_finished()
 
         emit featuresChanged();
     }
+    emit accountDiscoveryFinished();
 }
 } // namespace XMPP

@@ -95,7 +95,7 @@ namespace XMPP { namespace Jingle {
                                                    const FingerprintDone &done, bool allowUnselectedDevice)
     {
         if (!session || !session->allowsEncryptionMethod(OmemoEncryption::methodId()) || !d->omemo
-            || !d->omemo->isReady()) {
+            || !d->omemo->readyProtocols()) {
             done({}, QStringLiteral("OMEMO is not available for this Jingle session"));
             return;
         }
@@ -104,12 +104,20 @@ namespace XMPP { namespace Jingle {
             done({}, QStringLiteral("No OMEMO device was negotiated for the peer"));
             return;
         }
-        const Jid  peer      = session->peer();
-        const auto preferred = d->omemo->preferredProtocolFor(peer).value_or(OmemoProtocol::Legacy);
-        auto       attempt   = std::make_shared<std::function<void(OmemoProtocol)>>();
+        const Jid  peer       = session->peer();
+        const auto advertised = d->omemo->protocolsFor(peer);
+        const auto ready      = d->omemo->readyProtocols();
+        const auto usable     = advertised ? ready & advertised : ready;
+        if (!usable) {
+            done({}, QStringLiteral("No ready OMEMO wire profile is shared with the peer"));
+            return;
+        }
+        const auto preferred = d->omemo->preferredProtocolFor(peer).value_or(
+            usable.testFlag(OmemoProtocol::Legacy) ? OmemoProtocol::Legacy : OmemoProtocol::Omemo2);
+        auto attempt = std::make_shared<std::function<void(OmemoProtocol)>>();
         std::weak_ptr<std::function<void(OmemoProtocol)>> weakAttempt = attempt;
-        QPointer<OmemoDtlsVerification> guard(this);
-        *attempt = [guard, peer, device, fingerprint, done, weakAttempt](OmemoProtocol protocol) {
+        QPointer<OmemoDtlsVerification>                   guard(this);
+        *attempt = [guard, peer, device, fingerprint, done, weakAttempt, usable](OmemoProtocol protocol) {
             auto attempt = weakAttempt.lock();
             if (!attempt)
                 return;
@@ -123,18 +131,19 @@ namespace XMPP { namespace Jingle {
             // that case encrypt to the eligible peer devices, then bind the
             // answer to its authenticated OMEMO identity as usual.
             const QList<quint32> devices = device ? QList<quint32> { *device } : QList<quint32> {};
-            auto *job = guard->d->omemo->encryptElement(peer, protocol, fingerprint, devices);
+            auto                *job     = guard->d->omemo->encryptElement(peer, protocol, fingerprint, devices);
             if (!job) {
                 *attempt = nullptr;
                 done({}, QStringLiteral("Cannot encrypt DTLS fingerprint"));
                 return;
             }
-            auto finish = [guard, job, fingerprint, done, attempt, protocol]() {
+            auto finish = [guard, job, fingerprint, done, attempt, protocol, usable]() {
                 job->deleteLater();
                 if (!guard)
                     return;
                 if (!job->success() && protocol == OmemoProtocol::Omemo2 && guard->d->omemo
-                    && guard->d->omemo->supportedProtocols().testFlag(OmemoProtocol::Legacy)) {
+                    && usable.testFlag(OmemoProtocol::Legacy)
+                    && guard->d->omemo->readyProtocols().testFlag(OmemoProtocol::Legacy)) {
                     (*attempt)(OmemoProtocol::Legacy);
                     return;
                 }
@@ -239,7 +248,7 @@ namespace XMPP { namespace Jingle {
     void OmemoDtlsVerification::decorateMessageInitiation(const Jid &to, MessageInitiation &initiation)
     {
         Q_UNUSED(to)
-        if (initiation.action() != MessageInitiation::Action::Proceed || !d->omemo || !d->omemo->isReady())
+        if (initiation.action() != MessageInitiation::Action::Proceed || !d->omemo || !d->omemo->readyProtocols())
             return;
         auto device = d->document.createElementNS(VerificationNs, QStringLiteral("device"));
         device.setAttribute(QStringLiteral("id"), QString::number(d->omemo->ownDeviceId()));

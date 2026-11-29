@@ -220,7 +220,7 @@ protected:
 private:
     EncryptionJob *runStream(const QByteArray &chunk, bool encrypting, bool final);
     EncryptionJob *track(EncryptionJob *job);
-    void operationFinished(EncryptionJob *job);
+    void           operationFinished(EncryptionJob *job);
 
     class Private;
     std::unique_ptr<Private> d;
@@ -277,6 +277,9 @@ public:
      * required by the encryption protocol and local trust policy.
      */
     virtual EncryptionJob *recoverDecryption(const EncryptionMetadata &metadata);
+
+signals:
+    void featuresChanged();
 };
 Q_DECLARE_OPERATORS_FOR_FLAGS(EncryptionMethod::Capabilities)
 Q_DECLARE_OPERATORS_FOR_FLAGS(EncryptionMethod::GroupchatRequirements)
@@ -295,17 +298,18 @@ public:
     bool registerMethod(EncryptionMethod *method);
     void unregisterMethod(EncryptionMethod *method);
 
-    EncryptionMethod *method(const QString &id) const;
-    EncryptionMethod *methodForStanza(const QDomElement &stanza) const;
+    EncryptionMethod              *method(const QString &id) const;
+    EncryptionMethod              *methodForStanza(const QDomElement &stanza) const;
     EncryptionMethod::Availability availability(const QString &methodId, const Jid &peer) const;
     MethodsMap                     methods(EncryptionMethod::Capabilities caps = {}) const;
-    Features          features() const;
+    Features                       features() const;
 
     /** A session may combine stanza signaling and incremental data, e.g. for Jingle. */
     EncryptedSession *startSession(const QString &methodId, EncryptionMethod::Capabilities capabilities,
                                    const EncryptionContext &context = {});
 
 signals:
+    void featuresChanged();
     void methodRegistered(const QString &id);
     void methodUnregistered(const QString &id);
 

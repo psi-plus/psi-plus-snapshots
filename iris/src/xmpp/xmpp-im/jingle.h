@@ -411,9 +411,9 @@ namespace Jingle {
         QString  registerSession(Session *session, const QString &requestedSid = QString());
         const std::optional<XMPP::Stanza::Error> &lastError() const;
 
-        PublicationManager *publicationManager() const;
-        RTP::Manager       *rtpManager() const;
-        JET::Manager       *jet() const; // nullptr when no JET provider is registered
+        PublicationManager    *publicationManager() const;
+        RTP::Manager          *rtpManager() const;
+        JET::Manager          *jet() const;              // nullptr when no JET provider is registered
         OmemoDtlsVerification *dtlsVerification() const; // optional DTLS fingerprint handler
 
         bool messageInitiationEnabled() const;

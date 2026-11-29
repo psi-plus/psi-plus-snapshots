@@ -6,15 +6,15 @@
 #include "omemoelement.cpp"
 #undef main
 
-#include <iris/jingle-ice.h>
-#include <iris/jingle-ft.h>
-#include <iris/xmpp-im/jingle-ibb.h>
-#include <iris/jingle-jet.h>
 #include <QBuffer>
 #include <iris/jingle-dtls-omemo.h>
+#include <iris/jingle-ft.h>
+#include <iris/jingle-ice.h>
+#include <iris/jingle-jet.h>
 #include <iris/jingle-session.h>
 #include <iris/jingle-sxe-omemo.h>
 #include <iris/tcpportreserver.h>
+#include <iris/xmpp-im/jingle-ibb.h>
 #include <iris/xmpp-im/jingle-sxe.h>
 #include <iris/xmpp_caps.h>
 
@@ -24,7 +24,7 @@
 
 namespace J   = XMPP::Jingle;
 namespace SXE = XMPP::Jingle::SXE;
-namespace FT = XMPP::Jingle::FileTransfer;
+namespace FT  = XMPP::Jingle::FileTransfer;
 
 namespace {
 const QString VerificationNs(QStringLiteral("http://gultsch.de/xmpp/drafts/omemo/dlts-srtp-verification"));
@@ -95,15 +95,17 @@ struct Run {
 
 Run startSession(Endpoint &alice, Endpoint &bob, bool proceed, bool requireEndToEnd, bool peerRequires = false)
 {
-    Run        run;
-    auto       connection = QObject::connect(bob.client.jingleManager(), &J::Manager::incomingSession, &bob.client,
-                                             [&run, peerRequires, proceed](J::Session *session) {
-                                           run.peerSession = session;
-                                           check(session->setEncryptionMethod(OmemoEncryption::methodId()),
-                                                 "Incoming DTLS session could not select OMEMO");
-                                           session->setEncryptionPolicy(peerRequires ? J::EncryptionPolicy::Required
-                                               : (proceed ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
-                                       });
+    Run  run;
+    auto connection
+        = QObject::connect(bob.client.jingleManager(), &J::Manager::incomingSession, &bob.client,
+                           [&run, peerRequires, proceed](J::Session *session) {
+                               run.peerSession = session;
+                               check(session->setEncryptionMethod(OmemoEncryption::methodId()),
+                                     "Incoming DTLS session could not select OMEMO");
+                               session->setEncryptionPolicy(peerRequires ? J::EncryptionPolicy::Required
+                                                                         : (proceed ? J::EncryptionPolicy::Preferred
+                                                                                    : J::EncryptionPolicy::Disabled));
+                           });
     const auto sid = QStringLiteral("omemo-dtls-") + QString::number(QRandomGenerator::global()->bounded(1000000));
     if (proceed) {
         bob.client.jingleManager()->sendMessageInitiation(
@@ -113,8 +115,9 @@ Run startSession(Endpoint &alice, Endpoint &bob, bool proceed, bool requireEndTo
     run.session = alice.client.jingleManager()->newSession(bob.jid, sid);
     check(run.session->setEncryptionMethod(OmemoEncryption::methodId()),
           "Outgoing DTLS session could not select OMEMO");
-    run.session->setEncryptionPolicy(requireEndToEnd ? J::EncryptionPolicy::Required
-        : (proceed ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
+    run.session->setEncryptionPolicy(requireEndToEnd
+                                         ? J::EncryptionPolicy::Required
+                                         : (proceed ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
     run.local = qobject_cast<SXE::Application *>(run.session->newContent(SXE::NS_SVG_WHITEBOARD));
     check(run.local, "whiteboard content was not created");
     run.session->addContent(run.local);
@@ -148,19 +151,19 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
     setPeerFeatures(bob.client, alice.jid, features(alice));
 
     const QByteArray payload = QByteArray(8192, 'a') + QByteArray(8192, 'b');
-    FT::File file;
+    FT::File         file;
     file.setName(QStringLiteral("ranges.bin"));
     file.setSize(quint64(payload.size()));
     file.addHash(Hash::from(Hash::Sha256, payload));
 
-    QPointer<J::Session> remoteSession;
+    QPointer<J::Session>             remoteSession;
     QList<QPointer<FT::Application>> senders;
-    Wire initialWire, extensionWire;
-    int jet = 0, receipts = 0, sessions = 0;
-    bool extending = false;
-    onStanza = [&](const Endpoint &, QDomElement &stanza) {
+    Wire                             initialWire, extensionWire;
+    int                              jet = 0, receipts = 0, sessions = 0;
+    bool                             extending = false;
+    onStanza                                   = [&](const Endpoint &, QDomElement &stanza) {
         const auto seen = inspect(stanza);
-        auto &wire = extending ? extensionWire : initialWire;
+        auto      &wire = extending ? extensionWire : initialWire;
         wire.verified += seen.verified;
         wire.plain += seen.plain;
         const auto jingle = stanza.firstChildElement(QStringLiteral("jingle"));
@@ -168,8 +171,8 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
         if (!jingle.firstChildElement(QStringLiteral("received")).isNull())
             ++receipts;
     };
-    auto incoming = QObject::connect(bob.client.jingleManager(), &J::Manager::incomingSession, &bob.client,
-        [&](J::Session *session) {
+    auto incoming = QObject::connect(
+        bob.client.jingleManager(), &J::Manager::incomingSession, &bob.client, [&](J::Session *session) {
             remoteSession = session;
             ++sessions;
             check(session->setEncryptionMethod(OmemoEncryption::methodId()), "missing incoming OMEMO");
@@ -188,15 +191,15 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
                     a->setAcceptFile(a->file());
                     a->setKeepTransportUntilReceipt();
                     QObject::connect(a, &FT::Application::deviceRequested, a,
-                        [&, a, independent](quint64 offset, std::optional<quint64>) {
-                            check(a->isTransportEncrypted() == (!native && !independent),
-                                  "incorrect payload protection on sender");
-                            auto *source = new QBuffer(a);
-                            source->setData(payload);
-                            source->open(QIODevice::ReadOnly);
-                            check(source->seek(qint64(offset)), "source seek failed");
-                            a->setDevice(source);
-                        });
+                                     [&, a, independent](quint64 offset, std::optional<quint64>) {
+                                         check(a->isTransportEncrypted() == (!native && !independent),
+                                               "incorrect payload protection on sender");
+                                         auto *source = new QBuffer(a);
+                                         source->setData(payload);
+                                         source->open(QIODevice::ReadOnly);
+                                         check(source->seek(qint64(offset)), "source seek failed");
+                                         a->setDevice(source);
+                                     });
                     if (session->state() != J::State::Created)
                         a->prepare();
                 }
@@ -210,9 +213,9 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
     check(session->setEncryptionMethod(OmemoEncryption::methodId()), "missing outgoing OMEMO");
     session->setEncryptionPolicy(J::EncryptionPolicy::Required);
     QByteArray received[3];
-    bool verified[3] = { false, false, false };
-    QObject consumer;
-    auto request = [&](int i) {
+    bool       verified[3] = { false, false, false };
+    QObject    consumer;
+    auto       request = [&](int i) {
         auto *a = qobject_cast<FT::Application *>(session->newContent(FT::NS, session->peerRole()));
         check(a, "could not create range request");
         auto range = file;
@@ -225,11 +228,11 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
         if (independent)
             check(a->setEncryptionPolicy(J::EncryptionPolicy::Disabled), "could not override content policy");
         check(a->setTransport(session->newOutgoingTransport(independent ? J::IBB::NS : J::ICE::NS)),
-              "could not select range transport");
+                    "could not select range transport");
         QObject::connect(a, &FT::Application::connectionReady, &consumer, [&, a, i] {
             check(a->isTransportEncrypted() == (!native && i != 2), "incorrect payload protection on receiver");
             auto connection = a->connection();
-            auto read = [&, i, connection] { received[i] += connection->readAll(); };
+            auto read       = [&, i, connection] { received[i] += connection->readAll(); };
             QObject::connect(connection.data(), &QIODevice::readyRead, &consumer, read);
             read();
         });
@@ -241,8 +244,8 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
     session->initiate();
     check(pumpUntil(alice, bob, [&] { return verified[0]; }), "direct encrypted range did not complete");
     if (!native) {
-        check(first && received[0] == payload.left(8192) && jet > 0
-                  && initialWire.verified == 0 && initialWire.plain >= 2,
+        check(first && received[0] == payload.left(8192) && jet > 0 && initialWire.verified == 0
+                  && initialWire.plain >= 2,
               "required JET over ICE did not use independent payload protection");
         check(first->acknowledgeReceived(), "JET range receipt was lost");
         check(pumpUntil(alice, bob, [&] { return receipts == 1; }), "JET range receipt did not arrive");
@@ -253,11 +256,12 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
         onStanza = nullptr;
         return;
     }
-    check(first && senders.size() == 1 && senders[0] && senders[0]->state() < J::State::Finished
-              && receipts == 0 && initialWire.verified >= 2 && initialWire.plain == 0 && jet == 0,
+    check(first && senders.size() == 1 && senders[0] && senders[0]->state() < J::State::Finished && receipts == 0
+              && initialWire.verified >= 2 && initialWire.plain == 0 && jet == 0,
           "initial range did not use authenticated DTLS and deferred receipt");
     check(session && remoteSession && session->peerAuthentication().isValid()
-              && remoteSession->peerAuthentication().isValid(), "DTLS authentication missing");
+              && remoteSession->peerAuthentication().isValid(),
+          "DTLS authentication missing");
 
     extending = true;
     // An unrelated content with its own transport and an explicit Disabled
@@ -266,28 +270,29 @@ void fileRanges(Endpoint &alice, Endpoint &bob, bool native = true)
     check(pumpUntil(alice, bob, [&] { return verified[2]; }), "independent content did not complete");
     check(independent && received[2] == payload.left(8192)
               && independent->encryptionPolicy() == J::EncryptionPolicy::Disabled
-              && session->encryptionPolicy() == J::EncryptionPolicy::Required
-              && first && first->transport()->hasAuthenticatedEncryption()
-              && jet == 0 && extensionWire.verified == 0,
+              && session->encryptionPolicy() == J::EncryptionPolicy::Required && first
+              && first->transport()->hasAuthenticatedEncryption() && jet == 0 && extensionWire.verified == 0,
           "independent content altered the protected association");
     check(independent->acknowledgeReceived(), "independent receipt was lost");
     check(pumpUntil(alice, bob, [&] { return receipts == 1; }), "independent receipt did not arrive");
 
     auto second = request(1);
-    check(pumpUntil(alice, bob, [&] {
-        if (!session || !second)
-            return false;
-        for (const auto &group : session->negotiatedGroupings())
-            if (group.semantics == QLatin1String("BUNDLE") && group.contents.contains(second->contentName()))
-                return true;
-        return false;
-    }), "authenticated BUNDLE extension did not commit");
+    check(pumpUntil(alice, bob,
+                    [&] {
+                        if (!session || !second)
+                            return false;
+                        for (const auto &group : session->negotiatedGroupings())
+                            if (group.semantics == QLatin1String("BUNDLE")
+                                && group.contents.contains(second->contentName()))
+                                return true;
+                        return false;
+                    }),
+          "authenticated BUNDLE extension did not commit");
     check(first && first->acknowledgeReceived(), "predecessor receipt was lost");
     check(pumpUntil(alice, bob, [&] { return verified[1]; }), "authenticated BUNDLE range did not complete");
     check(second && sessions == 1 && jet == 0 && extensionWire.verified == 0,
           "BUNDLE repeated OMEMO key exchange or opened another session");
-    check(received[0] == payload.left(8192) && received[1] == payload.mid(8192),
-          "DTLS range payload mismatch");
+    check(received[0] == payload.left(8192) && received[1] == payload.mid(8192), "DTLS range payload mismatch");
     check(second->acknowledgeReceived(), "successor receipt was lost");
     check(pumpUntil(alice, bob, [&] { return receipts == 3; }), "range receipts did not arrive");
     if (session)
@@ -364,7 +369,7 @@ void exercise(Endpoint &alice, Endpoint &bob, bool omemo2)
 
     // A tampered fingerprint is refused, never retried on an unprotected transport.
     int replacements = 0;
-    onStanza = [&replacements](const Endpoint &, QDomElement &stanza) {
+    onStanza         = [&replacements](const Endpoint &, QDomElement &stanza) {
         const auto jingle = stanza.firstChildElement(QStringLiteral("jingle"));
         if (jingle.attribute(QStringLiteral("action")) == QLatin1String("transport-replace"))
             ++replacements;
@@ -410,8 +415,7 @@ int main(int argc, char **argv)
         pep.clear();
         return 0;
     }
-    check(alice.client.jingleManager()->dtlsVerification()
-              && bob.client.jingleManager()->dtlsVerification(),
+    check(alice.client.jingleManager()->dtlsVerification() && bob.client.jingleManager()->dtlsVerification(),
           "The Jingle manager did not register the DTLS verification service");
 
     const auto protocols = alice.omemo->supportedProtocols();
@@ -432,7 +436,7 @@ int main(int argc, char **argv)
         carol.client.jingleManager()->setMessageInitiationEnabled(true);
         auto setUp = wait(carol.omemo->setUp(), alice, carol);
         check(setUp->success(), "OMEMO was not set up");
-        const QStringList        omemoFeatures { OmemoEncryption::legacyDevicesNode() + QStringLiteral("+notify"),
+        const QStringList omemoFeatures { OmemoEncryption::legacyDevicesNode() + QStringLiteral("+notify"),
                                           OmemoEncryption::namespaceUri() };
         setPeerFeatures(alice.client, carol.jid, carol.client.jingleManager()->discoFeatures() + omemoFeatures);
         setPeerFeatures(carol.client, alice.jid, alice.client.jingleManager()->discoFeatures() + omemoFeatures);

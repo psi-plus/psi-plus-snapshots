@@ -94,7 +94,7 @@ public:
     QString                  realm;
     int                      retryCount = 0;
     QString                  errorString;
-    int                      debugLevel = 0;
+    int                      debugLevel              = 0;
     bool                     firstDataReceivedLogged = false;
     bool                     firstDataSentLogged     = false;
 

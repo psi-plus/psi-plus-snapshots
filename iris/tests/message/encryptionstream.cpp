@@ -225,7 +225,7 @@ static void exercisePendingIncomingCancellation()
     check(client.groupChatJoin(room.domain(), room.node(), QStringLiteral("Bob")), "Could not join test MUC");
     {
         QDomDocument doc;
-        auto presence = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
+        auto         presence = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
         doc.appendChild(presence);
         presence.setAttribute(QStringLiteral("from"), room.bare() + QStringLiteral("/Bob"));
         auto user = doc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
@@ -242,7 +242,7 @@ static void exercisePendingIncomingCancellation()
     }
 
     QList<Message> failed;
-    QStringList diagnostics;
+    QStringList    diagnostics;
     QObject::connect(&client, &Client::messageReceived, &client, [&](const Message &message) {
         if (message.decryptionFailure() != Message::DecryptionFailure::None)
             failed.append(message);
@@ -250,20 +250,21 @@ static void exercisePendingIncomingCancellation()
     QObject::connect(&client, &Client::stanzaDecryptionFailed, &client,
                      [&](const QString &methodId, const Jid &peer, EncryptionJob::Error, const QString &,
                          const EncryptionMetadata &metadata) {
-        check(methodId == method.id() && peer.bare() == room.bare()
-                  && metadata.details.value(QStringLiteral("archiveReplay")).toBool(),
-              "Wrong deferred archive failure context");
-        diagnostics.append(peer.full());
-    });
+                         check(methodId == method.id() && peer.bare() == room.bare()
+                                   && metadata.details.value(QStringLiteral("archiveReplay")).toBool(),
+                               "Wrong deferred archive failure context");
+                         diagnostics.append(peer.full());
+                     });
     const auto injectHistory = [&](const QString &id, const QString &nick, const QString &stamp) {
         QDomDocument doc;
-        auto message = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
+        auto         message = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
         doc.appendChild(message);
         message.setAttribute(QStringLiteral("type"), QStringLiteral("groupchat"));
         message.setAttribute(QStringLiteral("id"), id);
         message.setAttribute(QStringLiteral("from"), room.bare() + QLatin1Char('/') + nick);
         message.setAttribute(QStringLiteral("to"), QStringLiteral("bob@example.test/device"));
-        auto encrypted = doc.createElementNS(QStringLiteral("urn:psi:test:deferred-incoming"), QStringLiteral("encrypted"));
+        auto encrypted
+            = doc.createElementNS(QStringLiteral("urn:psi:test:deferred-incoming"), QStringLiteral("encrypted"));
         message.appendChild(encrypted);
         auto body = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("body"));
         body.appendChild(doc.createTextNode(QStringLiteral("Untrusted fallback")));
@@ -295,19 +296,18 @@ static void exercisePendingIncomingCancellation()
     check(failed.size() == 2 && delivered == 4 && diagnostics.size() == 2,
           "Deferred archive failures did not produce exactly two messages");
     for (int i = 0; i < 2; ++i) {
-        const auto &message = failed.at(i);
-        const QString id = i == 0 ? QStringLiteral("second") : QStringLiteral("first");
-        const QString nick = i == 0 ? QStringLiteral("Carol") : QStringLiteral("Alice");
-        const auto stamp = QDateTime::fromString(i == 0 ? QStringLiteral("2026-01-01T00:00:02Z")
-                                                       : QStringLiteral("2026-01-01T00:00:01Z"), Qt::ISODate);
+        const auto   &message = failed.at(i);
+        const QString id      = i == 0 ? QStringLiteral("second") : QStringLiteral("first");
+        const QString nick    = i == 0 ? QStringLiteral("Carol") : QStringLiteral("Alice");
+        const auto    stamp   = QDateTime::fromString(
+            i == 0 ? QStringLiteral("2026-01-01T00:00:02Z") : QStringLiteral("2026-01-01T00:00:01Z"), Qt::ISODate);
         check(message.id() == id && message.from().full() == room.bare() + QLatin1Char('/') + nick
                   && diagnostics.at(i) == message.from().full()
-                  && message.stanzaId(room).id == QStringLiteral("archive-") + id
-                  && message.timeStamp() == stamp && message.spooled() && message.wasEncrypted()
-                  && message.encryptionProtocol() == method.id()
+                  && message.stanzaId(room).id == QStringLiteral("archive-") + id && message.timeStamp() == stamp
+                  && message.spooled() && message.wasEncrypted() && message.encryptionProtocol() == method.id()
                   && message.body().isEmpty() && message.replaceId().isEmpty()
-                  && message.decryptionFailure() == (i == 0 ? Message::DecryptionFailure::NotForThisDevice
-                                                             : Message::DecryptionFailure::Failed),
+                  && message.decryptionFailure()
+                      == (i == 0 ? Message::DecryptionFailure::NotForThisDevice : Message::DecryptionFailure::Failed),
               "Deferred archive failure lost its envelope or exposed unauthenticated content");
     }
 
@@ -316,11 +316,11 @@ static void exercisePendingIncomingCancellation()
     check(method.pending.size() == 6 && method.pending.at(4).job && method.pending.at(5).job,
           "Could not start pending archive and direct decryptions before disconnect");
     QPointer<EncryptionJob> obsoleteArchive = method.pending.at(4).job;
-    QPointer<EncryptionJob> obsoleteDirect = method.pending.at(5).job;
+    QPointer<EncryptionJob> obsoleteDirect  = method.pending.at(5).job;
     client.close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    check(obsoleteArchive.isNull() && obsoleteDirect.isNull() && delivered == 4
-              && failed.size() == 2 && diagnostics.size() == 2,
+    check(obsoleteArchive.isNull() && obsoleteDirect.isNull() && delivered == 4 && failed.size() == 2
+              && diagnostics.size() == 2,
           "Disconnect did not cancel pending direct and archive decryption jobs");
 }
 

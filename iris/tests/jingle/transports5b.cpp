@@ -92,8 +92,8 @@ namespace XMPP { namespace Jingle { namespace S5B {
             t.d->pendingActions = Transport::Private::ProxyError;
         }
         static size_t remoteCount(const Transport &t) { return t.d->remoteCandidates.size(); }
-        static void startProxyDiscovery(Transport &t) { t.d->discoS5BProxy(); }
-        static bool hasLocalProxy(const Transport &t)
+        static void   startProxyDiscovery(Transport &t) { t.d->discoS5BProxy(); }
+        static bool   hasLocalProxy(const Transport &t)
         {
             for (const auto &[_, candidate] : t.d->localCandidates) {
                 if (candidate.type() == Candidate::Proxy)
@@ -412,10 +412,10 @@ static void testCachedProxyDiscovery(Client &client)
     // finished was emitted synchronously before a caller could subscribe.
     for (int attempt = 0; attempt < 2; ++attempt) {
         int  callbacks = 0;
-        auto query = manager->queryServiceInfo(
-            QStringLiteral("proxy"), QStringLiteral("bytestreams"),
-            { { QStringLiteral("http://jabber.org/protocol/bytestreams") } },
-            QRegularExpression(QStringLiteral("proxy.*")), ServiceInfoQuery::CheckAllOnNoMatch);
+        auto query     = manager->queryServiceInfo(QStringLiteral("proxy"), QStringLiteral("bytestreams"),
+                                                   { { QStringLiteral("http://jabber.org/protocol/bytestreams") } },
+                                                   QRegularExpression(QStringLiteral("proxy.*")),
+                                                   ServiceInfoQuery::CheckAllOnNoMatch);
         check(callbacks == 0, "ServiceInfoQuery finished synchronously");
         QObject::connect(query, &ServiceInfoQuery::finished, manager, [&](const QList<DiscoItem> &items) {
             ++callbacks;
@@ -440,8 +440,8 @@ static void testS5BHandshakeTimeout()
     QTcpServer unresponsive;
     check(unresponsive.listen(QHostAddress::LocalHost), "Could not listen for stalled SOCKS5 handshake");
 
-    auto xml = payload(QStringLiteral("<candidate cid='stall' host='127.0.0.1' port='%1' priority='100'/>")
-                           .arg(unresponsive.serverPort()));
+    auto         xml = payload(QStringLiteral("<candidate cid='stall' host='127.0.0.1' port='%1' priority='100'/>")
+                                   .arg(unresponsive.serverPort()));
     S::Candidate candidate(nullptr, xml.firstChildElement());
     check(candidate.isValid(), "Invalid regression S5B candidate");
 

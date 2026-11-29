@@ -328,6 +328,7 @@ public:
         QString            fromId;
         QString            toId;
         QSet<QString>      visitedCursors;
+        QDomDocument       archiveDocument;
         QList<QDomElement> archive;
         MAMPageTask       *currentPage = nullptr; // QObject child, not separately owned
     };
@@ -473,7 +474,7 @@ void MAMTask::startPage()
             return;
         ++current.fetched;
         if (d->collectResults)
-            current.archive.append(result);
+            current.archive.append(current.archiveDocument.importNode(result, true).toElement());
         emit resultReceived(result);
     });
     progress.currentPage = child;

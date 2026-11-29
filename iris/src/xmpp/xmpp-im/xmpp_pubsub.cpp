@@ -117,10 +117,14 @@ bool PubSubItemsTask::take(const QDomElement &stanza)
 
     const auto pubsub = directChildNS(stanza, QStringLiteral("pubsub"), QLatin1String(PubSubNs));
     const auto items  = directChildNS(pubsub, QStringLiteral("items"), QLatin1String(PubSubNs));
+    if (items.isNull() || items.attribute(QStringLiteral("node")) != d->node) {
+        setError(int(Stanza::Error::ErrorCond::BadRequest), QStringLiteral("Invalid PubSub items result"));
+        return true;
+    }
     for (auto item = items.firstChildElement(); !item.isNull(); item = item.nextSiblingElement()) {
         const QString local
             = item.localName().isEmpty() ? item.tagName().section(QLatin1Char(':'), -1) : item.localName();
-        if (local != QLatin1String("item"))
+        if (local != QLatin1String("item") || item.namespaceURI() != QLatin1String(PubSubNs))
             continue;
         QDomDocument owned;
         auto         payload = item.firstChildElement();
@@ -294,6 +298,10 @@ bool PubSubNodeConfigTask::take(const QDomElement &stanza)
     const auto pubsub    = directChildNS(stanza, QStringLiteral("pubsub"), QLatin1String(PubSubOwnerNs));
     const auto configure = directChildNS(pubsub, QStringLiteral("configure"), QLatin1String(PubSubOwnerNs));
     const auto form      = directChildNS(configure, QStringLiteral("x"), QLatin1String(XDataNs));
+    if (form.isNull() || configure.attribute(QStringLiteral("node")) != d->node) {
+        setError(int(Stanza::Error::ErrorCond::BadRequest), QStringLiteral("Invalid PubSub node configuration result"));
+        return true;
+    }
     for (auto field = form.firstChildElement(); !field.isNull(); field = field.nextSiblingElement()) {
         const QString local
             = field.localName().isEmpty() ? field.tagName().section(QLatin1Char(':'), -1) : field.localName();

@@ -235,7 +235,7 @@ private:
         }
     }
 
-    QPointer<StunDiscoManager>               manager_;
+    QPointer<StunDiscoManager>             manager_;
     bool                                   inProgress_ = false; // initial disco
     QList<AbstractStunDisco::Service::Ptr> pendingWork_;
 };

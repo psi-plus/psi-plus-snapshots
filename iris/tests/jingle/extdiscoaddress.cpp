@@ -14,7 +14,7 @@ static void check(bool condition, const char *message)
 static bool parseService(const QString &host)
 {
     QDomDocument document;
-    auto element = document.createElement(QStringLiteral("service"));
+    auto         element = document.createElement(QStringLiteral("service"));
     element.setAttribute(QStringLiteral("host"), host);
     element.setAttribute(QStringLiteral("type"), QStringLiteral("stun"));
     element.setAttribute(QStringLiteral("port"), QStringLiteral("3478"));
@@ -33,10 +33,8 @@ int main(int argc, char **argv)
     check(!isUnusableStunServiceLiteral(QStringLiteral("turn.example.test")), "DNS name rejected");
     check(isUsableStunServiceAddress(QHostAddress(QStringLiteral("192.0.2.10"))), "IPv4 address rejected");
     check(isUsableStunServiceAddress(QHostAddress(QStringLiteral("2001:db8::10"))), "IPv6 address rejected");
-    check(!isUsableStunServiceAddress(QHostAddress(QStringLiteral("0.0.0.0"))),
-          "IPv4 unspecified address accepted");
-    check(!isUsableStunServiceAddress(QHostAddress(QStringLiteral("::"))),
-          "IPv6 unspecified address accepted");
+    check(!isUsableStunServiceAddress(QHostAddress(QStringLiteral("0.0.0.0"))), "IPv4 unspecified address accepted");
+    check(!isUsableStunServiceAddress(QHostAddress(QStringLiteral("::"))), "IPv6 unspecified address accepted");
 
     check(!parseService(QStringLiteral("0.0.0.0")), "XEP-0215 accepted 0.0.0.0");
     check(!parseService(QStringLiteral("::")), "XEP-0215 accepted ::");

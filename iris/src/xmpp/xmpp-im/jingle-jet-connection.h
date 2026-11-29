@@ -25,20 +25,20 @@ namespace XMPP { namespace Jingle { namespace JET {
                    quint64 plainSize);
         ~Connection() override;
 
-        bool isValid() const { return bool(cipher_) && !failed_; }
-        bool authenticated() const { return sender_ || verified_; }
-        bool finished() const { return finished_; }
+        bool    isValid() const { return bool(cipher_) && !failed_; }
+        bool    authenticated() const { return sender_ || verified_; }
+        bool    finished() const { return finished_; }
         quint64 plainSize() const { return plainSize_; }
 
         TransportFeatures features() const override;
-        size_t blockSize() const override;
-        int component() const override;
-        bool hasPendingDatagrams() const override;
-        QNetworkDatagram readDatagram(qint64 maxSize = -1) override;
-        bool writeDatagram(const QNetworkDatagram &datagram) override;
-        qint64 bytesAvailable() const override;
-        qint64 bytesToWrite() const override;
-        void close() override;
+        size_t            blockSize() const override;
+        int               component() const override;
+        bool              hasPendingDatagrams() const override;
+        QNetworkDatagram  readDatagram(qint64 maxSize = -1) override;
+        bool              writeDatagram(const QNetworkDatagram &datagram) override;
+        qint64            bytesAvailable() const override;
+        qint64            bytesToWrite() const override;
+        void              close() override;
 
     protected:
         qint64 readDataInternal(char *data, qint64 maxSize) override;
@@ -52,18 +52,18 @@ namespace XMPP { namespace Jingle { namespace JET {
 
         XMPP::Jingle::Connection::Ptr raw_;
         std::unique_ptr<StreamCipher> cipher_;
-        quint64 plainSize_ = 0;
-        quint64 plainWritten_ = 0;
-        quint64 plainAcknowledged_ = 0;
-        quint64 wireRead_ = 0;
-        bool sender_ = false;
-        bool finished_ = false;
-        bool verified_ = false;
-        bool failed_ = false;
-        QQueue<int> pendingFrameSizes_;
-        QQueue<QByteArray> plainFrames_;
-        QByteArray pendingPlain_;
-        qint64 availableFrames_ = 0;
+        quint64                       plainSize_         = 0;
+        quint64                       plainWritten_      = 0;
+        quint64                       plainAcknowledged_ = 0;
+        quint64                       wireRead_          = 0;
+        bool                          sender_            = false;
+        bool                          finished_          = false;
+        bool                          verified_          = false;
+        bool                          failed_            = false;
+        QQueue<int>                   pendingFrameSizes_;
+        QQueue<QByteArray>            plainFrames_;
+        QByteArray                    pendingPlain_;
+        qint64                        availableFrames_ = 0;
     };
 }}} // namespace XMPP::Jingle::JET
 

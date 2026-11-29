@@ -24,6 +24,7 @@
 #include <iris/xmpp-im/xmpp_status.h>
 
 #include <QObject>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QString>
 #include <QVariant>
@@ -34,6 +35,7 @@ namespace XMPP {
 class Client;
 class Features;
 class Jid;
+class DiscoInfoTask;
 
 class ServiceInfoQuery : public QObject {
     Q_OBJECT
@@ -71,6 +73,7 @@ signals:
 class ServerInfoManager : public QObject {
     Q_OBJECT
     friend struct ServerInfoManagerTestAccess;
+
 public:
 private:
     enum ServicesState { ST_NotQueried, ST_InProgress, ST_Ready, ST_Failed };
@@ -82,6 +85,8 @@ private:
     };
 
 public:
+    enum class AccountDiscovery { NotStarted, InProgress, Succeeded, Failed };
+
     ServerInfoManager(XMPP::Client *client);
 
     const QString                           &multicastService() const;
@@ -90,6 +95,7 @@ public:
     inline const Features                   &serverFeatures() const { return _serverFeatures; }
     inline bool                              serverFeaturesReady() const { return _serverFeaturesReady; }
     inline const Features                   &accountFeatures() const { return _accountFeatures; }
+    AccountDiscovery                         accountDiscovery() const { return _accountDiscovery; }
     bool                                     canMessageCarbons() const;
     inline const QMap<QString, QStringList> &extraServerInfo() const { return _extraServerInfo; }
 
@@ -118,6 +124,7 @@ public:
 
 signals:
     void featuresChanged();
+    void accountDiscoveryFinished();
     void servicesChanged();
 
 private slots:
@@ -138,6 +145,9 @@ private:
     CapsSpec                   _caps;
     Features                   _serverFeatures;
     Features                   _accountFeatures;
+    AccountDiscovery           _accountDiscovery = AccountDiscovery::NotStarted;
+    QPointer<DiscoInfoTask>    _serverDisco;
+    QPointer<DiscoInfoTask>    _accountDisco;
     QString                    _multicastService;
     QMap<QString, QStringList> _extraServerInfo; // XEP-0128, XEP-0157
 

@@ -19,6 +19,7 @@
  */
 
 #include <QDomElement>
+#include <QPointer>
 
 #include "xmpp_carbons.h"
 #include "xmpp_client.h"
@@ -154,18 +155,13 @@ bool CarbonsSubscriber::messageEvent(Message &msg, int userData, bool nested)
 
 class CarbonsManager::Private {
 public:
-    ~Private()
-    {
-        //        if (sbs.get())
-        //            unsubscribe();
-    }
-
     void subscribe()
     {
         push_m->subscribeXml(sbs.get(), QString::fromLatin1("received"), xmlns_carbons,
                              Forwarding::ForwardedCarbonsReceived);
         push_m->subscribeXml(sbs.get(), QString::fromLatin1("sent"), xmlns_carbons, Forwarding::ForwardedCarbonsSent);
         push_m->subscribeMessage(sbs.get(), 0);
+        subscribed = true;
     }
 
     void unsubscribe()
@@ -173,20 +169,39 @@ public:
         push_m->unsubscribeXml(sbs.get(), QString::fromLatin1("received"), xmlns_carbons);
         push_m->unsubscribeXml(sbs.get(), QString::fromLatin1("sent"), xmlns_carbons);
         push_m->unsubscribeMessage(sbs.get());
+        subscribed = false;
     }
 
-    JT_PushMessage                    *push_m;
+    QPointer<JT_PushMessage>           push_m;
     std::unique_ptr<CarbonsSubscriber> sbs;
-    bool                               enable = false;
+    QPointer<JT_MessageCarbons>        pending;
+    bool                               requested  = false;
+    bool                               enabled    = false;
+    bool                               subscribed = false;
 };
 
 CarbonsManager::CarbonsManager(JT_PushMessage *push_m) : QObject(push_m), d(new Private)
 {
     d->push_m = push_m;
     d->sbs.reset(new CarbonsSubscriber());
+    connect(push_m->client(), &Client::disconnected, this, [this]() {
+        if (d->pending) {
+            d->pending->safeDelete();
+            d->pending.clear();
+        }
+        if (d->subscribed)
+            d->unsubscribe();
+        d->requested = d->enabled = false;
+    });
 }
 
-CarbonsManager::~CarbonsManager() { }
+CarbonsManager::~CarbonsManager()
+{
+    if (d->pending)
+        d->pending->safeDelete();
+    if (d->push_m && d->subscribed)
+        d->unsubscribe();
+}
 
 QDomElement CarbonsManager::forwardedMessage(const QDomElement &stanza) const
 {
@@ -222,40 +237,36 @@ QDomElement CarbonsManager::privateElement(QDomDocument &doc)
 
 void CarbonsManager::setEnabled(bool enable)
 {
-    if (d->enable == enable)
+    d->requested = enable;
+    auto *client = d->push_m->client();
+    if (d->pending || d->enabled == enable || !client->hasStream() || !client->isActive())
         return;
 
+    auto *task = new JT_MessageCarbons(client->rootTask());
+    d->pending = task;
     if (enable) {
+        // The server can send carbons before its IQ result reaches us.
         d->subscribe();
-        JT_MessageCarbons *jt = new JT_MessageCarbons(d->push_m->client()->rootTask());
-        connect(
-            jt, &JT_MessageCarbons::finished, this,
-            [this, jt]() {
-                if (jt->success())
-                    d->enable = true;
-                else
-                    d->unsubscribe();
-                emit finished();
-            },
-            Qt::QueuedConnection);
-        jt->enable();
-        jt->go(true);
+        task->enable();
     } else {
-        JT_MessageCarbons *jt = new JT_MessageCarbons(d->push_m->client()->rootTask());
-        connect(
-            jt, &JT_MessageCarbons::finished, this,
-            [this]() {
-                d->enable = false;
-                d->unsubscribe();
-                emit finished();
-            },
-            Qt::QueuedConnection);
-        jt->disable();
-        jt->go(true);
+        task->disable();
     }
+    connect(task, &Task::finished, this, [this, task, enable]() {
+        if (d->pending != task)
+            return;
+        d->pending.clear();
+        if (task->success())
+            d->enabled = enable;
+        if (!d->enabled)
+            d->unsubscribe();
+        if (d->requested != enable)
+            setEnabled(d->requested);
+        emit finished();
+    });
+    task->go(true);
 }
 
-bool CarbonsManager::isEnabled() const { return d->enable; }
+bool CarbonsManager::isEnabled() const { return d->enabled; }
 
 } // namespace XMPP
 

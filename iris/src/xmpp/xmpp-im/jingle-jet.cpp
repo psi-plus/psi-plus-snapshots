@@ -25,14 +25,14 @@ namespace XMPP { namespace Jingle { namespace JET {
         bool trusted(int trustLevel)
         {
             const auto trust = EncryptionTrustLevel(trustLevel);
-            return trust == EncryptionTrustLevel::AutomaticallyTrusted
-                || trust == EncryptionTrustLevel::ManuallyTrusted || trust == EncryptionTrustLevel::Authenticated;
+            return trust == EncryptionTrustLevel::AutomaticallyTrusted || trust == EncryptionTrustLevel::ManuallyTrusted
+                || trust == EncryptionTrustLevel::Authenticated;
         }
     }
 
     class Manager::Private {
     public:
-        QList<KeyTransport *> transports;
+        QList<KeyTransport *>           transports;
         QHash<Session *, QPointer<Pad>> pads;
 
         KeyTransport *forMethod(const QString &methodId) const
@@ -163,18 +163,19 @@ namespace XMPP { namespace Jingle { namespace JET {
             return;
         }
         QPointer<Pad> guard(this);
-        transport->encryptSecret(session_->peer(), [guard, methodId, done](const std::optional<ProtectedSecret> &secret,
-                                                                          const QString &error) {
-            if (!guard || !guard->manager_)
-                return;
-            auto *current = guard->manager_->d->forMethod(methodId);
-            if (!current || !secret || !validSecret(*secret) || secret->type.isEmpty() || secret->envelope.isNull()
-                || !current->accepts(secret->type)) {
-                done({}, error.isEmpty() ? QStringLiteral("Invalid outgoing JET key exchange") : error);
-            } else {
-                done(secret, {});
-            }
-        });
+        transport->encryptSecret(
+            session_->peer(),
+            [guard, methodId, done](const std::optional<ProtectedSecret> &secret, const QString &error) {
+                if (!guard || !guard->manager_)
+                    return;
+                auto *current = guard->manager_->d->forMethod(methodId);
+                if (!current || !secret || !validSecret(*secret) || secret->type.isEmpty() || secret->envelope.isNull()
+                    || !current->accepts(secret->type)) {
+                    done({}, error.isEmpty() ? QStringLiteral("Invalid outgoing JET key exchange") : error);
+                } else {
+                    done(secret, {});
+                }
+            });
     }
 
     void Pad::prepareIncoming(const QDomElement &security, const QString &contentName, const Done &done)
@@ -184,9 +185,9 @@ namespace XMPP { namespace Jingle { namespace JET {
             done({}, QStringLiteral("Invalid JET security envelope"));
             return;
         }
-        const auto profile = security.attribute(QStringLiteral("type"));
-        const auto length = keySize(security.attribute(QStringLiteral("cipher")));
-        auto *transport = manager_->d->forProfile(profile);
+        const auto profile   = security.attribute(QStringLiteral("type"));
+        const auto length    = keySize(security.attribute(QStringLiteral("cipher")));
+        auto      *transport = manager_->d->forProfile(profile);
         if (!transport || !session_->allowsEncryptionMethod(transport->methodId()) || !length) {
             done({}, QStringLiteral("Unsupported JET key transport or cipher"));
             return;
@@ -201,7 +202,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         transport->decryptSecret(
             session_->peer(), security,
             [guard, methodId, profile, length, done](const std::optional<ProtectedSecret> &secret,
-                                                     const QString &error) {
+                                                     const QString                        &error) {
                 if (!guard || !guard->manager_)
                     return;
                 if (!guard->manager_->d->forMethod(methodId) || !secret || !validSecret(*secret)
@@ -232,15 +233,14 @@ namespace XMPP { namespace Jingle { namespace JET {
             return false;
         incomingSecurity_.clear();
         for (auto child = content.firstChildElement(QStringLiteral("security")); !child.isNull();
-             child = child.nextSiblingElement(QStringLiteral("security"))) {
+             child      = child.nextSiblingElement(QStringLiteral("security"))) {
             if (child.namespaceURI() != Manager::ns())
                 continue;
             if (!incomingSecurity_.isNull())
                 return false;
             incomingSecurity_ = document_.importNode(child, true).toElement();
         }
-        return incomingSecurity_.isNull()
-            || incomingSecurity_.attribute(QStringLiteral("name")) == contentName_;
+        return incomingSecurity_.isNull() || incomingSecurity_.attribute(QStringLiteral("name")) == contentName_;
     }
 
     void Protection::prepare(bool outgoing, EncryptionPolicy policy, const Done &done, bool nativeProtection)
@@ -256,16 +256,17 @@ namespace XMPP { namespace Jingle { namespace JET {
             return;
         }
 
-        outgoing_ = outgoing;
-        policy_ = policy;
+        outgoing_                    = outgoing;
+        policy_                      = policy;
         const bool protectedIncoming = !incomingSecurity_.isNull();
-        const bool needCrypto = protectedIncoming || (!nativeProtection && outgoing && policy_ != EncryptionPolicy::Disabled);
+        const bool needCrypto
+            = protectedIncoming || (!nativeProtection && outgoing && policy_ != EncryptionPolicy::Disabled);
         const bool mandatory = protectedIncoming || policy_ == EncryptionPolicy::Required;
 
         if (!needCrypto) {
             prepared_ = true;
             done(!nativeProtection && !outgoing && mandatory ? QStringLiteral("Incoming offer has no JET security")
-                                                               : QString());
+                                                             : QString());
             return;
         }
 
@@ -277,9 +278,9 @@ namespace XMPP { namespace Jingle { namespace JET {
         }
 
         preparing_ = true;
-        done_ = done;
+        done_      = done;
         QPointer<Protection> guard(this);
-        removed_ = connect(registry, &Manager::keyTransportRemoved, this, [guard](const QString &) {
+        removed_           = connect(registry, &Manager::keyTransportRemoved, this, [guard](const QString &) {
             if (guard && guard->preparing_)
                 guard->complete({}, QStringLiteral("JET key transport was unloaded"));
         });
@@ -306,15 +307,15 @@ namespace XMPP { namespace Jingle { namespace JET {
         QObject::disconnect(removed_);
         QObject::disconnect(providerDestroyed_);
 
-        auto *session = pad_ ? pad_->session() : nullptr;
+        auto      *session   = pad_ ? pad_->session() : nullptr;
         const bool mandatory = !incomingSecurity_.isNull() || policy_ == EncryptionPolicy::Required;
-        QString failure = error;
+        QString    failure   = error;
 
         if (secret && !session)
             failure = QStringLiteral("JET session ended during key preparation");
         else if (secret && !incomingSecurity_.isNull()) {
-            const auto previous = session->peerAuthentication();
-            const auto &auth = secret->authentication;
+            const auto  previous = session->peerAuthentication();
+            const auto &auth     = secret->authentication;
             if (previous.isValid()
                 && (previous.method != auth.method || previous.deviceId != auth.deviceId
                     || previous.identityKey != auth.identityKey)) {
@@ -336,7 +337,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         // must not be interpreted as lack of capability or silently downgrade.
         if (!secret_ && failure.isEmpty())
             failure = QStringLiteral("JET key exchange failed");
-        prepared_ = failure.isEmpty();
+        prepared_     = failure.isEmpty();
         auto callback = std::move(done_);
         if (callback)
             callback(failure);
@@ -363,15 +364,15 @@ namespace XMPP { namespace Jingle { namespace JET {
         if (connectionUsed_)
             return {}; // No reuse of an AES-GCM key/IV across transport replacements.
         connectionUsed_ = true;
-        auto wrapped = XMPP::Jingle::Connection::Ptr(
-            new JET::Connection(raw, secret_->key, secret_->iv, sending, plainSize));
+        auto wrapped
+            = XMPP::Jingle::Connection::Ptr(new JET::Connection(raw, secret_->key, secret_->iv, sending, plainSize));
         auto *jet = static_cast<JET::Connection *>(wrapped.data());
         if (!jet->isValid())
             return {};
         activeConnection_ = jet;
         connect(jet, &ByteStream::error, this, [this, jet](int) {
             const QString error = jet->errorText();
-            emit failed(error);
+            emit          failed(error);
         });
         return wrapped;
     }

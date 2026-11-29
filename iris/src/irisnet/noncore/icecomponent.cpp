@@ -201,8 +201,8 @@ public:
                 int port = qsock->localPort();
                 lt->sock->start(qsock, !borrowedSocket);
                 if (debugLevel >= DL_Info)
-                    emit q->debugLine(QString("starting transport ") + la.addr.toString() + ';'
-                                      + QString::number(port) + " for component " + QString::number(id));
+                    emit q->debugLine(QString("starting transport ") + la.addr.toString() + ';' + QString::number(port)
+                                      + " for component " + QString::number(id));
             }
         }
 

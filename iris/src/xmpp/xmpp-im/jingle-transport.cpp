@@ -131,9 +131,9 @@ namespace XMPP { namespace Jingle {
         qInfo("jingle transport=%p ns=%s finished state=%d creator=%d reason=%d text=%s", static_cast<void *>(this),
               qUtf8Printable(_pad->ns()), int(_state), int(_creator), int(condition), qUtf8Printable(message));
         failureDisposition_ = disposition;
-        _lastReason = Reason(condition, message);
-        _prevState  = _state;
-        _state      = State::Finished;
+        _lastReason         = Reason(condition, message);
+        _prevState          = _state;
+        _state              = State::Finished;
         QPointer<Transport> p(this);
         if (condition != Reason::Condition::Success && condition != Reason::Condition::NoReason)
             emit failed();

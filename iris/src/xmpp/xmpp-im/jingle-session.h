@@ -38,8 +38,12 @@ namespace Jingle {
 
     // class Manager;
     class Application;
-    namespace SXE { class Transport; }
-    namespace JET { class Pad; }
+    namespace SXE {
+        class Transport;
+    }
+    namespace JET {
+        class Pad;
+    }
 
     // Ordered XEP-0338 group. Multiple groups may have the same semantics.
     struct ContentGroup {
@@ -97,10 +101,10 @@ namespace Jingle {
         // Preferred may choose plaintext only before protection is negotiated.
         // Required rejects unprotected content unless the application explicitly
         // overrides the default. Changing the default is allowed only in Created.
-        void setEncryptionPolicy(EncryptionPolicy policy);
+        void             setEncryptionPolicy(EncryptionPolicy policy);
         EncryptionPolicy encryptionPolicy() const;
-        bool isEndToEndRequired() const { return encryptionPolicy() == EncryptionPolicy::Required; }
-        bool isEndToEndPreferred() const { return encryptionPolicy() != EncryptionPolicy::Disabled; }
+        bool             isEndToEndRequired() const { return encryptionPolicy() == EncryptionPolicy::Required; }
+        bool             isEndToEndPreferred() const { return encryptionPolicy() != EncryptionPolicy::Disabled; }
 
         /**
          * Select the encryption method for this Jingle negotiation before it starts.
@@ -108,12 +112,12 @@ namespace Jingle {
          * required end-to-end encryption can never silently choose another method.
          * The associated encryption session lives in Iris's encryption registry.
          */
-        bool              setEncryptionMethod(const QString &methodId);
-        QString           encryptionMethodId() const;
+        bool    setEncryptionMethod(const QString &methodId);
+        QString encryptionMethodId() const;
         // A hint for automatic negotiation; unlike setEncryptionMethod(), it
         // never excludes another compatible method or changes a bound session.
-        void setPreferredEncryptionMethod(const QString &methodId);
-        QString preferredEncryptionMethod() const;
+        void              setPreferredEncryptionMethod(const QString &methodId);
+        QString           preferredEncryptionMethod() const;
         EncryptedSession *encryptionSession() const;
         bool              allowsEncryptionMethod(const QString &methodId) const;
 

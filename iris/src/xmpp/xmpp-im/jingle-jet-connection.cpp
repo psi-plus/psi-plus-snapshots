@@ -15,8 +15,7 @@
 
 namespace XMPP { namespace Jingle { namespace JET {
     Connection::Connection(XMPP::Jingle::Connection::Ptr raw, const QByteArray &key, const QByteArray &iv, bool sender,
-                           quint64 plainSize) :
-        raw_(std::move(raw)), plainSize_(plainSize), sender_(sender)
+                           quint64 plainSize) : raw_(std::move(raw)), plainSize_(plainSize), sender_(sender)
     {
         if (!raw_ || plainSize_ > std::numeric_limits<quint64>::max() - StreamCipher::TagSize)
             return;
@@ -61,9 +60,9 @@ namespace XMPP { namespace Jingle { namespace JET {
     Connection::~Connection() = default;
 
     TransportFeatures Connection::features() const { return raw_ ? raw_->features() : TransportFeatures(); }
-    size_t Connection::blockSize() const { return raw_ ? raw_->blockSize() : 0; }
-    int Connection::component() const { return raw_ ? raw_->component() : 0; }
-    qint64 Connection::bytesAvailable() const
+    size_t            Connection::blockSize() const { return raw_ ? raw_->blockSize() : 0; }
+    int               Connection::component() const { return raw_ ? raw_->component() : 0; }
+    qint64            Connection::bytesAvailable() const
     {
         return bool(features() & TransportFeature::MessageOriented) ? availableFrames_ : ByteStream::bytesAvailable();
     }
@@ -96,8 +95,8 @@ namespace XMPP { namespace Jingle { namespace JET {
             return ByteStream::readData(data, maxSize);
         qint64 count = 0;
         while (count < maxSize && !plainFrames_.isEmpty()) {
-            auto &front = plainFrames_.head();
-            const int size = int(qMin(qint64(front.size()), maxSize - count));
+            auto     &front = plainFrames_.head();
+            const int size  = int(qMin(qint64(front.size()), maxSize - count));
             std::memcpy(data + count, front.constData(), size_t(size));
             front.remove(0, size);
             count += size;
@@ -121,8 +120,7 @@ namespace XMPP { namespace Jingle { namespace JET {
 
     qint64 Connection::writeData(const char *data, qint64 maxSize)
     {
-        if (!sender_ || !cipher_ || failed_ || finished_ || maxSize < 0
-            || quint64(maxSize) > plainSize_ - plainWritten_
+        if (!sender_ || !cipher_ || failed_ || finished_ || maxSize < 0 || quint64(maxSize) > plainSize_ - plainWritten_
             || maxSize > std::numeric_limits<int>::max()) {
             fail(QStringLiteral("JET write exceeds the negotiated plaintext length"));
             return -1;
@@ -148,7 +146,7 @@ namespace XMPP { namespace Jingle { namespace JET {
     {
         if (failed_ || finished_ || !cipher_)
             return;
-        const auto tag = cipher_->finish();
+        const auto           tag = cipher_->finish();
         QPointer<Connection> guard(this);
         if (tag.size() != StreamCipher::TagSize || !writeWire(tag)) {
             if (guard)
@@ -169,8 +167,7 @@ namespace XMPP { namespace Jingle { namespace JET {
                 fail(QStringLiteral("Unexpected data after JET authentication tag"));
             return;
         }
-        while (!failed_ && wireRead_ < expected
-               && (raw_->bytesAvailable() > 0 || raw_->hasPendingDatagrams())) {
+        while (!failed_ && wireRead_ < expected && (raw_->bytesAvailable() > 0 || raw_->hasPendingDatagrams())) {
             QByteArray chunk;
             if (raw_->features() & TransportFeature::MessageOriented)
                 chunk = raw_->readDatagram().data();
@@ -198,8 +195,7 @@ namespace XMPP { namespace Jingle { namespace JET {
             if (!plain.isEmpty()) {
                 if (messageOriented) {
                     pendingPlain_ += plain;
-                    while (!pendingFrameSizes_.isEmpty()
-                           && pendingPlain_.size() >= pendingFrameSizes_.head()) {
+                    while (!pendingFrameSizes_.isEmpty() && pendingPlain_.size() >= pendingFrameSizes_.head()) {
                         const auto size = pendingFrameSizes_.dequeue();
                         plainFrames_.enqueue(pendingPlain_.left(size));
                         pendingPlain_.remove(0, size);
@@ -210,7 +206,7 @@ namespace XMPP { namespace Jingle { namespace JET {
                 }
                 if (!messageOriented || hasPendingDatagrams()) {
                     QPointer<Connection> guard(this);
-                    emit readyRead();
+                    emit                 readyRead();
                     if (!guard)
                         return;
                 }
@@ -223,7 +219,7 @@ namespace XMPP { namespace Jingle { namespace JET {
                 // A zero-length file still needs to notify its reader that
                 // the authentication tag has arrived.
                 QPointer<Connection> guard(this);
-                emit readyRead();
+                emit                 readyRead();
                 if (!guard)
                     return;
             }

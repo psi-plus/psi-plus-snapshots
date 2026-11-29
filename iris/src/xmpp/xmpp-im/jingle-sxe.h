@@ -52,8 +52,8 @@ namespace XMPP { namespace Jingle { namespace SXE {
         ~Transport() override;
 
         bool setEncryptionPolicy(EncryptionPolicy policy) override { return configureEncryptionPolicy(policy); }
-        void                        prepare() override;
-        void                        start() override;
+        void prepare() override;
+        void start() override;
         PrepareUpdateResult         prepareUpdate(const QDomElement &transportEl) override;
         bool                        commitPreparedUpdate(PreparedUpdatePtr update) override;
         bool                        update(const QDomElement &transportEl) override;

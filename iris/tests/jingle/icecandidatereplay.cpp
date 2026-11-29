@@ -190,23 +190,23 @@ static void exercise(const QString &ns, bool candidatesBeforeStart)
 
 static void rejectUnsupportedIceCandidateType()
 {
-    Ice176 ice;
+    Ice176            ice;
     Ice176::Candidate invalid;
-    invalid.component = 1;
+    invalid.component  = 1;
     invalid.foundation = QStringLiteral("1");
-    invalid.id = QStringLiteral("invalid");
-    invalid.ip = QHostAddress::LocalHost;
-    invalid.port = 50101;
-    invalid.priority = 2130706431;
-    invalid.protocol = QStringLiteral("udp");
-    invalid.type = QStringLiteral("unknown");
+    invalid.id         = QStringLiteral("invalid");
+    invalid.ip         = QHostAddress::LocalHost;
+    invalid.port       = 50101;
+    invalid.priority   = 2130706431;
+    invalid.protocol   = QStringLiteral("udp");
+    invalid.type       = QStringLiteral("unknown");
 
     auto valid = invalid;
-    valid.id = QStringLiteral("valid");
+    valid.id   = QStringLiteral("valid");
     valid.port = 50102;
     valid.type = QStringLiteral("host");
 
-    ice.addRemoteCandidates({invalid, valid});
+    ice.addRemoteCandidates({ invalid, valid });
     check(ice.d->remoteCandidates.size() == 1, "unsupported ICE candidate type reached the checklist");
     check(ice.d->remoteCandidates.front()->type == IceComponent::HostType
               && ice.d->remoteCandidates.front()->id == valid.id,

@@ -23,8 +23,8 @@
 #include "jingle-rtp.h"
 
 #include "jingle-application.h"
-#include "jingle-jet.h"
 #include "jingle-dtls-omemo.h"
+#include "jingle-jet.h"
 #include "jingle-session.h"
 #include "xmpp-im/xmpp_hash.h"
 #include "xmpp/jid/jid.h"
@@ -616,11 +616,11 @@ namespace XMPP { namespace Jingle {
         std::unique_ptr<RTP::Manager>         rtpManager;
         QPointer<JET::Manager>                jet;
 #ifdef IRIS_ENABLE_OMEMO
-        QPointer<OmemoDtlsVerification>       dtlsVerification;
-        QObject *omemoAdapters = nullptr;
+        QPointer<OmemoDtlsVerification> dtlsVerification;
+        QObject                        *omemoAdapters = nullptr;
 #endif
-        bool                                  messageInitiationEnabled = false;
-        int                                   maxSessions              = -1; // no limit
+        bool messageInitiationEnabled = false;
+        int  maxSessions              = -1; // no limit
 
         // Signaling filters and the per-session queues that keep the order while one works.
         using FilterDone = std::function<void(const QDomElement &, const std::optional<XMPP::Stanza::Error> &)>;
@@ -834,9 +834,9 @@ namespace XMPP { namespace Jingle {
 
     Client *Manager::client() const { return d->client; }
 
-    PublicationManager *Manager::publicationManager() const { return d->publicationManager.get(); }
-    RTP::Manager       *Manager::rtpManager() const { return d->rtpManager.get(); }
-    JET::Manager       *Manager::jet() const { return d->jet.data(); }
+    PublicationManager    *Manager::publicationManager() const { return d->publicationManager.get(); }
+    RTP::Manager          *Manager::rtpManager() const { return d->rtpManager.get(); }
+    JET::Manager          *Manager::jet() const { return d->jet.data(); }
     OmemoDtlsVerification *Manager::dtlsVerification() const
     {
 #ifdef IRIS_ENABLE_OMEMO

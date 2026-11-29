@@ -318,8 +318,8 @@ public:
     {
         quint16 port = service->port ? service->port : ((service->flags & AbstractStunDisco::Tls) ? 5349 : 3478);
         iceDebug("found %s: %s:%hu %s %s", (service->flags & AbstractStunDisco::Relay) ? "TURN" : "STUN",
-               qPrintable(service->host), port, service->transport == AbstractStunDisco::Tcp ? "tcp" : "udp",
-               (service->flags & AbstractStunDisco::Tls) ? "tls" : "insecure");
+                 qPrintable(service->host), port, service->transport == AbstractStunDisco::Tcp ? "tcp" : "udp",
+                 (service->flags & AbstractStunDisco::Tls) ? "tls" : "insecure");
     }
     void stunModified(AbstractStunDisco::Service::Ptr) { }
     void stunRemoved(AbstractStunDisco::Service::Ptr) { }
@@ -349,8 +349,8 @@ public:
             c.id         = n + 1;
             c.ic         = new IceComponent(c.id, this);
             c.ic->setDebugLevel(irisIcePacket().isDebugEnabled() ? IceComponent::DL_Packet
-                                 : irisIce().isDebugEnabled() ? IceComponent::DL_Info
-                                                               : IceComponent::DL_None);
+                                    : irisIce().isDebugEnabled() ? IceComponent::DL_Info
+                                                                 : IceComponent::DL_None);
             connect(c.ic, &IceComponent::candidateAdded, this, &Private::ic_candidateAdded);
             connect(c.ic, &IceComponent::candidateRemoved, this, &Private::ic_candidateRemoved);
             connect(c.ic, &IceComponent::localFinished, this, &Private::ic_localFinished);
@@ -979,7 +979,7 @@ public:
             iceDebug("ICE selected final pairs: completing local gathering despite pending discovery");
             if (localFeatures & Trickle) {
                 QPointer<Ice176> guard(q);
-                emit q->localGatheringComplete();
+                emit             q->localGatheringComplete();
                 if (!guard)
                     return;
             }

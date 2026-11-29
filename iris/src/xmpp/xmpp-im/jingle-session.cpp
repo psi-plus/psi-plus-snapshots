@@ -230,7 +230,7 @@ namespace XMPP { namespace Jingle {
         QString                     encryptionMethodId;
         QString                     preferredEncryptionMethod;
         QPointer<EncryptedSession>  encryptionSession;
-        EncryptionPolicy            encryptionPolicy = EncryptionPolicy::Disabled;
+        EncryptionPolicy            encryptionPolicy         = EncryptionPolicy::Disabled;
         bool                        waitingAck               = false;
         bool                        needNotifyGroup          = false; // whenever grouping info changes
         bool                        groupingAllowed          = false;
@@ -482,7 +482,7 @@ namespace XMPP { namespace Jingle {
                 Reason reason;
                 bool   all = true;
                 for (auto const &c : std::as_const(contentList)) {
-                    const auto upd = c->evaluateOutgoingUpdate();
+                    const auto upd      = c->evaluateOutgoingUpdate();
                     const bool rejected = upd.action == Action::ContentRemove || upd.action == Action::ContentReject;
                     if (c->state() < State::Finishing && !rejected) {
                         all = false;

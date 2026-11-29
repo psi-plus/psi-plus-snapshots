@@ -24,19 +24,19 @@
 #include <iris/xmpp-im/jingle-session.h>
 
 namespace XMPP::Jingle::SXE {
-    // Wire-format adapter only. Encryption state and lifetime belong to the Jingle session.
-    class IRIS_EXPORT SxeOmemo {
-    public:
-        using Done = std::function<void(const QDomElement &)>;
-        static QString feature();
-        static QString methodId();
-        static QString wireProfile();
-        static bool isSupported(XMPP::Jingle::Manager *manager);
-        static bool canProtect(Session *session);
-        static void protect(Session *session, const QDomElement &sxe, QObject *receiver, const Done &done);
-        static void unprotect(Session *session, const Jid &from, const QDomElement &message, QObject *receiver,
-                              const Done &done);
-    };
+// Wire-format adapter only. Encryption state and lifetime belong to the Jingle session.
+class IRIS_EXPORT SxeOmemo {
+public:
+    using Done = std::function<void(const QDomElement &)>;
+    static QString feature();
+    static QString methodId();
+    static QString wireProfile();
+    static bool    isSupported(XMPP::Jingle::Manager *manager);
+    static bool    canProtect(Session *session);
+    static void    protect(Session *session, const QDomElement &sxe, QObject *receiver, const Done &done);
+    static void    unprotect(Session *session, const Jid &from, const QDomElement &message, QObject *receiver,
+                             const Done &done);
+};
 }
 
 #endif // JINGLE_SXE_OMEMO_H

@@ -102,8 +102,8 @@ public:
     const ResourceList &resourceList() const;
     bool                isSessionRequired() const;
 
-    void           send(const QDomElement &);
-    void           send(const QString &);
+    void send(const QDomElement &);
+    void send(const QString &);
     // Iris owns protocol-scoped sessions. Applications own their conversation
     // sessions and decrypt incoming stanzas through this callback.
     // On groupchat archive replay the historical sender JID may be absent:
@@ -202,6 +202,8 @@ public:
     void    groupChatLeave(const QString &host, const QString &room, const QString &statusStr = QString());
     void    groupChatLeaveAll(const QString &statusStr = QString());
     QString groupChatNick(const QString &host, const QString &room) const;
+    // Restore a confirmed own OMEMO echo from authenticated room history.
+    QDomDocument archivedGroupchatEcho(const QDomElement &stanza, const QString &archiveId = {}) const;
 
 signals:
     void activated();

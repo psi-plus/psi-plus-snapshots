@@ -2,26 +2,73 @@
 #include "mucmanager.h"
 
 #include "xmpp_client.h"
+#ifdef IRIS_ENABLE_OMEMO
+#include "xmpp_omemo.h"
+#endif
 #include "xmpp_tasks.h"
+#include "xmpp_xmlcommon.h"
 
 #include <utility>
 
 namespace XMPP {
 namespace {
-constexpr int MaxEchoEntries = 64;
+    constexpr int MaxEchoEntries = 64;
 
-bool isEncryptionMarker(const QDomElement &element)
-{
-    return element.namespaceURI() == QLatin1String("urn:xmpp:eme:0")
-        && element.localName() == QLatin1String("encryption");
-}
+    bool isEncryptionMarker(const QDomElement &element)
+    {
+        return element.namespaceURI() == QLatin1String("urn:xmpp:eme:0")
+            && element.localName() == QLatin1String("encryption");
+    }
 
-bool isRoomStanzaId(const QDomElement &element, const Jid &room)
-{
-    return element.namespaceURI() == QLatin1String("urn:xmpp:sid:0")
-        && element.localName() == QLatin1String("stanza-id")
-        && Jid(element.attribute(QStringLiteral("by"))).bare() == room.bare();
-}
+    bool isRoomStanzaId(const QDomElement &element, const Jid &room)
+    {
+        return element.namespaceURI() == QLatin1String("urn:xmpp:sid:0")
+            && element.localName() == QLatin1String("stanza-id")
+            && Jid(element.attribute(QStringLiteral("by"))).bare() == room.bare();
+    }
+
+    QString roomStanzaId(const QDomElement &stanza, const Jid &room)
+    {
+        for (auto child = stanza.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+            if (isRoomStanzaId(child, room))
+                return child.attribute(QStringLiteral("id"));
+        return {};
+    }
+
+    QDomDocument restoreEcho(const QDomDocument &sent, const QDomElement &envelope, const Jid &occupant,
+                             bool historical)
+    {
+        QDomDocument restored;
+        auto         root = restored.importNode(sent.documentElement(), true).toElement();
+        restored.appendChild(root);
+        root.setAttribute(QStringLiteral("from"), occupant.full());
+        if (envelope.hasAttribute(QStringLiteral("to")))
+            root.setAttribute(QStringLiteral("to"), envelope.attribute(QStringLiteral("to")));
+        else
+            root.removeAttribute(QStringLiteral("to"));
+
+        const auto delayNs = QStringLiteral("urn:xmpp:delay");
+        if (historical) {
+            const auto delays = childElementsByTagNameNS(root, delayNs, QStringLiteral("delay"));
+            for (int i = 0; i < delays.size(); ++i)
+                root.removeChild(delays.at(i));
+        }
+        for (auto child = envelope.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+            const bool delay = historical && child.namespaceURI() == delayNs
+                && child.localName() == QLatin1String("delay")
+                && child.attribute(QStringLiteral("from")) == occupant.bare();
+            if (isRoomStanzaId(child, occupant) || isEncryptionMarker(child) || delay)
+                root.appendChild(restored.importNode(child, true));
+        }
+        const auto emeNs = QStringLiteral("urn:xmpp:eme:0");
+        if (childElementsByTagNameNS(root, emeNs, QStringLiteral("encryption")).isEmpty()) {
+            auto marker = restored.createElementNS(emeNs, QStringLiteral("encryption"));
+            marker.setAttribute(QStringLiteral("namespace"), QStringLiteral("urn:xmpp:omemo:2"));
+            marker.setAttribute(QStringLiteral("name"), QStringLiteral("OMEMO"));
+            root.appendChild(marker);
+        }
+        return restored;
+    }
 } // namespace
 
 MucManager::MucManager(Client *client) : QObject(client), client_(client) { }
@@ -71,7 +118,7 @@ bool MucManager::join(const QString &host, const QString &room, const QString &n
         if (it->jid.compare(occupant, false)) {
             if (it->state != State::Closing)
                 return false;
-            clearRoomEchoes(it->jid);
+            clearLiveEchoes(it->jid);
             it = rooms_.erase(it);
         } else {
             ++it;
@@ -79,8 +126,8 @@ bool MucManager::join(const QString &host, const QString &room, const QString &n
     }
 
     Room item;
-    item.jid = occupant;
-    item.state = State::Connecting;
+    item.jid      = occupant;
+    item.state    = State::Connecting;
     item.password = password;
     rooms_.append(item);
 
@@ -96,12 +143,12 @@ bool MucManager::join(const QString &host, const QString &room, const QString &n
 void MucManager::changeNick(const QString &host, const QString &room, const QString &nick, const Status &status)
 {
     const Jid newOccupant(room + QLatin1Char('@') + host + QLatin1Char('/') + nick);
-    auto *item = findRoom(newOccupant);
+    auto     *item = findRoom(newOccupant);
     if (!item)
         return;
     if (item->jid.resource() != newOccupant.resource()) {
         item->realJids.clear();
-        clearRoomEchoes(item->jid);
+        clearLiveEchoes(item->jid);
     }
     item->jid = newOccupant;
 
@@ -120,7 +167,7 @@ void MucManager::setStatus(const QString &host, const QString &room, const Statu
     sendPresence(item->jid, newStatus);
 }
 
-void MucManager::clearRoomEchoes(const Jid &room)
+void MucManager::clearLiveEchoes(const Jid &room)
 {
     const QString prefix = room.bare() + QLatin1Char('\n');
     for (auto it = pendingEchoes_.begin(); it != pendingEchoes_.end();) {
@@ -131,14 +178,11 @@ void MucManager::clearRoomEchoes(const Jid &room)
             ++it;
         }
     }
-    for (auto it = completedEchoes_.begin(); it != completedEchoes_.end();) {
-        if ((*it).startsWith(prefix)) {
-            completedOrder_.removeAll(*it);
-            it = completedEchoes_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    // Keep confirmed plaintext for join history during this XMPP session.
+    // Live duplicate detection belongs to the room visit that confirmed it.
+    for (auto it = completedEchoes_.begin(); it != completedEchoes_.end(); ++it)
+        if (it.key().startsWith(prefix))
+            it->currentVisit = false;
 }
 
 void MucManager::leave(const QString &host, const QString &room, const QString &reason)
@@ -148,7 +192,7 @@ void MucManager::leave(const QString &host, const QString &room, const QString &
         return;
     item->state = State::Closing;
     item->realJids.clear();
-    clearRoomEchoes(item->jid);
+    clearLiveEchoes(item->jid);
 
     Status status;
     status.setIsAvailable(false);
@@ -186,8 +230,8 @@ bool MucManager::handlePresence(const Jid &occupant, const Status &status)
         // join. Its cryptographic identity exists only while presence says so.
         if (!occupant.resource().isEmpty()) {
             const Jid real = status.hasMUCItem() ? status.mucItem().jid() : Jid();
-            if (room.state != State::Closing && status.isAvailable() && !status.hasError()
-                && real.isValid() && !real.node().isEmpty())
+            if (room.state != State::Closing && status.isAvailable() && !status.hasError() && real.isValid()
+                && !real.node().isEmpty())
                 room.realJids.insert(occupant.resource(), Jid(real.bare()));
             else
                 room.realJids.remove(occupant.resource());
@@ -198,15 +242,15 @@ bool MucManager::handlePresence(const Jid &occupant, const Status &status)
         case State::Connecting:
             if (self && status.hasError()) {
                 const Jid jid = room.jid;
-                clearRoomEchoes(jid);
+                clearLiveEchoes(jid);
                 rooms_.erase(it);
                 emit error(jid, status.errorCode(), status.errorString());
             } else {
                 // Preserve existing Iris semantics for joining MUC presence.
                 if (!status.hasError()) {
-                    room.state = State::Connected;
+                    room.state    = State::Connected;
                     const Jid jid = room.jid;
-                    emit joined(jid);
+                    emit      joined(jid);
                 }
                 emit presence(occupant, status);
             }
@@ -217,7 +261,7 @@ bool MucManager::handlePresence(const Jid &occupant, const Status &status)
         case State::Closing:
             if (self && !status.isAvailable()) {
                 const Jid jid = room.jid;
-                clearRoomEchoes(jid);
+                clearLiveEchoes(jid);
                 rooms_.erase(it);
                 emit left(jid);
             }
@@ -242,27 +286,26 @@ Jid MucManager::realJid(const Jid &occupant) const
     return room->realJids.value(occupant.resource());
 }
 
-QString MucManager::echoKey(const Jid &room, const QString &id)
-{
-    return room.bare() + QLatin1Char('\n') + id;
-}
+QString MucManager::echoKey(const Jid &room, const QString &id) { return room.bare() + QLatin1Char('\n') + id; }
 
-void MucManager::rememberEncryptedEcho(const QDomElement &original, const QString &methodId)
+void MucManager::rememberEncryptedEcho(const QDomElement &original, const QString &methodId, const QString &fingerprint)
 {
-    if (methodId != QLatin1String("omemo")
-        || original.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
+    if (methodId != QLatin1String("omemo") || original.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
         return;
-    const Jid room(original.attribute(QStringLiteral("to")));
-    const QString id = original.attribute(QStringLiteral("id"));
-    const auto *item = findRoom(room);
+    const Jid     room(original.attribute(QStringLiteral("to")));
+    const QString id   = original.attribute(QStringLiteral("id"));
+    const auto   *item = findRoom(room);
     if (!item || item->state != State::Connected || !room.isValid() || room.node().isEmpty()
         || !room.resource().isEmpty() || id.isEmpty())
         return;
 
-    QDomDocument plaintext;
-    plaintext.appendChild(plaintext.importNode(original, true));
+    Echo echo;
+    echo.plaintext.appendChild(echo.plaintext.importNode(original, true));
+    echo.occupant = item->jid;
+    if (childElementsByTagNameNS(original, QStringLiteral("urn:xmpp:hints"), QStringLiteral("no-store")).isEmpty())
+        echo.fingerprint = fingerprint;
     const QString key = echoKey(room, id);
-    pendingEchoes_.insert(key, plaintext);
+    pendingEchoes_.insert(key, echo);
     pendingOrder_.removeAll(key);
     pendingOrder_.append(key);
     completedEchoes_.remove(key);
@@ -274,11 +317,10 @@ void MucManager::rememberEncryptedEcho(const QDomElement &original, const QStrin
 MucManager::EchoResult MucManager::resolveEncryptedEcho(const QDomElement &stanza, const QString &methodId)
 {
     EchoResult result;
-    if (methodId != QLatin1String("omemo")
-        || stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
+    if (methodId != QLatin1String("omemo") || stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
         return result;
 
-    const Jid occupant(stanza.attribute(QStringLiteral("from")));
+    const Jid   occupant(stanza.attribute(QStringLiteral("from")));
     const auto *room = findRoom(occupant);
     if (!room || room->state != State::Connected || occupant.resource().isEmpty()
         || room->jid.resource() != occupant.resource())
@@ -289,42 +331,79 @@ MucManager::EchoResult MucManager::resolveEncryptedEcho(const QDomElement &stanz
     const QString id = stanza.attribute(QStringLiteral("id"));
     if (id.isEmpty())
         return result;
-    const QString key = echoKey(occupant, id);
-    auto pending = pendingEchoes_.find(key);
-    if (completedEchoes_.contains(key)) {
+    const QString key       = echoKey(occupant, id);
+    auto          pending   = pendingEchoes_.find(key);
+    const auto    completed = completedEchoes_.constFind(key);
+    if (completed != completedEchoes_.cend() && completed->currentVisit) {
         result.disposition = EchoDisposition::Duplicate;
         return result;
     }
     if (pending == pendingEchoes_.end())
         return result;
 
-    auto root = result.plaintext.importNode(pending->documentElement(), true).toElement();
-    result.plaintext.appendChild(root);
-    root.setAttribute(QStringLiteral("from"), occupant.full());
-    if (stanza.hasAttribute(QStringLiteral("to")))
-        root.setAttribute(QStringLiteral("to"), stanza.attribute(QStringLiteral("to")));
-    else
-        root.removeAttribute(QStringLiteral("to"));
-
-    // Only server-generated metadata is taken from the echo; the plaintext
-    // content is solely from our own successfully encrypted outgoing stanza.
-    for (auto child = stanza.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
-        if (isRoomStanzaId(child, occupant) || isEncryptionMarker(child))
-            root.appendChild(result.plaintext.importNode(child, true));
-    }
+    result.plaintext         = restoreEcho(pending->plaintext, stanza, occupant, false);
     result.metadata.methodId = methodId;
-    result.metadata.sender = client_->jid().bare();
+    result.metadata.sender   = client_->jid().bare();
     result.metadata.details.insert(QStringLiteral("localMucEcho"), true);
     result.disposition = EchoDisposition::Delivered;
 
+    auto echo      = pending.value();
+    echo.archiveId = roomStanzaId(stanza, occupant);
+    if (echo.fingerprint.isEmpty())
+        echo.plaintext = QDomDocument();
     pendingOrder_.removeAll(key);
     pendingEchoes_.erase(pending);
-    completedEchoes_.insert(key);
+    completedEchoes_.insert(key, echo);
     completedOrder_.removeAll(key);
     completedOrder_.append(key);
     while (completedOrder_.size() > MaxEchoEntries)
         completedEchoes_.remove(completedOrder_.takeFirst());
     return result;
+}
+
+QDomDocument MucManager::archivedEcho(const QDomElement &stanza, const QString &archiveId) const
+{
+#ifdef IRIS_ENABLE_OMEMO
+    if (completedEchoes_.isEmpty() || stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
+        return {};
+    const Jid occupant(stanza.attribute(QStringLiteral("from")));
+    if (!occupant.isValid() || occupant.resource().isEmpty())
+        return {};
+    const auto sid = roomStanzaId(stanza, occupant);
+    if (!archiveId.isEmpty() && !sid.isEmpty() && archiveId != sid)
+        return {};
+    const auto uid       = archiveId.isEmpty() ? sid : archiveId;
+    const auto mucUserNs = QStringLiteral("http://jabber.org/protocol/muc#user");
+    const auto users     = childElementsByTagNameNS(stanza, mucUserNs, QStringLiteral("x"));
+    if (!users.isEmpty()) {
+        const auto items = childElementsByTagNameNS(users.at(0).toElement(), mucUserNs, QStringLiteral("item"));
+        if (users.size() != 1 || items.size() > 1)
+            return {};
+        const auto sender = items.isEmpty() ? QString() : items.at(0).toElement().attribute(QStringLiteral("jid"));
+        if (!sender.isEmpty() && !Jid(sender).compare(client_->jid(), false))
+            return {};
+    }
+    const auto fingerprint = OmemoEncryption::ciphertextFingerprint(stanza);
+    if (fingerprint.isEmpty())
+        return {};
+    for (const auto &echo : completedEchoes_) {
+        if (!echo.occupant.compare(occupant) || echo.fingerprint != fingerprint
+            || (!uid.isEmpty() && !echo.archiveId.isEmpty() && uid != echo.archiveId))
+            continue;
+        auto restored = restoreEcho(echo.plaintext, stanza, occupant, true);
+        if (sid.isEmpty() && !echo.archiveId.isEmpty()) {
+            auto assigned = restored.createElementNS(QStringLiteral("urn:xmpp:sid:0"), QStringLiteral("stanza-id"));
+            assigned.setAttribute(QStringLiteral("by"), occupant.bare());
+            assigned.setAttribute(QStringLiteral("id"), echo.archiveId);
+            restored.documentElement().appendChild(assigned);
+        }
+        return restored;
+    }
+#else
+    Q_UNUSED(stanza);
+    Q_UNUSED(archiveId);
+#endif
+    return {};
 }
 
 void MucManager::clear()

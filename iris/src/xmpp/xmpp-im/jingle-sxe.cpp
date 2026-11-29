@@ -125,11 +125,11 @@ namespace XMPP { namespace Jingle { namespace SXE {
     //----------------------------------------------------------------------------
     class Transport::Private {
     public:
-        QList<Jid>   hosts;
-        bool         pendingUpdate = false;
-        QString      encryption;   // agreed protection of the payload
+        QList<Jid>              hosts;
+        bool                    pendingUpdate = false;
+        QString                 encryption; // agreed protection of the payload
         QMetaObject::Connection methodUnregistered;
-        QDomDocument holdDocument; // copies of payload waiting in the queues
+        QDomDocument            holdDocument; // copies of payload waiting in the queues
 
         QDomDocument &document() { return holdDocument; }
 
@@ -218,12 +218,12 @@ namespace XMPP { namespace Jingle { namespace SXE {
                 return;
             }
             if (!d->methodUnregistered)
-                d->methodUnregistered = connect(session->manager()->client()->encryptionManager(),
-                                                &EncryptionManager::methodUnregistered, this,
-                                                [this, methodId](const QString &id) {
-                    if (id == methodId && _state < State::Finishing)
-                        onSecurityFailure(QStringLiteral("SXE encryption method was unloaded"));
-                });
+                d->methodUnregistered
+                    = connect(session->manager()->client()->encryptionManager(), &EncryptionManager::methodUnregistered,
+                              this, [this, methodId](const QString &id) {
+                                  if (id == methodId && _state < State::Finishing)
+                                      onSecurityFailure(QStringLiteral("SXE encryption method was unloaded"));
+                              });
         } else if (encryptionPolicy() == EncryptionPolicy::Required) {
             const auto message = QStringLiteral("Required end-to-end protection is unavailable for SXE");
             if (isLocal() && session->state() == State::ApprovedToSend)
@@ -344,27 +344,28 @@ namespace XMPP { namespace Jingle { namespace SXE {
                 if (!guard || guard->_state >= State::Finishing)
                     return;
 #ifdef IRIS_ENABLE_OMEMO
-                SxeOmemo::protect(guard->_pad->session(), copy, guard.data(),
-                                  [guard, copy, finished](const QDomElement &protectedPayload) {
-                    if (guard && guard->_state < State::Finishing && !protectedPayload.isNull()) {
-                        auto client  = guard->_pad->session()->manager()->client();
-                        auto doc     = client->doc();
-                        auto message = doc->createElement(QStringLiteral("message"));
-                        message.setAttribute(QStringLiteral("to"), guard->_pad->session()->peer().full());
-                        message.setAttribute(QStringLiteral("id"), client->genUniqueId());
-                        auto marker = doc->createElementNS(NS, QStringLiteral("sxe"));
-                        marker.setAttribute(QStringLiteral("session"), copy.attribute(QStringLiteral("session")));
-                        message.appendChild(marker);
-                        message.appendChild(doc->importNode(protectedPayload, true));
-                        message.appendChild(doc->createElementNS(NS_HINTS, QStringLiteral("no-store")));
-                        message.appendChild(doc->createElementNS(NS_HINTS, QStringLiteral("no-copy")));
-                        client->send(message);
-                    } else if (guard && protectedPayload.isNull()) {
-                        qWarning("jingle-sxe: payload could not be protected and was not sent");
-                    }
-                    if (guard && guard->_state < State::Finishing)
-                        finished();
-                });
+                SxeOmemo::protect(
+                    guard->_pad->session(), copy, guard.data(),
+                    [guard, copy, finished](const QDomElement &protectedPayload) {
+                        if (guard && guard->_state < State::Finishing && !protectedPayload.isNull()) {
+                            auto client  = guard->_pad->session()->manager()->client();
+                            auto doc     = client->doc();
+                            auto message = doc->createElement(QStringLiteral("message"));
+                            message.setAttribute(QStringLiteral("to"), guard->_pad->session()->peer().full());
+                            message.setAttribute(QStringLiteral("id"), client->genUniqueId());
+                            auto marker = doc->createElementNS(NS, QStringLiteral("sxe"));
+                            marker.setAttribute(QStringLiteral("session"), copy.attribute(QStringLiteral("session")));
+                            message.appendChild(marker);
+                            message.appendChild(doc->importNode(protectedPayload, true));
+                            message.appendChild(doc->createElementNS(NS_HINTS, QStringLiteral("no-store")));
+                            message.appendChild(doc->createElementNS(NS_HINTS, QStringLiteral("no-copy")));
+                            client->send(message);
+                        } else if (guard && protectedPayload.isNull()) {
+                            qWarning("jingle-sxe: payload could not be protected and was not sent");
+                        }
+                        if (guard && guard->_state < State::Finishing)
+                            finished();
+                    });
 #else
                 finished();
 #endif
@@ -408,14 +409,15 @@ namespace XMPP { namespace Jingle { namespace SXE {
 #ifdef IRIS_ENABLE_OMEMO
             SxeOmemo::unprotect(guard->_pad->session(), from, copy, guard.data(),
                                 [guard, sid, from, finished](const QDomElement &inner) {
-                if (guard && guard->_state < State::Finishing && !inner.isNull() && inner.namespaceURI() == NS
-                    && inner.localName() == QLatin1String("sxe") && inner.attribute(QStringLiteral("session")) == sid)
-                    emit guard->sxeReceived(inner, from);
-                else if (guard && inner.isNull())
-                    qWarning("jingle-sxe: dropping payload that could not be unprotected");
-                if (guard && guard->_state < State::Finishing)
-                    finished();
-            });
+                                    if (guard && guard->_state < State::Finishing && !inner.isNull()
+                                        && inner.namespaceURI() == NS && inner.localName() == QLatin1String("sxe")
+                                        && inner.attribute(QStringLiteral("session")) == sid)
+                                        emit guard->sxeReceived(inner, from);
+                                    else if (guard && inner.isNull())
+                                        qWarning("jingle-sxe: dropping payload that could not be unprotected");
+                                    if (guard && guard->_state < State::Finishing)
+                                        finished();
+                                });
 #else
             finished();
 #endif

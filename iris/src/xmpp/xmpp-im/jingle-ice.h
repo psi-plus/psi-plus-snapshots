@@ -61,9 +61,9 @@ namespace Jingle { namespace ICE {
         bool                        supportsSharedTransport() const override { return true; }
         bool                        supportsAuthenticatedEncryption() const override;
         bool setEncryptionPolicy(EncryptionPolicy policy) override { return configureEncryptionPolicy(policy); }
-        bool                        requireAuthenticatedEncryption() override;
-        bool                        hasAuthenticatedEncryption() const override;
-        int                         maxSupportedChannelsPerComponent(TransportFeatures features) const override;
+        bool requireAuthenticatedEncryption() override;
+        bool hasAuthenticatedEncryption() const override;
+        int  maxSupportedChannelsPerComponent(TransportFeatures features) const override;
 
         void                   setComponentsCount(int count) override;
         Connection::Ptr        addChannel(TransportFeatures features, const QString &id, int component = -1) override;

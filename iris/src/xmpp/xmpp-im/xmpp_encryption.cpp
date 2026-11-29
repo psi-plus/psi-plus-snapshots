@@ -103,10 +103,10 @@ void EncryptionJob::fail(Error error, const QString &message, const EncryptionMe
 
 class EncryptedSession::Private {
 public:
-    QString               methodId;
-    EncryptionContext     context;
-    QSet<EncryptionJob *> activeJobs;
-    bool                  closing = false;
+    QString                        methodId;
+    EncryptionContext              context;
+    QSet<EncryptionJob *>          activeJobs;
+    bool                           closing        = false;
     bool                           streamBusy     = false;
     bool                           streamFinished = false;
     std::optional<bool>            streamEncrypting;
@@ -289,6 +289,8 @@ bool EncryptionManager::registerMethod(EncryptionMethod *method)
         return false;
     const QString methodId = method->id();
     d->methods.append(method);
+    connect(method, &EncryptionMethod::featuresChanged, this, &EncryptionManager::featuresChanged,
+            Qt::UniqueConnection);
     connect(method, &QObject::destroyed, this, [this, method, methodId]() {
         const auto oldSize = d->methods.size();
         d->methods.erase(
@@ -317,6 +319,7 @@ void EncryptionManager::unregisterMethod(EncryptionMethod *method)
                                     [method](const auto &entry) { return entry.isNull() || entry == method; }),
                      d->methods.end());
     if (d->methods.size() != oldSize) {
+        disconnect(method, &EncryptionMethod::featuresChanged, this, &EncryptionManager::featuresChanged);
         for (auto *session : findChildren<EncryptedSession *>(QString(), Qt::FindDirectChildrenOnly)) {
             if (session && session->methodId() == id)
                 session->close();

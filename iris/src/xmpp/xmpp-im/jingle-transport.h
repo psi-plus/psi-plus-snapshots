@@ -70,11 +70,11 @@ namespace XMPP { namespace Jingle {
             Incoming
         };*/
 
-        inline Origin               creator() const { return _creator; }
-        inline State                state() const { return _state; }
-        inline State                prevState() const { return _prevState; }
+        inline Origin creator() const { return _creator; }
+        inline State  state() const { return _state; }
+        inline State  prevState() const { return _prevState; }
         enum class FailureDisposition { TryNextTransport, AbortContent };
-        FailureDisposition failureDisposition() const { return failureDisposition_; }
+        FailureDisposition          failureDisposition() const { return failureDisposition_; }
         inline Reason               lastReason() const { return _lastReason; }
         inline XMPP::Stanza::Error  lastError() const { return _lastError; }
         inline TransportManagerPad *pad() const { return _pad; }
@@ -183,7 +183,7 @@ namespace XMPP { namespace Jingle {
 
         // The application configures native protection on this logical
         // transport once, before preparation. It is not a session-wide setting.
-        virtual bool setEncryptionPolicy(EncryptionPolicy policy);
+        virtual bool     setEncryptionPolicy(EncryptionPolicy policy);
         EncryptionPolicy encryptionPolicy() const { return encryptionPolicy_.value_or(EncryptionPolicy::Disabled); }
 
         // a component is basically is a subconnection usually with a dedicated IP port. A component may have one or

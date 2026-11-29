@@ -123,7 +123,13 @@ bool DiscoInfoTask::take(const QDomElement &x)
         return false;
 
     if (x.attribute("type") == "result") {
-        d->item = DiscoItem::fromDiscoInfoResult(queryTag(x));
+        const auto query = queryTag(x);
+        if (query.namespaceURI() != QLatin1String("http://jabber.org/protocol/disco#info")
+            || query.attribute(QStringLiteral("node")) != d->node) {
+            setError(int(Stanza::Error::ErrorCond::BadRequest), QStringLiteral("Invalid disco info result"));
+            return true;
+        }
+        d->item = DiscoItem::fromDiscoInfoResult(query);
         d->item.setJid(d->jid);
         if (d->allowCache && client()->capsManager()->isEnabled()) {
             client()->capsManager()->updateDisco(d->jid, d->item);

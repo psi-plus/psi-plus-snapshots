@@ -106,8 +106,9 @@ Run start(Endpoint &alice, Endpoint &bob, bool preferred, bool required, Wire &w
         check(available == (methodId == OmemoEncryption::methodId()),
               "The SXE Jingle session selected an unexpected encryption method");
     }
-    run.session->setEncryptionPolicy(required ? J::EncryptionPolicy::Required
-        : (preferred ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
+    run.session->setEncryptionPolicy(
+        required ? J::EncryptionPolicy::Required
+                 : (preferred ? J::EncryptionPolicy::Preferred : J::EncryptionPolicy::Disabled));
     run.local = qobject_cast<SXE::Application *>(run.session->newContent(SXE::NS_SVG_WHITEBOARD));
     run.session->addContent(run.local);
     run.session->initiate();
@@ -152,7 +153,7 @@ int main(int argc, char **argv)
         pep.clear();
         return 0;
     }
-    const QStringList        omemo2 { OmemoEncryption::namespaceUri() };
+    const QStringList omemo2 { OmemoEncryption::namespaceUri() };
     check(alice.client.jingleManager()->discoFeatures().contains(SXE::SxeOmemo::feature()),
           "the protected SXE payload is not advertised");
     setPeerFeatures(alice.client, bob.jid, bob.client.jingleManager()->discoFeatures() + omemo2);
@@ -233,14 +234,16 @@ int main(int argc, char **argv)
     check(wait(carol.omemo->setUp(), alice, carol)->success(), "Carol OMEMO setup failed");
     setPeerFeatures(alice.client, carol.jid, carol.client.jingleManager()->discoFeatures() + omemo2);
     auto *pending = alice.client.jingleManager()->newSession(carol.jid, QStringLiteral("sxe-unload"));
-    check(pending && pending->setEncryptionMethod(OmemoEncryption::methodId()), "Could not select OMEMO for pending SXE");
+    check(pending && pending->setEncryptionMethod(OmemoEncryption::methodId()),
+          "Could not select OMEMO for pending SXE");
     pending->setEncryptionPolicy(J::EncryptionPolicy::Required);
-    auto raw = pending->newOutgoingTransport(SXE::NS_TRANSPORT);
+    auto                     raw = pending->newOutgoingTransport(SXE::NS_TRANSPORT);
     QPointer<SXE::Transport> transport(qobject_cast<SXE::Transport *>(raw.data()));
     check(transport, "Could not create SXE message transport");
     QDomDocument invalid;
-    parseInto(invalid, QStringLiteral("<transport xmlns='urn:xmpp:jingle:transports:sxe' "
-                                     "encryption='urn:test:unsupported'><host>carol@example.test/device</host></transport>"));
+    parseInto(invalid,
+              QStringLiteral("<transport xmlns='urn:xmpp:jingle:transports:sxe' "
+                             "encryption='urn:test:unsupported'><host>carol@example.test/device</host></transport>"));
     check(!transport->prepareUpdate(invalid.documentElement()), "Unsupported SXE wire profile was accepted");
     check(transport->setEncryptionPolicy(J::EncryptionPolicy::Required), "could not configure SXE protection");
     transport->prepare();
@@ -252,13 +255,14 @@ int main(int argc, char **argv)
     check(pending->encryptionSession()->hasActiveOperations(), "SXE encryption did not wait for remote key material");
 
     int payloadsAfterUnload = 0;
-    onStanza = [&payloadsAfterUnload](const Endpoint &, QDomElement &stanza) {
+    onStanza                = [&payloadsAfterUnload](const Endpoint &, QDomElement &stanza) {
         if (stanza.tagName() == QLatin1String("message")
             && stanza.firstChildElement(QStringLiteral("sxe")).namespaceURI() == SxeNs)
             ++payloadsAfterUnload;
     };
     alice.client.encryptionManager()->unregisterMethod(alice.omemo);
-    check(!transport || transport->state() == J::State::Finished, "Protected SXE transport survived method unregistration");
+    check(!transport || transport->state() == J::State::Finished,
+          "Protected SXE transport survived method unregistration");
     pump(alice, carol);
     check(payloadsAfterUnload == 0, "Pending or queued SXE payload escaped after encryption method unregistration");
     pending->terminate(J::Reason::Success);
