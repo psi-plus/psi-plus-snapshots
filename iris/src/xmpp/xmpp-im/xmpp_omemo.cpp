@@ -13,6 +13,7 @@
 #include "xmpp_omemo.h"
 
 #include "xmpp_caps.h"
+#include "xmpp_carbons.h"
 #include "xmpp_client.h"
 #include "xmpp_pubsub.h"
 #include "xmpp_sce.h"
@@ -3951,7 +3952,12 @@ public:
                         || !d->data.ownDevice->registeredProtocols.testFlag(OmemoProtocol::Omemo2)
                         || !d->serverSupportsPublication(OmemoProtocol::Omemo2))
                         return;
-                    auto ack = method->sendEmptyMessage(sender.bare(), senderDevice);
+                    // Keep the authenticated message source's resource when
+                    // available. Bare-JID routing may deliver a single-device
+                    // acknowledgement to unrelated resources (even ourselves
+                    // for a sent Carbon from a sibling device). For MUC the
+                    // verified real sender is bare; never use the occupant JID.
+                    auto ack = method->sendEmptyMessage(sender, senderDevice);
                     if (!ack->success())
                         emit method->warning(
                             QStringLiteral("OMEMO key-exchange acknowledgement failed: %1").arg(ack->errorString()));
@@ -4645,6 +4651,12 @@ EncryptionJob *OmemoEncryption::sendProtocolMessage(const Jid &recipient, uint32
     encrypted.appendChild(header);
     message.appendChild(encrypted);
     message.appendChild(document.createElementNS(QLatin1String(HintsNs), QStringLiteral("store")));
+    // A key-exchange acknowledgement, heartbeat or recovery message targets
+    // exactly one device. Carbon copies to sibling resources cannot decrypt
+    // it. Keep store for offline delivery/MAM, but request no Carbon copies
+    // (XEP-0280 and XEP-0334).
+    message.appendChild(CarbonsManager::privateElement(document));
+    message.appendChild(document.createElementNS(QLatin1String(HintsNs), QStringLiteral("no-copy")));
     auto eme = document.createElementNS(QLatin1String(EmeNs), QStringLiteral("encryption"));
     eme.setAttribute(QStringLiteral("namespace"), ns);
     eme.setAttribute(QStringLiteral("name"), QStringLiteral("OMEMO"));
