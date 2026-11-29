@@ -479,8 +479,11 @@ void Application::stopMedia()
     association_.clear();
     secureBound_ = false;
     configured_  = false;
-    if (endpoint_)
-        endpoint_->stop();
+    // The application may remain registered after finishing for signaling/UI.
+    // Release the endpoint (and its name reservation) now, not in the destructor.
+    auto endpoint = std::move(endpoint_);
+    if (endpoint)
+        endpoint->stop();
 }
 void Application::setState(State state)
 {

@@ -1000,6 +1000,42 @@ namespace XMPP { namespace Jingle {
 
     bool Application::isTransportReplaceEnabled() const { return true; }
 
+    bool Application::suspendUnsentContentAdd()
+    {
+        if (!isLocal() || _state > State::ApprovedToSend || _terminationReason.isValid() || !_transport
+            || !suspendedContentAddTransportNs_.isEmpty())
+            return false;
+
+        const QPointer<Application> guard(this);
+        suspendedContentAddTransportNs_ = _transport->pad()->ns();
+        cancelConnectionWaiter();
+        auto previous = _transport;
+        previous->disconnect(this);
+        _transport.clear();
+        ++_transportReplaceGeneration;
+        previous->disassociate(this);
+        return guard && _state <= State::ApprovedToSend && !_terminationReason.isValid();
+    }
+
+    bool Application::resumeUnsentContentAdd()
+    {
+        if (!isLocal() || _state > State::ApprovedToSend || _terminationReason.isValid()
+            || suspendedContentAddTransportNs_.isEmpty() || _transport)
+            return false;
+        const QPointer<Session> session(_pad->session());
+        if (!session || session->state() != State::Active)
+            return false;
+        const QPointer<Application> guard(this);
+        const auto ns = suspendedContentAddTransportNs_;
+        suspendedContentAddTransportNs_.clear();
+        if (!setTransport(session->newOutgoingTransport(ns)) || !guard || !session)
+            return false;
+        session->addContent(this);
+        if (guard)
+            emit updated();
+        return bool(guard);
+    }
+
     bool Application::retryContentAdd()
     {
         if (_state != State::Unacked || _terminationReason.isValid() || !_transport || !isLocal())

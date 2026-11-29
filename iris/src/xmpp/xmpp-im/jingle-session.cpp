@@ -178,6 +178,7 @@ namespace XMPP { namespace Jingle {
             QList<ContentGroup> offer;
             quint64             id = 0;
             QPointer<Transport> transport;
+            bool                sent = false;
         };
         quint64                              nextGroupExtensionId = 0;
         std::optional<PendingGroupExtension> outgoingGroupExtension;
@@ -215,6 +216,8 @@ namespace XMPP { namespace Jingle {
         QSet<ContentKey>       retryContentAdds;
         QSet<ContentKey>       contentAddsAwaitingWinner;
         QHash<ContentKey, int> contentAddRetries;
+        // False: not prepared yet; true: suspended RTP offer awaiting a new transport.
+        QMap<ContentKey, bool> deferredContentAdds;
 
         // not yet acccepted applications from initial incoming request
         QList<Application *> initialIncomingUnacceptedContent;
@@ -405,6 +408,9 @@ namespace XMPP { namespace Jingle {
             qInfo("jingle sid=%s iq=%s send action=%s contents=%s groups=%d", qUtf8Printable(sid),
                   qUtf8Printable(jt->id()), qUtf8Printable(actionName), qUtf8Printable(names),
                   int(includedGroups.size()));
+            if (action == Action::ContentAdd && outgoingGroupExtension
+                && updateContainsContent(update, outgoingGroupExtension->content))
+                outgoingGroupExtension->sent = true;
             const auto tieBreakTransaction = q->tieBreaker()->outgoingStarted(action, xml);
             QObject::connect(jt, &JT::finished, q, [jt, callback, tieBreakTransaction, actionName, names, this]() {
                 if (state == State::Finished)
@@ -540,6 +546,36 @@ namespace XMPP { namespace Jingle {
                 return;
             }
 
+            // Derive a local offer only after the earlier group transaction
+            // has resolved. A queued update must never send an obsolete group.
+            while (state == State::Active && !incomingGroupExtension && !outgoingGroupExtension
+                   && contentAddsAwaitingWinner.isEmpty() && !deferredContentAdds.isEmpty()) {
+                auto it = deferredContentAdds.begin();
+                const auto key = it.key();
+                const bool suspended = it.value();
+                QPointer<Application> app(contentList.value(key));
+                if (!app || app->state() >= State::Finishing) {
+                    deferredContentAdds.erase(it);
+                    continue;
+                }
+                QPointer<Session> guard(q);
+                // Keep the entry until addContent starts the new attempt, so
+                // synchronous transport callbacks cannot publish the old one.
+                if (suspended) {
+                    if (!app->resumeUnsentContentAdd() && guard) {
+                        if (app && app->state() < State::Finishing)
+                            app->remove(Reason::FailedTransport, QStringLiteral("Unable to resume local content-add"));
+                        if (guard)
+                            deferredContentAdds.remove(key);
+                    }
+                } else {
+                    q->addContent(app);
+                }
+                if (guard)
+                    planStep();
+                return;
+            }
+
             QList<QDomElement> updateXml;
             for (const auto &pad : std::as_const(applicationPads)) {
                 QDomElement el = pad->takeOutgoingSessionInfoUpdate();
@@ -567,6 +603,8 @@ namespace XMPP { namespace Jingle {
             QMultiMap<Application::Update, Application *> updates;
             qDebug("jingle-doStep: %lld applications have updates", qsizetype(signalingContent.size()));
             for (auto app : std::as_const(signalingContent)) {
+                if (deferredContentAdds.contains(ContentKey { app->contentName(), app->creator() }))
+                    continue;
                 auto updateType = app->evaluateOutgoingUpdate();
                 if (updateType.action != Action::NoAction) {
                     if (state == State::ApprovedToSend && app->flags() & Application::InitialApplication) {
@@ -905,7 +943,9 @@ namespace XMPP { namespace Jingle {
             const auto       groupingNs = QStringLiteral("urn:xmpp:jingle:apps:grouping:0");
             QSet<ContentKey> available;
             for (auto it = contentList.cbegin(); it != contentList.cend(); ++it) {
-                if (it.value() && it.value()->state() < State::Finishing && !withdrawnContentAdds.contains(it.key()))
+                if (it.value() && it.value()->state() < State::Finishing && !withdrawnContentAdds.contains(it.key())
+                    && !deferredContentAdds.contains(it.key())
+                    && !(it.key().second == role && it.value()->state() < State::Unacked))
                     available.insert(it.key());
             }
             for (auto el = jingleEl.firstChildElement(); !el.isNull(); el = el.nextSiblingElement()) {
@@ -963,7 +1003,7 @@ namespace XMPP { namespace Jingle {
                     }
                     for (auto it = contentList.cbegin(); it != contentList.cend(); ++it) {
                         if (it.key().first == name && it.value()->state() < State::Finishing
-                            && !withdrawnContentAdds.contains(it.key())) {
+                            && !withdrawnContentAdds.contains(it.key()) && !deferredContentAdds.contains(it.key())) {
                             resolved.insert(name, it.key().second);
                             break;
                         }
@@ -1081,7 +1121,7 @@ namespace XMPP { namespace Jingle {
 
         void retireContentGrouping(const ContentKey &key)
         {
-            if (withdrawnContentAdds.contains(key))
+            if (withdrawnContentAdds.contains(key) || deferredContentAdds.contains(key))
                 return; // never grouped; its name may belong to the initiator's content now
             if (negotiatedCreators.contains(key.first) && negotiatedCreators.value(key.first) != key.second)
                 return;
@@ -1185,6 +1225,7 @@ namespace XMPP { namespace Jingle {
                 // still-provisional extension while the transport is still reachable.
                 retireContentGrouping(key);
                 withdrawnContentAdds.remove(key);
+                deferredContentAdds.remove(key);
                 retryContentAdds.remove(key);
                 contentAddsAwaitingWinner.remove(key);
                 contentAddRetries.remove(key);
@@ -1584,7 +1625,7 @@ namespace XMPP { namespace Jingle {
                     groupChange = ActiveGroupExtension::classify(negotiatedGroups, *peerGroups, stanzaContentNames);
                     if (groupChange->kind == ActiveGroupExtension::Kind::Invalid
                         || (groupChange->kind == ActiveGroupExtension::Kind::Extension
-                            && (outgoingGroupExtension || incomingGroupExtension))) {
+                            && (incomingGroupExtension || (outgoingGroupExtension && outgoingGroupExtension->sent)))) {
                         lastError = XMPP::Stanza::Error(XMPP::Stanza::Error::ErrorType::Cancel,
                                                         XMPP::Stanza::Error::ErrorCond::UnexpectedRequest);
                         ErrorUtil::fill(jingleEl.ownerDocument(), *lastError, ErrorUtil::OutOfOrder);
@@ -1692,6 +1733,30 @@ namespace XMPP { namespace Jingle {
                         }
                     }
 
+                    if (share && outgoingGroupExtension) {
+                        // The extension has not crossed the sending boundary.
+                        // Preserve the local application but rebuild its transport
+                        // against the topology resulting from the remote offer.
+                        const auto key = outgoingGroupExtension->content;
+                        QPointer<Application> local(contentList.value(key));
+                        if (!local || !local->retriesContentAdd() || local->state() > State::ApprovedToSend) {
+                            qDeleteAll(apps);
+                            lastError = Stanza::Error(Stanza::Error::ErrorType::Cancel,
+                                                       Stanza::Error::ErrorCond::UnexpectedRequest);
+                            ErrorUtil::fill(jingleEl.ownerDocument(), *lastError, ErrorUtil::OutOfOrder);
+                            return false;
+                        }
+                        deferredContentAdds.insert(key, true);
+                        rollbackOutgoingGroupExtension();
+                        if (!session)
+                            return true;
+                        if (!local || !local->suspendUnsentContentAdd()) {
+                            if (local && local->state() < State::Finishing)
+                                local->remove(Reason::FailedTransport, QStringLiteral("Unable to defer local content-add"));
+                            if (!session)
+                                return true;
+                        }
+                    }
                     if (share) {
                         incomingGroupExtension
                             = PendingGroupExtension { ContentKey { groupChange->addedName, remoteRole },
@@ -3004,6 +3069,20 @@ namespace XMPP { namespace Jingle {
         Q_ASSERT(d->state < State::Finishing);
         d->withdrawnContentAdds.remove(ContentKey { content->contentName(), d->role });
         d->addAndInitContent(d->role, content);
+        const ContentKey key { content->contentName(), content->creator() };
+        // Preserve the existing independent-content path for applications
+        // that do not opt into content-add recovery (e.g. file transfer).
+        // Retryable shared-transport offers must instead wait and derive
+        // their BUNDLE proposal from the next committed topology.
+        if (d->state == State::Active && content->isLocal() && content->retriesContentAdd()
+            && content->allowsSharedTransport() && d->groupingAllowed && d->automaticGroupingEnabled
+            && !d->localGroupingsExplicit && !d->negotiatedGroups.isEmpty()
+            && (d->waitingAck || d->incomingGroupExtension || d->outgoingGroupExtension)) {
+            d->deferredContentAdds.insert(key, false);
+            d->planStep();
+            return;
+        }
+        d->deferredContentAdds.remove(key);
         if (d->state >= State::ApprovedToSend) {
             // Active content-add may extend an already-negotiated BUNDLE. Select
             // its concrete transport before prepare(), derive the full proposed

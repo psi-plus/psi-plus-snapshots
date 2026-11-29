@@ -398,6 +398,9 @@ namespace XMPP { namespace Jingle {
         bool                            encryptionPolicyLocked_ = false;
         // After the losing IQ and winning group update settle.
         bool retryContentAdd();
+        bool suspendUnsentContentAdd();
+        bool resumeUnsentContentAdd();
+        QString suspendedContentAddTransportNs_;
         friend class ConnectionWaiter;
         // Attempt identity is independent of transport IQ serialization/ACKs.
         QPointer<ConnectionWaiter> _connectionWaiter;

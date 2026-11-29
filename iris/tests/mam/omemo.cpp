@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Real OMEMO ciphertext through the MAM task and archive replay session.
 #include "../omemo/fixture.h"
+#include <iris/xmpp_carbons.h>
+#include <iris/xmpp_forwarding.h>
 #include <iris/xmpp_mamtask.h>
 #include <iris/xmpp_message.h>
 #include <iris/xmpp_xmlcommon.h>
@@ -50,6 +52,29 @@ QDomDocument encrypt(Endpoint &sender, Endpoint &recipient, const QString &profi
           "Archive contains plaintext");
     session->close();
     return encrypted;
+}
+
+void injectCarbon(Endpoint &recipient, const QDomDocument &encrypted, const QString &direction)
+{
+    QDomDocument envelope;
+    auto message = envelope.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
+    envelope.appendChild(message);
+    message.setAttribute(QStringLiteral("from"), recipient.jid.bare());
+    message.setAttribute(QStringLiteral("to"), recipient.jid.full());
+    auto carbon = envelope.createElementNS(QStringLiteral("urn:xmpp:carbons:2"), direction);
+    message.appendChild(carbon);
+    auto forwarded = envelope.createElementNS(QStringLiteral("urn:xmpp:forward:0"), QStringLiteral("forwarded"));
+    carbon.appendChild(forwarded);
+    auto inner = envelope.importNode(encrypted.documentElement(), true).toElement();
+    forwarded.appendChild(inner);
+    if (inner.firstChildElement(QStringLiteral("body")).isNull()) {
+        auto fallback = envelope.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("body"));
+        fallback.appendChild(envelope.createTextNode(QStringLiteral("Encrypted message fallback")));
+        inner.appendChild(fallback);
+    }
+    QDomDocument parsed;
+    check(XMLHelper::parseDocument(parsed, envelope.toByteArray(-1)), "Cannot parse encrypted carbon");
+    recipient.stream.inject(parsed.documentElement());
 }
 
 void exercise(const QString &profile)
@@ -162,6 +187,55 @@ void exercise(const QString &profile)
     pump(alice, bob);
     check(received, "Live OMEMO message did not decrypt while publication was failing");
     QObject::disconnect(delivery);
+    replyOverride = [](const QDomElement &iq, const Jid &) {
+        return iq.firstChildElement(QStringLiteral("enable")).namespaceURI() == QLatin1String("urn:xmpp:carbons:2")
+            ? reply(iq, QStringLiteral("result")) : QDomElement();
+    };
+    bob.client.carbonsManager()->setEnabled(true);
+    pump(alice, bob);
+    check(bob.client.carbonsManager()->isEnabled(), "Cannot enable Carbons");
+
+    const auto carbonOnly = encrypt(alice, bob, profile, QStringLiteral("carbon-only"), QStringLiteral("carbon text"));
+
+
+    int delivered = 0, failures = 0, backendWarnings = 0;
+    const auto carbonDelivery = QObject::connect(&bob.client, &Client::messageReceived, &bob.client,
+        [&](const Message &message) {
+            ++delivered;
+            check(message.displayMessage().body() == QLatin1String("carbon text"), "Unexpected carbon fallback");
+        });
+    const auto carbonFailure = QObject::connect(&bob.client, &Client::stanzaDecryptionFailed, &bob.client,
+        [&](const QString &, const Jid &, EncryptionJob::Error, const QString &, const EncryptionMetadata &) {
+            ++failures;
+        });
+    const auto warning = QObject::connect(bob.omemo, &OmemoEncryption::warning, &bob.client,
+        [&](const QString &message) {
+            if (message.startsWith(QLatin1String("libomemo-c:")))
+                ++backendWarnings;
+        });
+    injectCarbon(bob, carbonOnly, QStringLiteral("received"));
+    pump(alice, bob);
+    check(delivered == 1, "First encrypted carbon was not delivered");
+    // Replay a carbon, a live message and an already decrypted MAM result.
+    injectCarbon(bob, carbonOnly, QStringLiteral("received"));
+    injectCarbon(bob, live, QStringLiteral("received"));
+    injectCarbon(bob, first, QStringLiteral("received"));
+    // Reverse order: Carbon or MAM consumed the receive key before live delivery.
+    bob.stream.inject(carbonOnly.documentElement());
+    bob.stream.inject(first.documentElement());
+    pump(alice, bob);
+    check(delivered == 1 && failures == 0 && backendWarnings == 0,
+          "OMEMO replay was not silently discarded");
+    auto *replaySession = bob.client.encryptionManager()->startSession(
+        OmemoEncryption::methodId(), EncryptionMethod::XmppStanza, base);
+    check(replaySession != nullptr, "Cannot create replay session");
+    auto *duplicate = wait(replaySession->decrypt(carbonOnly.documentElement(), replay), alice, bob);
+    check(!duplicate->success() && duplicate->error() == EncryptionJob::Error::DuplicateMessage,
+          "OMEMO duplicate did not return a backend-independent error");
+    replaySession->close();
+    QObject::disconnect(carbonDelivery);
+    QObject::disconnect(carbonFailure);
+    QObject::disconnect(warning);
     replyOverride = {};
     // A sending device has no recipient key in its own archived ciphertext.
     // The application must use its local history, not a second decryption.
@@ -179,6 +253,90 @@ void exercise(const QString &profile)
     pepNodeOptions.clear();
     qInfo("Private MAM OMEMO %s replay passed", qPrintable(profile));
 }
+void exerciseSentCarbon(const QString &profile)
+{
+    Endpoint other(QStringLiteral("alice"), QStringLiteral("phone"));
+    Endpoint sender(QStringLiteral("alice"), QStringLiteral("desktop"));
+    Endpoint bob(QStringLiteral("bob"));
+    // Publish the second device before the sender synchronizes its own list.
+    for (auto *endpoint : { &other, &sender, &bob })
+        check(wait(endpoint->omemo->setUp(), *endpoint, endpoint == &bob ? sender : bob)->success(),
+              "Multi-device OMEMO setup failed");
+    check(other.omemo->ownDeviceId() != sender.omemo->ownDeviceId(), "Test devices share an OMEMO ID");
+    replyOverride = [](const QDomElement &iq, const Jid &) {
+        return iq.firstChildElement(QStringLiteral("enable")).namespaceURI() == QLatin1String("urn:xmpp:carbons:2")
+            ? reply(iq, QStringLiteral("result")) : QDomElement();
+    };
+    other.client.carbonsManager()->setEnabled(true);
+    pump(other, sender);
+    check(other.client.carbonsManager()->isEnabled(), "Cannot enable sent Carbons");
+
+    const auto first = encrypt(sender, bob, profile, QStringLiteral("sent-first"), QStringLiteral("sent carbon text"));
+    const auto second = encrypt(sender, bob, profile, QStringLiteral("archive-first"), QStringLiteral("archive text"));
+    int delivered = 0;
+    QList<EncryptionJob::Error> failures;
+    QObject::connect(&other.client, &Client::messageReceived, &other.client, [&](const Message &message) {
+        ++delivered;
+        check(message.forwarded().type() == Forwarding::ForwardedCarbonsSent, "Lost sent Carbon direction");
+        check(message.displayMessage().body() == QLatin1String("sent carbon text")
+                  && message.displayMessage().wasEncrypted(),
+              "Sent Carbon exposed fallback or lost encryption state");
+    });
+    QObject::connect(&other.client, &Client::stanzaDecryptionFailed, &other.client,
+                     [&](const QString &, const Jid &peer, EncryptionJob::Error error, const QString &,
+                         const EncryptionMetadata &) {
+                         check(peer.bare() == bob.jid.bare(), "Wrong sent Carbon conversation peer");
+                         failures.append(error);
+                     });
+
+    injectCarbon(other, first, QStringLiteral("sent"));
+    pump(other, sender);
+    check(delivered == 1 && failures.isEmpty(), "Sent Carbon failed on another own device");
+    injectCarbon(other, first, QStringLiteral("sent"));
+    pump(other, sender);
+
+    EncryptionContext base;
+    base.recipients = { bob.jid.bare() };
+    auto *session = other.client.encryptionManager()->startSession(
+        OmemoEncryption::methodId(), EncryptionMethod::XmppStanza, base);
+    check(session != nullptr, "Cannot create sent archive replay session");
+    EncryptionContext replay;
+    replay.setArchiveReplay();
+    auto *duplicate = wait(session->decrypt(first.documentElement(), replay), other, sender);
+    check(!duplicate->success() && duplicate->error() == EncryptionJob::Error::DuplicateMessage,
+          "Sent Carbon did not consume the archive receive key");
+    auto *archived = wait(session->decrypt(second.documentElement(), replay), other, sender);
+    check(archived->success() && archived->stanza().firstChildElement(QStringLiteral("body")).text()
+              == QLatin1String("archive text"),
+          "Cannot decrypt sent message from archive on another own device");
+    session->close();
+    injectCarbon(other, second, QStringLiteral("sent"));
+    pump(other, sender);
+    check(delivered == 1 && failures.isEmpty(), "Replayed sent Carbon was delivered or reported");
+
+    // A genuine missing-recipient error must still be reported but the
+    // unauthenticated fallback must not be dispatched as a message.
+    QDomDocument missing;
+    missing.appendChild(missing.importNode(second.documentElement(), true));
+    auto header = missing.documentElement().firstChildElement(QStringLiteral("encrypted"))
+                      .firstChildElement(QStringLiteral("header"));
+    check(!header.isNull(), "Missing OMEMO header in fixture");
+    for (auto node = header.firstChild(); !node.isNull();) {
+        const auto next = node.nextSibling();
+        if (node.toElement().tagName() == QLatin1String("key") || node.toElement().tagName() == QLatin1String("keys"))
+            header.removeChild(node);
+        node = next;
+    }
+    injectCarbon(other, missing, QStringLiteral("sent"));
+    pump(other, sender);
+    check(delivered == 1 && failures.size() == 1 && failures.first() == EncryptionJob::Error::NoRecipients,
+          "Missing recipient error was hidden or its fallback dispatched");
+    replyOverride = {};
+    pep.clear();
+    pepItemOrder.clear();
+    pepNodeOptions.clear();
+    qInfo("Multi-device sent Carbon OMEMO %s replay passed", qPrintable(profile));
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -191,9 +349,13 @@ int main(int argc, char **argv)
         Endpoint probe(QStringLiteral("probe"));
         supported = probe.omemo->supportedProtocols();
     }
-    if (supported.testFlag(OmemoProtocol::Omemo2))
+    if (supported.testFlag(OmemoProtocol::Omemo2)) {
         exercise(QStringLiteral("omemo2"));
-    if (supported.testFlag(OmemoProtocol::Legacy))
+        exerciseSentCarbon(QStringLiteral("omemo2"));
+    }
+    if (supported.testFlag(OmemoProtocol::Legacy)) {
         exercise(QStringLiteral("legacy"));
+        exerciseSentCarbon(QStringLiteral("legacy"));
+    }
     return 0;
 }

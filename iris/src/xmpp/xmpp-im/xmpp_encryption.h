@@ -139,7 +139,9 @@ public:
         ProtocolError,
         StorageError,
         NetworkError,
-        Cancelled
+        Cancelled,
+        DuplicateMessage,       // Receive key already consumed or no longer retained.
+        SessionRecoverySuggested // Ratchet receive failure; not proof of a broken session.
     };
     Q_ENUM(Error)
 

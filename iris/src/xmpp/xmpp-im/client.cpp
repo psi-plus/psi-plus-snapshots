@@ -594,11 +594,10 @@ void Client::distribute(const QDomElement &x)
         // Retain the owner document until the asynchronous job completes.
         const auto deliverFailure
             = [this, x, archiveReplay, document = x.ownerDocument()](
-                  const QString &methodId, EncryptionJob::Error error, const EncryptionMetadata &metadata) {
+                  const QString &methodId, EncryptionJob::Error error) {
                   Q_UNUSED(document);
                   if (!archiveReplay || error == EncryptionJob::Error::Cancelled
-                      || (methodId == QLatin1String("omemo")
-                          && metadata.details.value(QStringLiteral("signalError")).toInt() == -1001))
+                      || error == EncryptionJob::Error::DuplicateMessage)
                       return;
                   Message envelope;
                   if (!envelope.fromStanza(Stanza::fromXml(x)) || !d->mucManager->acceptsMessage(envelope.from()))
@@ -691,10 +690,11 @@ void Client::distribute(const QDomElement &x)
                 metadata.details.insert(QStringLiteral("archiveReplay"), true);
             if (job->success()) {
                 distributeDecrypted(job->stanza(), &metadata);
-            } else {
+            } else if (job->error() != EncryptionJob::Error::DuplicateMessage
+                       && job->error() != EncryptionJob::Error::Cancelled) {
                 debug(QStringLiteral("Client: %1 stanza decryption failed: %2").arg(methodId, job->errorString()));
                 emit stanzaDecryptionFailed(methodId, peer, job->error(), job->errorString(), metadata);
-                deliverFailure(methodId, job->error(), metadata);
+                deliverFailure(methodId, job->error());
             }
             job->deleteLater();
         };
@@ -742,32 +742,15 @@ bool Client::distributeEncryptedCarbon(const QDomElement &x)
     auto              finish   = [this, job, methodId, original, peer]() {
         d->pendingIncomingDecryptionJobs.remove(job);
         if (!job->success()) {
-            debug(
-                QStringLiteral("Client: %1 forwarded carbon decryption failed: %2").arg(methodId, job->errorString()));
-            emit stanzaDecryptionFailed(methodId, peer, job->error(), job->errorString(), job->metadata());
-
-            // A carbon may carry a human-readable fallback body. Preserve it
-            // instead of silently discarding the whole forwarded message, but
-            // remove the encrypted payload and EME marker first: the fallback
-            // is plaintext and must not be presented as successfully decrypted.
-            QDomDocument fallbackDocument;
-            auto         fallbackCarbon = fallbackDocument.importNode(original, true).toElement();
-            fallbackDocument.appendChild(fallbackCarbon);
-            auto fallbackMessage = d->carbonsman->forwardedMessage(fallbackCarbon);
-            for (auto child = fallbackMessage.firstChildElement(); !child.isNull();) {
-                const auto next = child.nextSiblingElement();
-                if ((child.tagName() == QLatin1String("encrypted")
-                     && (child.namespaceURI() == QLatin1String("urn:xmpp:omemo:2")
-                         || child.namespaceURI() == QLatin1String("eu.siacs.conversations.axolotl")))
-                    || (child.tagName() == QLatin1String("encryption")
-                        && child.namespaceURI() == QLatin1String("urn:xmpp:eme:0"))) {
-                    fallbackMessage.removeChild(child);
-                }
-                child = next;
+            // Live delivery, carbons and archive replay can share a receive
+            // key. A replay is not an application error. Other failures are
+            // reported without dispatching unauthenticated fallback content.
+            if (job->error() != EncryptionJob::Error::DuplicateMessage
+                && job->error() != EncryptionJob::Error::Cancelled) {
+                debug(QStringLiteral("Client: %1 forwarded carbon decryption failed: %2")
+                          .arg(methodId, job->errorString()));
+                emit stanzaDecryptionFailed(methodId, peer, job->error(), job->errorString(), job->metadata());
             }
-            // Calling distributeDecrypted() directly is intentional: the
-            // fallback must not enter this method a second time.
-            distributeDecrypted(fallbackCarbon, nullptr);
             job->deleteLater();
             return;
         }

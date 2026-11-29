@@ -74,9 +74,9 @@ struct Endpoint {
     int                                        incomingHandled         = 0;
     int                                        incomingSessionsCreated = 0;
 
-    explicit Endpoint(const QString &user)
+    explicit Endpoint(const QString &user, const QString &resource = QStringLiteral("device"))
     {
-        jid = Jid(user + QStringLiteral("@example.test/device"));
+        jid = Jid(user + QStringLiteral("@example.test/") + resource);
         connectStream();
         omemo = new OmemoEncryption(&client, &storage, &trust);
         // The fixture models Psi's contact-owned sessions. Iris never indexes
