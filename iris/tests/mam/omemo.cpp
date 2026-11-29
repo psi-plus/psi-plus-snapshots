@@ -24,7 +24,7 @@ void checkCiphertextFingerprint()
 }
 
 QDomDocument encrypt(Endpoint &sender, Endpoint &recipient, const QString &profile, const QString &id,
-                     const QString &body)
+                     const QString &body, const QString &storageHint = {})
 {
     QDomDocument doc;
     auto         message = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
@@ -36,6 +36,8 @@ QDomDocument encrypt(Endpoint &sender, Endpoint &recipient, const QString &profi
     auto text = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("body"));
     text.appendChild(doc.createTextNode(body));
     message.appendChild(text);
+    if (!storageHint.isEmpty())
+        message.appendChild(doc.createElementNS(QStringLiteral("urn:xmpp:hints"), storageHint));
 
     EncryptionContext context;
     context.recipients = { recipient.jid.bare() };
@@ -88,8 +90,18 @@ void exercise(const QString &profile)
     // The sender encrypts while the recipient is offline. No live delivery
     // consumes the prekey message before the archive is fetched.
     const auto first  = encrypt(alice, bob, profile, QStringLiteral("first"), QStringLiteral("first archived text"));
+    check(!first.documentElement().firstChildElement(QStringLiteral("store")).isNull(),
+          "Ordinary OMEMO message lost default store hint");
     const auto second = encrypt(alice, bob, profile, QStringLiteral("second"), QStringLiteral("second archived text"));
     const auto live   = encrypt(alice, bob, profile, QStringLiteral("live"), QStringLiteral("live text"));
+    // Run these after the messages used by the replay test: the extra
+    // encryptions advance the sender ratchet but are not delivered.
+    for (const auto &hint : { QStringLiteral("no-store"), QStringLiteral("no-permanent-store") }) {
+        const auto transient = encrypt(alice, bob, profile, hint, QStringLiteral("ephemeral text"), hint);
+        check(!transient.documentElement().firstChildElement(hint).isNull()
+                  && transient.documentElement().firstChildElement(QStringLiteral("store")).isNull(),
+              "OMEMO added store despite an explicit ephemeral hint");
+    }
     const auto protocol = profile == QLatin1String("legacy") ? OmemoProtocol::Legacy : OmemoProtocol::Omemo2;
     const auto bundle = protocol == OmemoProtocol::Legacy ? OmemoEncryption::legacyBundleNode(bob.omemo->ownDeviceId())
                                                           : OmemoEncryption::bundlesNode();

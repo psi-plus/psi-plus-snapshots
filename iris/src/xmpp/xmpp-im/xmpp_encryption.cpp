@@ -271,6 +271,10 @@ EncryptionMethod::~EncryptionMethod() = default;
 
 EncryptionMethod::Availability EncryptionMethod::availability(const Jid &) const { return Availability::Available; }
 
+bool EncryptionMethod::isProtocolOnlyStanza(const QDomElement &) const { return false; }
+
+QString EncryptionMethod::checkMessageSend(const Jid &) const { return {}; }
+
 EncryptionJob *EncryptionMethod::prepareDecryptionRecovery(const EncryptionMetadata &) { return unsupportedJob(this); }
 
 EncryptionJob *EncryptionMethod::recoverDecryption(const EncryptionMetadata &) { return unsupportedJob(this); }
@@ -346,10 +350,46 @@ EncryptionMethod *EncryptionManager::methodForStanza(const QDomElement &stanza) 
     return nullptr;
 }
 
+bool EncryptionManager::isProtocolOnlyStanza(const QDomElement &stanza) const
+{
+    // Do not use methodForStanza(): recognition of a wire format does not
+    // require that its cryptography is currently available.
+    for (const auto &entry : std::as_const(d->methods)) {
+        if (entry && entry->isProtocolOnlyStanza(stanza))
+            return true;
+    }
+    return false;
+}
+
 EncryptionMethod::Availability EncryptionManager::availability(const QString &methodId, const Jid &peer) const
 {
     auto *entry = method(methodId);
     return entry ? entry->availability(peer) : EncryptionMethod::Availability::Unavailable;
+}
+
+QString EncryptionManager::checkMessageSend(const QString &methodId, const Jid &peer) const
+{
+    if (methodId.isEmpty())
+        return {};
+    const auto *entry = method(methodId);
+    return entry ? entry->checkMessageSend(peer) : tr("The selected encryption method is unavailable.");
+}
+
+EncryptionManager::NotificationPolicy EncryptionManager::notificationPolicy(const QString &methodId,
+                                                                            Notification notification) const
+{
+    if (methodId.isEmpty())
+        return NotificationPolicy::Plaintext;
+    const auto *entry = method(methodId);
+    // An unknown method must not authorize a plaintext protocol reply.
+    if (!entry)
+        return NotificationPolicy::Encrypt;
+    const auto caps = entry->capabilities();
+    if (notification == Notification::DeliveryReceipt && caps.testFlag(EncryptionMethod::PlaintextDeliveryReceipts))
+        return NotificationPolicy::Plaintext;
+    if (caps.testFlag(EncryptionMethod::TextBodyOnly))
+        return NotificationPolicy::Suppress;
+    return NotificationPolicy::Encrypt;
 }
 
 EncryptionManager::MethodsMap EncryptionManager::methods(EncryptionMethod::Capabilities caps) const

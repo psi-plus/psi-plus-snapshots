@@ -238,7 +238,9 @@ public:
         XmppStanza  = 0x1, /**< XML stanza/SCE style encryption. */
         DataMessage = 0x2, /**< An independent byte message, processed at once. */
         DataStream  = 0x4, /**< Incremental stream/keying adapter. */
-        Groupchat   = 0x8  /**< Groupchat stanza encryption; combine with XmppStanza. */
+        Groupchat   = 0x8, /**< Groupchat stanza encryption; combine with XmppStanza. */
+        TextBodyOnly = 0x10, /**< Cannot protect standalone non-text message notifications. */
+        PlaintextDeliveryReceipts = 0x20 /**< Protocol explicitly permits unencrypted live delivery receipts. */
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 
@@ -260,6 +262,16 @@ public:
     virtual bool              canDecrypt(const QDomElement &stanza) const                       = 0;
     // Concrete methods decide peer support; absent discovery must not be mistaken for rejection.
     virtual Availability availability(const Jid &peer) const;
+
+    // True only when the wire format rules out user content. This is a
+    // read-only classification, independent of key availability or authentication.
+    // Unknown or ambiguous packets must return false.
+    virtual bool isProtocolOnlyStanza(const QDomElement &stanza) const;
+
+    // Synchronous, read-only preflight for an outgoing private message.
+    // An empty result permits attempting encryption, not necessarily sending:
+    // discovery, trust decisions and session establishment may still be needed.
+    virtual QString checkMessageSend(const Jid &peer) const;
 
     // Only meaningful for methods advertising Groupchat. The host supplies the
     // required room information and must not send if any requirement is unmet.
@@ -294,6 +306,9 @@ public:
     using MethodName = QString;
     using MethodsMap = std::map<MethodId, MethodName>;
 
+    enum class Notification { ChatState, DisplayedMarker, DeliveryReceipt };
+    enum class NotificationPolicy { Encrypt, Suppress, Plaintext };
+
     explicit EncryptionManager(QObject *parent = nullptr);
     ~EncryptionManager() override;
 
@@ -302,8 +317,13 @@ public:
 
     EncryptionMethod              *method(const QString &id) const;
     EncryptionMethod              *methodForStanza(const QDomElement &stanza) const;
+    bool isProtocolOnlyStanza(const QDomElement &stanza) const;
     EncryptionMethod::Availability availability(const QString &methodId, const Jid &peer) const;
+    QString checkMessageSend(const QString &methodId, const Jid &peer) const;
     MethodsMap                     methods(EncryptionMethod::Capabilities caps = {}) const;
+    // Plaintext is an explicit protocol decision, never a fallback after failed encryption.
+    // Callers must still apply the live-message and privacy restrictions to receipts.
+    NotificationPolicy notificationPolicy(const QString &methodId, Notification notification) const;
     Features                       features() const;
 
     /** A session may combine stanza signaling and incremental data, e.g. for Jingle. */

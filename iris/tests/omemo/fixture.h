@@ -132,6 +132,8 @@ bool pepIgnoresItemIds = false;
 // Reject publication and configuration of selected nodes (e.g. old PEP servers).
 std::function<bool(const QString &node)>                     rejectPepWrite;
 std::function<QDomElement(const QDomElement &, const Jid &)> replyOverride;
+// Model a server that never answers a particular request.
+std::function<bool(const QDomElement &, const Jid &)> dropPepRequest;
 
 const auto        AccessModel    = QStringLiteral("pubsub#access_model");
 const auto        MaxItems       = QStringLiteral("pubsub#max_items");
@@ -424,6 +426,8 @@ void pump(Endpoint &a, Endpoint &b)
                 }
                 const Jid target(stanza.attribute(QStringLiteral("to")));
                 if (stanza.tagName() == QLatin1String("iq") && (!target.isValid() || target.resource().isEmpty())) {
+                    if (dropPepRequest && dropPepRequest(stanza, from->jid))
+                        continue;
                     const auto answer = serve(stanza, from->jid);
                     if (qEnvironmentVariableIsSet("OMEMO_TEST_DUMP") && !answer.isNull()) {
                         QString     xml;

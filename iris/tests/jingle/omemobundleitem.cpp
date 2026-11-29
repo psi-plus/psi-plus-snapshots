@@ -462,6 +462,125 @@ void exerciseLegacyDiscovery(Endpoint &peer)
           "an unavailable modern profile allowed a Legacy or plaintext groupchat stanza");
 }
 
+// Openfire 5.0.2 advertises publish-options but does not answer a
+// modern bundle publication with max_items=max. The ready Legacy profile
+// must be usable independently, even before the outstanding IQ finishes.
+void exerciseProtocolOnlyClassification(Endpoint &endpoint)
+{
+    auto *manager = endpoint.client.encryptionManager();
+    for (const auto &ns : { OmemoEncryption::namespaceUri(), OmemoEncryption::legacyNamespaceUri() }) {
+        const auto envelope = QStringLiteral("<encrypted xmlns='%1'><header sid='123'/></encrypted>").arg(ns);
+        const auto classify = [&](const QString &content) {
+            QDomDocument doc;
+            check(bool(doc.setContent(QStringLiteral("<message>") + content + QStringLiteral("</message>"), true)),
+                  "Invalid protocol classification fixture");
+            return manager->isProtocolOnlyStanza(doc.documentElement());
+        };
+        check(classify(envelope), "Key-only packet was not recognized");
+        check(!classify(envelope + QStringLiteral("<body/>")), "Outer body was hidden");
+        check(!classify(envelope + QStringLiteral("<reference/>")), "Outer reference was hidden");
+        check(!classify(envelope + envelope), "Ambiguous encrypted envelopes were hidden");
+        check(!classify(QStringLiteral("<encrypted xmlns='%1'><header sid='123'/><payload/></encrypted>").arg(ns)),
+              "Encrypted payload was hidden");
+        check(!classify(QStringLiteral("<encrypted xmlns='%1'><header sid='0'/></encrypted>").arg(ns)),
+              "Invalid sender device was accepted");
+        check(!classify(QStringLiteral("<encrypted xmlns='%1'><header sid='123'/><header sid='456'/></encrypted>").arg(ns)),
+              "Ambiguous header was accepted");
+    }
+}
+
+void exerciseUnansweredModernPublication(Endpoint &peer)
+{
+    Endpoint device(QStringLiteral("unanswered-modern"));
+    auto *manager = device.client.encryptionManager();
+    const auto method = device.omemo->id();
+    check(!manager->checkMessageSend(method, peer.jid).isEmpty(), "Uninitialized profile passed message preflight");
+    check(manager->checkMessageSend({}, peer.jid).isEmpty(), "Plaintext send was rejected");
+    check(!manager->checkMessageSend(QStringLiteral("missing-method"), peer.jid).isEmpty(),
+          "Missing encryption method passed preflight");
+    const auto owner = device.jid.bare();
+    accountPepFeatures[owner] = FullPepFeatures;
+    accountPepFeatures[owner].removeAll(QStringLiteral("config-node-max"));
+    QDomElement pending;
+    int modernWrites = 0;
+    dropPepRequest = [&](const QDomElement &iq, const Jid &sender) {
+        const auto node = iq.firstChildElement(QStringLiteral("pubsub"))
+                              .firstChildElement(QStringLiteral("publish"))
+                              .attribute(QStringLiteral("node"));
+        if (sender.bare() != owner || node != BundleNode)
+            return false;
+        ++modernWrites;
+        pending = iq;
+        return true;
+    };
+    beginDisco(device);
+    auto *setup = device.omemo->setUp(QStringLiteral("Psi"));
+    pump(device, peer);
+    dropPepRequest = {};
+    check(!setup->isFinished() && !pending.isNull() && modernWrites == 1
+              && device.omemo->profileState(Modern) == State::Initializing
+              && device.omemo->readyProtocols() == OmemoProtocols(Legacy),
+          "An unanswered modern publication blocked the Legacy profile");
+
+    DiscoItem item;
+    item.setJid(peer.jid);
+    item.setNode(QStringLiteral("urn:iris:test:both-profiles"));
+    item.setFeatures(Features(QStringList { OmemoEncryption::namespaceUri(),
+                                           LegacyList + QStringLiteral("+notify") }));
+    const CapsSpec caps(item);
+    CapsRegistry::instance()->registerCaps(caps, item);
+    device.client.capsManager()->updateCaps(peer.jid, caps);
+    check(device.omemo->availability(peer.jid) == EncryptionMethod::Availability::Available,
+          "A peer supporting Legacy became unavailable during modern publication");
+
+    QDomDocument doc;
+    auto message = doc.createElement(QStringLiteral("message"));
+    doc.appendChild(message);
+    message.setAttribute(QStringLiteral("type"), QStringLiteral("chat"));
+    message.setAttribute(QStringLiteral("to"), peer.jid.full());
+    auto body = doc.createElement(QStringLiteral("body"));
+    body.appendChild(doc.createTextNode(QStringLiteral("Legacy while modern is pending")));
+    message.appendChild(body);
+    EncryptionContext context;
+    context.recipients = { peer.jid };
+    std::unique_ptr<EncryptedSession> session(device.omemo->startSession(EncryptionMethod::XmppStanza, context));
+    auto *encrypted = wait(session->encrypt(message), device, peer);
+    check(encrypted->success()
+              && encrypted->stanza().firstChildElement(QStringLiteral("encrypted")).namespaceURI()
+                  == OmemoEncryption::legacyNamespaceUri(),
+          "Automatic profile selection failed while modern publication was pending");
+    std::unique_ptr<EncryptedSession> incoming(peer.omemo->startSession(EncryptionMethod::XmppStanza, {}));
+    auto *read = wait(incoming->decrypt(encrypted->stanza()), device, peer);
+    check(read->success() && read->stanza().firstChildElement(QStringLiteral("body")).text() == body.text(),
+          "Peer could not decrypt the Legacy message");
+
+    check(manager->checkMessageSend(method, peer.jid).isEmpty(), "Ready Legacy peer failed message preflight");
+    DiscoItem modernOnly;
+    modernOnly.setJid(peer.jid);
+    modernOnly.setNode(QStringLiteral("urn:iris:test:modern-only-preflight"));
+    modernOnly.setFeatures(Features(QStringList { OmemoEncryption::namespaceUri() }));
+    const CapsSpec modernCaps(modernOnly);
+    CapsRegistry::instance()->registerCaps(modernCaps, modernOnly);
+    device.client.capsManager()->updateCaps(peer.jid, modernCaps);
+    check(!manager->checkMessageSend(method, peer.jid).isEmpty(),
+          "A modern-only peer passed preflight while the modern profile was not ready");
+    check(manager->checkMessageSend(method, Jid(peer.jid.bare())).isEmpty(),
+          "Unknown resource caps prevented trying a ready profile");
+    device.client.capsManager()->updateCaps(peer.jid, caps);
+
+    // Complete the outstanding operation with a server timeout response.
+    // This avoids a two-minute real Task timer in the deterministic test.
+    check(device.client.rootTask()->take(error(pending, QStringLiteral("remote-server-timeout"))),
+          "The delayed modern publication response was not matched");
+    pump(device, peer);
+    check(setup->isFinished() && !setup->success() && device.omemo->readyProtocols() == OmemoProtocols(Legacy)
+              && device.omemo->profileState(Modern) == State::PublicationError,
+          "A modern publication failure invalidated the working Legacy profile");
+    check(setup->errorString().contains(BundleNode), "Publication error did not identify the failing node");
+    check(wait(session->encrypt(message), device, peer)->success(), "Legacy stopped working after modern failure");
+    accountPepFeatures.remove(owner);
+}
+
 void exerciseLists(Endpoint &peer, OmemoProtocol protocol)
 {
     const bool legacy = protocol == Legacy;
@@ -580,6 +699,7 @@ int main(int argc, char **argv)
     Endpoint alice(QStringLiteral("alice"));
     Endpoint bob(QStringLiteral("bob"));
     Endpoint carol(QStringLiteral("carol"));
+    exerciseProtocolOnlyClassification(alice);
     for (auto endpoint : { &alice, &bob, &carol }) {
         auto setUp = wait(endpoint->omemo->setUp(), *endpoint, *endpoint);
         check(setUp->success(), "OMEMO was not set up");
@@ -589,6 +709,12 @@ int main(int argc, char **argv)
         pep.clear();
         return 0;
     }
+    // Do not silently skip Legacy coverage when a provider implements GCM
+    // but its optional InfoContext does not enumerate the cipher.
+    const auto legacyCipher = QCA::Cipher::withAlgorithms(
+        QStringLiteral("aes128"), QCA::Cipher::GCM, QCA::Cipher::NoPadding);
+    check(alice.omemo->supportedProtocols().testFlag(Legacy) == QCA::isSupported(QStringList { legacyCipher }),
+          "Legacy profile detection does not match the available AES-GCM capability");
     if (alice.omemo->supportedProtocols().testFlag(OmemoProtocol::Legacy)) {
         for (const auto failedProtocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
             Endpoint   device(failedProtocol == OmemoProtocol::Omemo2 ? QStringLiteral("legacy-only-pep")
@@ -631,6 +757,7 @@ int main(int argc, char **argv)
         exerciseLists(alice, Legacy);
         exerciseNodeRepair(alice);
         exerciseLegacyDiscovery(alice);
+        exerciseUnansweredModernPublication(alice);
     }
 
     const auto bobId   = bob.omemo->ownDeviceId();

@@ -1126,7 +1126,7 @@ public:
         supportedProtocols = OmemoProtocol::Omemo2;
         const auto legacyCipher
             = QCA::Cipher::withAlgorithms(QStringLiteral("aes128"), QCA::Cipher::GCM, QCA::Cipher::NoPadding);
-        if (QCA::Cipher::supportedTypes().contains(legacyCipher)) {
+        if (QCA::isSupported(QStringList { legacyCipher })) {
             supportedProtocols |= OmemoProtocol::Legacy;
         } else {
             emit q->warning(QStringLiteral("Legacy OMEMO is disabled: QCA AES-128-GCM is unavailable"));
@@ -2360,7 +2360,10 @@ public:
         const auto finish = [this, node, done](PubSubPublishTask *task) {
             if (pubSubError(task, "precondition-not-met"))
                 configuredNodes.remove(node);
-            done(pepTaskError(task), task->statusString());
+            const auto error = pepTaskError(task);
+            done(error, error == JobError::None
+                            ? QString()
+                            : QStringLiteral("PEP publication of %1 failed: %2").arg(node, task->statusString()));
         };
         if (options.isEmpty()) {
             send({}, finish);
@@ -3616,7 +3619,12 @@ public:
                         // alongside OMEMO's <encrypted/> makes compliant IQ parsers reject
                         // the stanza before its encrypted content can be decrypted.
                         if (localName(outer) == QLatin1String("message")) {
-                            if (directChildNS(outer, QStringLiteral("store"), QLatin1String(HintsNs)).isNull())
+                            // Preserve explicit ephemeral-message policy. Adding
+                            // store alongside no-store/no-permanent-store is contradictory.
+                            if (directChildNS(outer, QStringLiteral("store"), QLatin1String(HintsNs)).isNull()
+                                && directChildNS(outer, QStringLiteral("no-store"), QLatin1String(HintsNs)).isNull()
+                                && directChildNS(outer, QStringLiteral("no-permanent-store"),
+                                                 QLatin1String(HintsNs)).isNull())
                                 outer.appendChild(
                                     outputDocument.createElementNS(QLatin1String(HintsNs), QStringLiteral("store")));
                             if (directChildNS(outer, QStringLiteral("encryption"), QLatin1String(EmeNs)).isNull()) {
@@ -4096,6 +4104,35 @@ bool OmemoEncryption::canDecrypt(const QDomElement &stanza) const
     return encrypted && d->supportedProtocols.testFlag(encrypted->protocol);
 }
 
+bool OmemoEncryption::isProtocolOnlyStanza(const QDomElement &stanza) const
+{
+    const auto encrypted = findOmemoElement(stanza);
+    if (!encrypted)
+        return false;
+    // A key-only packet has no encrypted payload; an SCE payload can carry
+    // user content without an outer body. Reject ambiguous envelopes.
+    int encryptedCount = 0;
+    for (auto child = stanza.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        const auto name = localName(child);
+        if (name == QLatin1String("body") || name == QLatin1String("subject") || name == QLatin1String("html")
+            || name == QLatin1String("reference") || name == QLatin1String("file-sharing"))
+            return false;
+        if (name == QLatin1String("encrypted"))
+            ++encryptedCount;
+    }
+    if (encryptedCount != 1)
+        return false;
+    const auto headers = directChildrenNS(encrypted->element, QStringLiteral("header"),
+                                          protocolNamespace(encrypted->protocol));
+    if (headers.size() != 1 || headers.first().attribute(QStringLiteral("sid")).toUInt() == 0)
+        return false;
+    for (auto child = encrypted->element.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        if (child != headers.first())
+            return false;
+    }
+    return true;
+}
+
 EncryptionMethod::Availability OmemoEncryption::availability(const Jid &peer) const
 {
     const auto unavailable = [this](OmemoProtocol protocol) {
@@ -4118,6 +4155,19 @@ EncryptionMethod::Availability OmemoEncryption::availability(const Jid &peer) co
     // Missing caps information does not mean the recipient lacks OMEMO.
     // A cached active PEP device is sufficient to confirm availability.
     return (d->knownProtocolsFor(peer.bare()) & ready) ? Availability::Available : Availability::Unknown;
+}
+
+QString OmemoEncryption::checkMessageSend(const Jid &peer) const
+{
+    const auto ready = readyProtocols();
+    if (!ready)
+        return tr("No OMEMO profile is ready. Check the account's OMEMO setup.");
+    // Use the peer's actual advertisement, not the intersection with local
+    // support: a known remote-only profile must not be mistaken for unknown caps.
+    const auto advertised = d->advertisedProtocols(peer);
+    if (advertised && !(advertised & ready))
+        return tr("No ready OMEMO profile is shared with the recipient.");
+    return {};
 }
 
 OmemoProtocols OmemoEncryption::supportedProtocols() const { return d->supportedProtocols; }
