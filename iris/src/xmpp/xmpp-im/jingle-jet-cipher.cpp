@@ -39,10 +39,11 @@ namespace XMPP { namespace Jingle { namespace JET {
             QByteArray process(const QByteArray &data) override { return cipher.update(data).toByteArray(); }
             QByteArray finish() override
             {
-                auto rest = cipher.final().toByteArray(); // empty for a stream mode
+                auto rest = cipher.final().toByteArray(); // May include a buffered partial block.
                 return cipher.ok() ? rest + cipher.tag().toByteArray() : QByteArray();
             }
             bool verify() override { return false; }
+            bool ok() const override { return cipher.ok(); }
 
         private:
             QCA::Cipher cipher;
@@ -68,10 +69,14 @@ namespace XMPP { namespace Jingle { namespace JET {
                 const auto plaintext  = ctr.update(ciphertext).toByteArray();
                 // ok() of a QCA cipher is only meaningful after an operation.
                 failed = failed || !ctr.ok() || plaintext.size() != ciphertext.size();
+                if (failed)
+                    return {};
                 check.update(plaintext);
-                return plaintext;
+                failed = !check.ok();
+                return failed ? QByteArray() : plaintext;
             }
             QByteArray finish() override { return {}; }
+            bool       ok() const override { return !failed; }
             bool       verify() override
             {
                 if (verified)

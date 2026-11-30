@@ -48,6 +48,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         void pump();
         void fail(const QString &message);
         bool writeWire(const QByteArray &data);
+        bool writeCiphertext(const QByteArray &data);
         void finishSending();
 
         XMPP::Jingle::Connection::Ptr raw_;
@@ -55,6 +56,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         quint64                       plainSize_         = 0;
         quint64                       plainWritten_      = 0;
         quint64                       plainAcknowledged_ = 0;
+        quint64                       cipherProduced_    = 0;
         quint64                       wireRead_          = 0;
         bool                          sender_            = false;
         bool                          finished_          = false;
@@ -63,6 +65,7 @@ namespace XMPP { namespace Jingle { namespace JET {
         QQueue<int>                   pendingFrameSizes_;
         QQueue<QByteArray>            plainFrames_;
         QByteArray                    pendingPlain_;
+        QByteArray                    pendingCiphertext_;
         qint64                        availableFrames_ = 0;
     };
 }}} // namespace XMPP::Jingle::JET

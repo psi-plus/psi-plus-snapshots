@@ -89,7 +89,7 @@ private:
     QQueue<QByteArray> packets_;
 };
 
-void exercise(bool packetMode, bool tampered, bool empty)
+void exercise(bool packetMode, bool tampered, bool empty, int chunkSize = 7)
 {
     auto rawSender   = QSharedPointer<MemoryConnection>::create(packetMode);
     auto rawReceiver = QSharedPointer<MemoryConnection>::create(packetMode);
@@ -97,7 +97,8 @@ void exercise(bool packetMode, bool tampered, bool empty)
     rawReceiver->pairWith(rawSender.data());
     rawSender->corruptFinalTag(tampered);
 
-    const QByteArray payload = empty ? QByteArray() : QByteArray("a short message split into seven-byte chunks");
+    const QByteArray payload = empty ? QByteArray()
+        : (chunkSize == 4096 ? QByteArray(4567, 'x') : QByteArray("a short message split into seven-byte chunks"));
     const QByteArray key     = QByteArray::fromHex("00112233445566778899aabbccddeeff");
     const QByteArray iv      = QByteArray::fromHex("000102030405060708090a0b");
 
@@ -109,8 +110,11 @@ void exercise(bool packetMode, bool tampered, bool empty)
     auto sender = QSharedPointer<J::JET::Connection>::create(rawSender, key, iv, true, payload.size());
     check(sender->isValid(), "JET sending wrapper could not be created");
 
-    for (int pos = 0; pos < payload.size(); pos += 7) {
-        const auto part = payload.mid(pos, 7);
+    quint64 acknowledged = 0;
+    QObject::connect(sender.data(), &QIODevice::bytesWritten, sender.data(),
+                     [&acknowledged](qint64 count) { acknowledged += quint64(count); });
+    for (int pos = 0; pos < payload.size(); pos += chunkSize) {
+        const auto part = payload.mid(pos, chunkSize);
         if (packetMode)
             check(sender->writeDatagram(QNetworkDatagram(part)), "JET datagram write failed");
         else
@@ -119,14 +123,18 @@ void exercise(bool packetMode, bool tampered, bool empty)
 
     QByteArray received;
     while (receiver->bytesAvailable() > 0 || receiver->hasPendingDatagrams()) {
-        if (packetMode)
-            received += receiver->readDatagram().data();
-        else
+        if (packetMode) {
+            const auto part = receiver->readDatagram().data();
+            check(part.size() == qMin<qint64>(chunkSize, payload.size() - received.size()),
+                  "JET changed the datagram boundary");
+            received += part;
+        } else
             received += receiver->readAll();
     }
 
     check(rawSender->wireWritten() == quint64(payload.size() + 16), "JET ciphertext length is wrong");
     check(sender->finished(), "JET sender did not emit the authentication tag");
+    check(acknowledged == quint64(payload.size()), "JET acknowledged incorrect plaintext length");
 
     if (tampered) {
         check(errors > 0 && !receiver->authenticated(), "JET accepted a corrupt GCM tag");
@@ -166,6 +174,9 @@ int main(int argc, char **argv)
     }
     exercise(false, false, false);
     exercise(true, false, false);
+    exercise(false, false, false, 4096);
+    exercise(true, false, false, 4096);
+    exercise(false, true, false, 4096);
     exercise(false, true, false);
     exercise(true, true, false);
     exercise(false, false, true);

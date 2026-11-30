@@ -46,12 +46,15 @@ namespace XMPP { namespace Jingle { namespace JET {
         static std::unique_ptr<StreamCipher> decryptor(const QByteArray &key, const QByteArray &iv);
         virtual ~StreamCipher() = default;
 
-        /// Encryptor: ciphertext of @a data. Decryptor: plaintext of the bytes before the last 16 received.
+        /// Encryptor: available ciphertext (a provider may buffer a partial block).
+        /// Decryptor: plaintext of the bytes before the last 16 received.
         virtual QByteArray process(const QByteArray &data) = 0;
-        /// Encryptor: the tag to append. Decryptor: an empty array.
+        /// Encryptor: remaining ciphertext followed by the tag. Decryptor: an empty array.
         virtual QByteArray finish() = 0;
         /// Decryptor: true if the last 16 bytes received are the tag of everything before them.
         virtual bool verify() = 0;
+        /// Whether the most recent cipher operation succeeded.
+        virtual bool ok() const = 0;
         /// Decryptor: bytes held back as the possible tag.
         static constexpr int TagSize = 16;
     };

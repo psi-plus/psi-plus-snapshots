@@ -66,6 +66,8 @@ namespace XMPP { namespace Jingle { namespace JET {
     {
         return bool(features() & TransportFeature::MessageOriented) ? availableFrames_ : ByteStream::bytesAvailable();
     }
+    // Only queued transport output applies backpressure. A partial cipher
+    // block needs more plaintext before it can be submitted to the transport.
     qint64 Connection::bytesToWrite() const { return raw_ ? raw_->bytesToWrite() : 0; }
 
     bool Connection::hasPendingDatagrams() const
@@ -118,6 +120,28 @@ namespace XMPP { namespace Jingle { namespace JET {
         return raw_->write(data) == data.size();
     }
 
+    bool Connection::writeCiphertext(const QByteArray &data)
+    {
+        if (quint64(data.size()) > plainWritten_ - cipherProduced_)
+            return false;
+        cipherProduced_ += quint64(data.size());
+        if (!(features() & TransportFeature::MessageOriented))
+            return writeWire(data);
+
+        // A provider may return a partial frame or multiple frames per
+        // update. Preserve the original message boundaries on the wire.
+        pendingCiphertext_ += data;
+        while (!pendingFrameSizes_.isEmpty() && pendingCiphertext_.size() >= pendingFrameSizes_.head()) {
+            const auto size = pendingFrameSizes_.dequeue();
+            const auto frame = pendingCiphertext_.left(size);
+            pendingCiphertext_.remove(0, size);
+            QPointer<Connection> guard(this);
+            if (!writeWire(frame) || !guard)
+                return false;
+        }
+        return true;
+    }
+
     qint64 Connection::writeData(const char *data, qint64 maxSize)
     {
         if (!sender_ || !cipher_ || failed_ || finished_ || maxSize < 0 || quint64(maxSize) > plainSize_ - plainWritten_
@@ -128,9 +152,15 @@ namespace XMPP { namespace Jingle { namespace JET {
         if (!maxSize)
             return 0;
         const auto encrypted = cipher_->process(QByteArray(data, int(maxSize)));
+        if (!cipher_->ok()) {
+            fail(QStringLiteral("Failed encrypting JET data"));
+            return -1;
+        }
         plainWritten_ += quint64(maxSize);
+        if (features() & TransportFeature::MessageOriented)
+            pendingFrameSizes_.enqueue(int(maxSize));
         QPointer<Connection> guard(this);
-        if (encrypted.size() != maxSize || !writeWire(encrypted)) {
+        if (!writeCiphertext(encrypted)) {
             if (guard)
                 fail(QStringLiteral("Failed writing encrypted JET data"));
             return -1;
@@ -146,9 +176,20 @@ namespace XMPP { namespace Jingle { namespace JET {
     {
         if (failed_ || finished_ || !cipher_)
             return;
-        const auto           tag = cipher_->finish();
+        const auto final = cipher_->finish();
         QPointer<Connection> guard(this);
-        if (tag.size() != StreamCipher::TagSize || !writeWire(tag)) {
+        const auto remaining = plainWritten_ - cipherProduced_;
+        if (!cipher_->ok() || final.size() < StreamCipher::TagSize
+            || quint64(final.size() - StreamCipher::TagSize) != remaining
+            || !writeCiphertext(final.left(final.size() - StreamCipher::TagSize))) {
+            if (guard)
+                fail(QStringLiteral("Failed to finish the authenticated JET stream"));
+            return;
+        }
+        if (!guard)
+            return;
+        if (!pendingFrameSizes_.isEmpty() || !pendingCiphertext_.isEmpty()
+            || !writeWire(final.right(StreamCipher::TagSize))) {
             if (guard)
                 fail(QStringLiteral("Failed to finish the authenticated JET stream"));
             return;
@@ -184,6 +225,10 @@ namespace XMPP { namespace Jingle { namespace JET {
                 pendingFrameSizes_.enqueue(chunk.size());
             wireRead_ += quint64(chunk.size());
             auto plain = cipher_->process(chunk);
+            if (!cipher_->ok()) {
+                fail(QStringLiteral("Failed decrypting JET data"));
+                return;
+            }
             if (wireRead_ == expected) {
                 if (!cipher_->verify()) {
                     fail(QStringLiteral("JET authentication tag is invalid"));

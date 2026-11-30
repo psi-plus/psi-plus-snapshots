@@ -466,6 +466,15 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
             if (bytesLeft)
                 *bytesLeft -= data.size();
             emit q->progress(device->pos());
+            if (guard && connection && !connection->bytesToWrite()) {
+                // A buffering connection can accept a short write without
+                // emitting bytesWritten. Feed more input on the next turn
+                // rather than waiting for a transport notification.
+                QMetaObject::invokeMethod(q, [this]() {
+                    if (connection && !connection->bytesToWrite())
+                        writeNextBlockToTransport();
+                }, Qt::QueuedConnection);
+            }
         }
 
         void readNextBlockFromTransport()
