@@ -316,10 +316,20 @@ MamChatWidget::MamChatWidget(QWidget *parent) : Mattermost::LongListWidget(paren
     tools->addWidget(selectionCountLabel_);
     auto *copy = new QPushButton(tr("Copy"), selectionToolbar_);
     copy->setObjectName(QStringLiteral("mamCopySelected"));
+    auto *remove = new QPushButton(tr("Delete locally"), selectionToolbar_);
+    remove->setObjectName(QStringLiteral("mamDeleteSelectedLocally"));
+    remove->setToolTip(tr("Remove selected messages from this device. Cached files are kept."));
+    auto *retractSelected = new QPushButton(tr("Retract"), selectionToolbar_);
+    retractSelected->setObjectName(QStringLiteral("mamRetractSelected"));
+    retractSelected->setToolTip(tr("Request retraction for eligible selected messages."));
+    tools->addWidget(retractSelected);
+    connect(retractSelected, &QPushButton::clicked, this, &MamChatWidget::retractSelectedMessages);
     auto *cancel = new QPushButton(tr("Cancel"), selectionToolbar_);
     tools->addWidget(copy);
+    tools->addWidget(remove);
     tools->addWidget(cancel);
     connect(copy, &QPushButton::clicked, this, &MamChatWidget::copySelectedMessages);
+    connect(remove, &QPushButton::clicked, this, &MamChatWidget::deleteSelectedMessagesLocally);
     connect(cancel, &QPushButton::clicked, this, &MamChatWidget::cancelMessageSelection);
     selectionToolbar_->hide();
     // MatterLeast-style floating message actions: one rounded overlay frame
@@ -422,19 +432,7 @@ MamChatWidget::MamChatWidget(QWidget *parent) : Mattermost::LongListWidget(paren
         messageMenu_->popup(moreActions_->mapToGlobal(QPoint(0, moreActions_->height())));
     });
     connect(retract, &QAction::triggered, this, [this] {
-        const int at = indexOfKey(messageMenu_->property("_psiMamRowKey").toString());
-        if (at < 0 || !items_.at(at).message.isLocal() || isRetracted(items_.at(at)))
-            return;
-        const QString id = retractionTarget(items_.at(at).message);
-        if (id.isEmpty())
-            return;
-        emit        outgoingMessageRetraction(id);
-        MessageView event(MessageView::MessageRetraction);
-        event.setLocal(true);
-        event.setNick(items_.at(at).message.nick());
-        event.setRetractionId(id);
-        appendMessage(event);
-        hideMessageActions();
+        retractMessage(messageMenu_->property("_psiMamRowKey").toString());
     });
 
     actionsOpacity_ = new QGraphicsOpacityEffect(messageActions_);
@@ -498,15 +496,21 @@ MamChatWidget::MamChatWidget(QWidget *parent) : Mattermost::LongListWidget(paren
             || action == QAbstractSlider::SliderPageStepSub
             || action == QAbstractSlider::SliderToMinimum
             || (action == QAbstractSlider::SliderMove && bar->sliderPosition() < bar->value());
-        if (!upward)
+        const bool downward = historyBrowserMode_ && (action == QAbstractSlider::SliderSingleStepAdd
+            || action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderToMaximum
+            || (action == QAbstractSlider::SliderMove && bar->sliderPosition() > bar->value()));
+        if (!upward && !downward)
             return;
         const quint64 serial = historyRequestSerial_;
-        QTimer::singleShot(0, this, [this, bar, serial] {
+        QTimer::singleShot(0, this, [this, bar, serial, upward] {
             if (historyRequestSerial_ != serial)
                 return; // Another handler already consumed this action.
             const auto visible = visibleRange();
-            if (bar->value() == bar->minimum() || (visible.isValid() && visible.first <= 1))
+            if (upward && (bar->value() == bar->minimum() || (visible.isValid() && visible.first <= 1)))
                 requestOlderMessages("scrollbar");
+            else if (!upward && (bar->value() == bar->maximum()
+                                  || (visible.isValid() && visible.last >= itemCount() - 2)))
+                requestNewerMessages();
         });
     });
 
@@ -933,7 +937,8 @@ const QString &MamChatWidget::searchablePlainText(const Row &row)
     return it.value();
 }
 
-bool MamChatWidget::findText(const QString &text, bool backward, bool caseSensitive, bool restart)
+bool MamChatWidget::findText(const QString &text, bool backward, bool caseSensitive, bool restart,
+                             bool fromEdge, bool wrap)
 {
     if (text.isEmpty()) {
         clearTextSearch();
@@ -959,12 +964,13 @@ bool MamChatWidget::findText(const QString &text, bool backward, bool caseSensit
     const int count = items_.size();
     const auto visible = knownVisibleRange();
     const int initial  = resume >= 0 ? resume
+        : fromEdge ? (backward ? count - 1 : 0)
         : visible.isValid() ? qBound(0, backward ? visible.last : visible.first, count - 1)
                             : (backward ? count - 1 : 0);
     const auto sensitivity = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
 
     // Revisit the starting row after wrapping so a single match can wrap to itself.
-    const int attempts = count + (resume >= 0 ? 1 : 0);
+    const int attempts = wrap ? count + (resume >= 0 ? 1 : 0) : (backward ? initial + 1 : count - initial);
     for (int step = 0; step < attempts; ++step) {
         const int index = (initial + count - (backward ? step % count : 0) + (backward ? 0 : step % count)) % count;
         const QString &plain = searchablePlainText(items_.at(index));
@@ -1024,6 +1030,30 @@ void MamChatWidget::clearTextSearch()
 int MamChatWidget::currentSearchIndex() const
 {
     return indexOfKey(searchKey_);
+}
+
+std::optional<MessageView> MamChatWidget::focusedHistoryMessage() const
+{
+    if (selectedKeys_.size() == 1) {
+        const int index = indexOfKey(*selectedKeys_.cbegin());
+        if (index >= 0)
+            return items_.at(index).message;
+    }
+    const int index = currentSearchIndex();
+    if (index >= 0)
+        return items_.at(index).message;
+    return std::nullopt;
+}
+
+bool MamChatWidget::scrollToArchiveMessage(const QString &uid)
+{
+    for (int i = 0; i < items_.size(); ++i) {
+        if (items_.at(i).message.archiveId() == uid && !uid.isEmpty()) {
+            scrollToIndex(historySource_.logicalIndex(i), Alignment::Center);
+            return true;
+        }
+    }
+    return false;
 }
 
 void MamChatWidget::updateTextSearchHighlight(int index, QWidget *row)
@@ -1126,8 +1156,10 @@ void MamChatWidget::mergeMessage(int index, const MessageView &incoming, const Q
                                                                         : incoming.reactionTargetId();
     const QString retractionId = !previous.retractionTargetId().isEmpty() ? previous.retractionTargetId()
                                                                           : incoming.retractionTargetId();
+    const QString roomStanzaId = !previous.roomStanzaId().isEmpty() ? previous.roomStanzaId() : incoming.roomStanzaId();
     if (newer) {
         MessageView updated = incoming;
+        updated.setRoomStanzaId(roomStanzaId);
         updated.setDateTime(previous.dateTime()); // Editing never moves the original row.
         updated.setReactionTargetId(reactionId);
         updated.setRetractionTargetId(retractionId);
@@ -1148,7 +1180,7 @@ void MamChatWidget::mergeMessage(int index, const MessageView &incoming, const Q
         searchPlainTextCache_.remove(row.key);
         replaceRow(index);
     } else if (messageState != previous.messageState() || (edited && !previous.isEdited()) || reactionId != previous.reactionTargetId()
-               || retractionId != previous.retractionTargetId()
+               || retractionId != previous.retractionTargetId() || roomStanzaId != previous.roomStanzaId()
                || (!previous.isSecurityKnown() && incoming.isSecurityKnown())) {
         if (!previous.isSecurityKnown() && incoming.isSecurityKnown())
             row.message.setEncrypted(incoming.isEncrypted(), incoming.encryptionProtocol());
@@ -1156,6 +1188,7 @@ void MamChatWidget::mergeMessage(int index, const MessageView &incoming, const Q
         row.message.setMessageState(messageState);
         row.message.setReactionTargetId(reactionId);
         row.message.setRetractionTargetId(retractionId);
+        row.message.setRoomStanzaId(roomStanzaId);
         searchPlainTextCache_.remove(row.key);
         replaceRow(index);
     }
@@ -1219,6 +1252,8 @@ void MamChatWidget::coalesceRevisionRows()
         const auto    retractTarget  = !merged.message.retractionTargetId().isEmpty()
              ? merged.message.retractionTargetId()
              : candidate.message.retractionTargetId();
+        const QString roomStanzaId = !merged.message.roomStanzaId().isEmpty()
+            ? merged.message.roomStanzaId() : candidate.message.roomStanzaId();
         merged.stanzaIds.unite(candidate.stanzaIds);
         if (candidate.message.revisionTime().isValid()
             && (!merged.message.revisionTime().isValid()
@@ -1226,6 +1261,7 @@ void MamChatWidget::coalesceRevisionRows()
             merged.message = candidate.message;
         if (originalTime.isValid())
             merged.message.setDateTime(originalTime);
+        merged.message.setRoomStanzaId(roomStanzaId);
         merged.message.setReactionTargetId(originalTarget);
         merged.message.setRetractionTargetId(retractTarget);
         merged.message.setEdited();
@@ -1329,7 +1365,9 @@ QString MamChatWidget::retractionTarget(const MessageView &view) const
 
 bool MamChatWidget::isRetracted(const Row &row) const
 {
-    if (row.message.messageState().testFlag(MessageState::Retracted))
+    if (row.message.messageState().testFlag(MessageState::Retracted)
+        || (groupChat_ && !row.message.roomStanzaId().isEmpty()
+            && moderatedRetractions_.contains(row.message.roomStanzaId())))
         return true;
     // Also accept the reaction target: earlier XEP-0424 revisions and some
     // clients address retractions by origin-id.
@@ -1440,7 +1478,7 @@ void MamChatWidget::rememberDisplayedIncoming(int index)
 
 QString MamChatWidget::takeVisibleMarkableIncomingId()
 {
-    if (!isVisible() || window()->isMinimized() || groupChat_)
+    if (historyBrowserMode_ || !isVisible() || window()->isMinimized() || groupChat_)
         return {};
     const auto range = knownVisibleRange();
     if (!range.isValid())
@@ -1533,6 +1571,10 @@ bool MamChatWidget::applyProtocolEvent(const MessageView &event)
             return true;
         reactionEvents_[target][actor].message = event;
     } else if (event.type() == MessageView::MessageRetraction) {
+        if (event.isModeratedRetraction()) {
+            applyModeratedRetraction(event.retractionId());
+            return true;
+        }
         target = event.retractionId();
         retractions_[target].append(event);
     } else
@@ -1553,7 +1595,7 @@ bool MamChatWidget::applyProtocolEvent(const MessageView &event)
 
 void MamChatWidget::toggleReaction(const QString &target, const QString &emoji)
 {
-    if (target.isEmpty() || emoji.isEmpty())
+    if (historyBrowserMode_ || target.isEmpty() || emoji.isEmpty())
         return;
     QString wireTarget = target;
     if (target.startsWith(LegacyReactionPrefix)) {
@@ -1595,7 +1637,7 @@ void MamChatWidget::hideMessageActions()
 
 void MamChatWidget::showMessageActions(QFrame *row)
 {
-    if (!row || !selectedKeys_.isEmpty() || mousePressed_ || selectingByDrag_)
+    if (historyBrowserMode_ || !row || !selectedKeys_.isEmpty() || mousePressed_ || selectingByDrag_)
         return;
     // A synthetic row enter / row replacement must not resurrect the hover
     // toolbar while the pointer is in the overlay navigation exclusion zone.
@@ -1607,7 +1649,7 @@ void MamChatWidget::showMessageActions(QFrame *row)
         return;
     const auto &message    = items_.at(at).message;
     const bool  canReact   = !reactionTarget(message).isEmpty() || canSendLegacyReaction(at);
-    const bool  canRetract = message.isLocal() && !retractionTarget(message).isEmpty();
+    const bool  canRetract = canRetractMessage(items_.at(at));
     if (!canReact && !canRetract)
         return;
     actionHideTimer_->stop();
@@ -1728,7 +1770,8 @@ void MamChatWidget::appendMessage(const MessageView &view)
 
 int MamChatWidget::prependArchivePage(const QList<QPair<QString, MessageView>> &page)
 {
-    const bool followTail         = followingInitialTail_ || (isAtEnd() && historyFillTargetPixels_ < 0);
+    const bool followTail = historyBrowserMode_ ? items_.isEmpty() && followingInitialTail_
+        : followingInitialTail_ || (isAtEnd() && historyFillTargetPixels_ < 0);
     int        added              = 0;
     int        floor              = 0;
     bool       containsCorrection = false;
@@ -1800,6 +1843,8 @@ int MamChatWidget::prependArchivePage(const QList<QPair<QString, MessageView>> &
     resolveDisplayedMarkers();
     if (followTail && !page.isEmpty())
         scrollToEnd();
+    if (historyBrowserMode_ && !items_.isEmpty())
+        followingInitialTail_ = false;
     refreshReplyPreviews();
     refreshUnreadEdgeBadge();
     return added;
@@ -1886,6 +1931,7 @@ void MamChatWidget::clearMessages()
     hideMessageActions();
     reactionEvents_.clear();
     retractions_.clear();
+    moderatedRetractions_.clear();
     receipts_.clear();
     security_.clear();
     lastDisplayedRowKey_.clear();
@@ -1916,6 +1962,7 @@ void MamChatWidget::clearMessages()
     followingInitialTail_ = true;
     historyLoading_       = false;
     historyExhausted_     = false;
+    newerHistoryExhausted_ = true;
     historyRequestPending_ = false;
     ++historyRequestSerial_; // Invalidate deferred gestures from the old conversation.
     initialFillEligible_ = false;
@@ -1971,6 +2018,16 @@ void MamChatWidget::requestOlderMessages(const char *gesture)
         << visible.last << "scroll=" << verticalScrollBar()->value() << "min=" << verticalScrollBar()->minimum()
         << "max=" << verticalScrollBar()->maximum() << "rows=" << messageCount() << "serial=" << historyRequestSerial_;
     emit olderMessagesRequested();
+}
+
+void MamChatWidget::requestNewerMessages()
+{
+    if (!historyBrowserMode_ || newerHistoryExhausted_ || historyLoading_ || historyRequestPending_)
+        return;
+    followingInitialTail_ = false;
+    historyRequestPending_ = true;
+    ++historyRequestSerial_;
+    emit newerMessagesRequested();
 }
 
 qint64 MamChatWidget::estimatedMessagePixels() const
@@ -3578,6 +3635,8 @@ void MamChatWidget::refreshUnreadEdgeBadge()
 
 void MamChatWidget::markUnreadBoundary()
 {
+    if (historyBrowserMode_)
+        return;
     const bool atStart = items_.isEmpty();
     const QString next = atStart ? QString() : items_.last().key;
     if (next == unreadBoundaryKey_ && unreadBoundaryAtStart_ == atStart)
@@ -3643,6 +3702,109 @@ void MamChatWidget::copySelectedMessages()
     }
     if (!blocks.isEmpty())
         QApplication::clipboard()->setText(blocks.join(QStringLiteral("\n\n")));
+}
+
+bool MamChatWidget::canRetractMessage(const Row &row) const
+{
+    if (historyBrowserMode_ || row.message.type() != MessageView::Message || isRetracted(row))
+        return false;
+    if (row.message.isLocal())
+        return !retractionTarget(row.message).isEmpty();
+    return groupChat_ && moderationAllowed_ && moderationAllowed_() && !row.message.roomStanzaId().isEmpty();
+}
+
+bool MamChatWidget::canRetractSelectedMessages() const
+{
+    for (const auto &row : items_)
+        if (selectedKeys_.contains(row.key) && canRetractMessage(row))
+            return true;
+    return false;
+}
+
+void MamChatWidget::retractMessage(const QString &key)
+{
+    const int at = indexOfKey(key);
+    if (at < 0 || !canRetractMessage(items_.at(at)))
+        return;
+    const auto message = items_.at(at).message;
+    if (!message.isLocal()) {
+        emit moderatedRetractionRequested(message.roomStanzaId());
+        return; // Wait for an authenticated moderation event from the room.
+    }
+    const QString id = retractionTarget(message);
+    emit outgoingMessageRetraction(id);
+    MessageView event(MessageView::MessageRetraction);
+    event.setLocal(true);
+    event.setNick(message.nick());
+    event.setRetractionId(id);
+    appendMessage(event);
+    hideMessageActions();
+}
+
+void MamChatWidget::refreshRetractionActions()
+{
+    hideMessageActions();
+    if (auto *retract = selectionToolbar_->findChild<QPushButton *>(QStringLiteral("mamRetractSelected")))
+        retract->setEnabled(canRetractSelectedMessages());
+}
+
+void MamChatWidget::retractSelectedMessages()
+{
+    QStringList keys;
+    for (const auto &row : items_)
+        if (selectedKeys_.contains(row.key) && canRetractMessage(row))
+            keys.append(row.key);
+    for (const auto &key : std::as_const(keys))
+        retractMessage(key);
+    refreshSelection();
+}
+
+void MamChatWidget::applyModeratedRetraction(const QString &roomStanzaId)
+{
+    if (!groupChat_ || roomStanzaId.isEmpty() || moderatedRetractions_.contains(roomStanzaId))
+        return;
+    moderatedRetractions_.insert(roomStanzaId);
+    for (int i = 0; i < items_.size(); ++i) {
+        if (items_.at(i).message.roomStanzaId() != roomStanzaId)
+            continue;
+        searchPlainTextCache_.remove(items_.at(i).key);
+        replaceRow(i);
+    }
+    refreshReplyPreviews(true);
+    refreshSelection();
+}
+
+bool MamChatWidget::canDeleteMessageLocally(const Row &row) const
+{
+    return !historyBrowserMode_ && localDeletionEnabled_ && !groupChat_ && row.message.type() == MessageView::Message
+        && (row.message.historyId() > 0 || !row.message.messageId().isEmpty());
+}
+
+bool MamChatWidget::canDeleteSelectedMessagesLocally() const
+{
+    bool found = false;
+    for (const auto &row : items_) {
+        if (!selectedKeys_.contains(row.key) || row.message.type() != MessageView::Message)
+            continue;
+        if (!canDeleteMessageLocally(row))
+            return false;
+        found = true;
+    }
+    return found;
+}
+
+void MamChatWidget::deleteSelectedMessagesLocally()
+{
+    if (!canDeleteSelectedMessagesLocally())
+        return;
+    // A deletion notification can change the model and clear the selection.
+    // Collect all targets before dispatching any requests.
+    QList<MessageView> messages;
+    for (const auto &row : items_)
+        if (selectedKeys_.contains(row.key) && canDeleteMessageLocally(row))
+            messages.append(row.message);
+    for (const auto &message : std::as_const(messages))
+        emit deleteMessageLocallyRequested(message.historyId(), message.messageId(), message.isLocal());
 }
 
 QString MamChatWidget::richMessage(const Row &row) const
@@ -3908,6 +4070,36 @@ QString selectedPlainText(const QTextCursor &cursor)
 }
 }
 
+QMenu *MamChatWidget::createSelectionContextMenu()
+{
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("mamMessageContextMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setToolTipsVisible(true);
+    auto *copy = menu->addAction(tr("Copy selected messages"));
+    copy->setObjectName(QStringLiteral("mamCopySelectedMessages"));
+    connect(copy, &QAction::triggered, this, &MamChatWidget::copySelectedMessages);
+    if (!historyBrowserMode_ && localDeletionEnabled_ && !groupChat_) {
+        auto *remove = menu->addAction(tr("Delete locally"));
+        remove->setObjectName(QStringLiteral("mamDeleteSelectedMessagesLocally"));
+        remove->setToolTip(tr("Remove selected messages from this device. Cached files are kept."));
+        remove->setEnabled(canDeleteSelectedMessagesLocally());
+        connect(remove, &QAction::triggered, this, &MamChatWidget::deleteSelectedMessagesLocally);
+    }
+    if (!historyBrowserMode_) {
+        auto *retract = menu->addAction(tr("Retract messages"));
+        retract->setObjectName(QStringLiteral("mamRetractSelectedMessages"));
+        retract->setToolTip(tr("Only eligible messages will be retracted. Other selected messages are left unchanged."));
+        retract->setEnabled(canRetractSelectedMessages());
+        connect(retract, &QAction::triggered, this, &MamChatWidget::retractSelectedMessages);
+    }
+    menu->addSeparator();
+    auto *cancel = menu->addAction(tr("Clear selection"));
+    cancel->setObjectName(QStringLiteral("mamClearMessageSelection"));
+    connect(cancel, &QAction::triggered, this, &MamChatWidget::cancelMessageSelection);
+    return menu;
+}
+
 QMenu *MamChatWidget::createMessageContextMenu(const QString &key, QWidget *target, const QPoint &globalPosition)
 {
     const int at = indexOfKey(key);
@@ -3967,53 +4159,59 @@ QMenu *MamChatWidget::createMessageContextMenu(const QString &key, QWidget *targ
                 QApplication::clipboard()->setText(copiedMessage(items_.at(at)));
         }
     });
-    auto *quote = menu->addAction(tr("Quote"));
-    quote->setObjectName(QStringLiteral("mamQuoteMessage"));
-    // Group chats without stanza-ids still allow a plain-text quote (no reply
-    // reference); see applyMessageReply().
-    quote->setEnabled((quoteSelection || groupChat_ || !reactionTarget(items_.at(at).message).isEmpty())
-                      && !isRetracted(items_.at(at)));
-    if (!quote->isEnabled())
-        quote->setToolTip(tr("The message has no reply identifier assigned by its sender or room."));
-    connect(quote, &QAction::triggered, this, [this, key, quoteSelection, selectedQuoteText] {
-        const int at = indexOfKey(key);
-        if (at < 0 || isRetracted(items_.at(at)))
-            return;
-        if (quoteSelection) {
-            // XEP-0461 can only reference a whole message, so a fragment is
-            // sent as plain XEP-0393 text without a reply reference.
-            emit quoteTextRequested(selectedQuoteText);
-            return;
-        }
-        const auto &message = items_.at(at).message;
-        emit replyRequested({reactionTarget(message), message.userId(), message.nick(), plainMessage(items_.at(at)),
-                             message.dateTime()});
-    });
-    if (items_.at(at).message.isLocal() && !items_.at(at).message.messageId().isEmpty()
-        && !isRetracted(items_.at(at))) {
-        auto *edit = menu->addAction(tr("Edit message"));
-        edit->setObjectName(QStringLiteral("mamEditMessage"));
-        connect(edit, &QAction::triggered, this, [this, key] {
-            const int index = indexOfKey(key);
-            if (index < 0 || isRetracted(items_.at(index)))
-                return;
-            const auto &message = items_.at(index).message;
-            if (message.isLocal() && !message.messageId().isEmpty())
-                emit editMessageRequested(message.messageId(), plainMessage(items_.at(index)));
-        });
-    }
-    if (localDeletionEnabled_ && !groupChat_
-        && (items_.at(at).message.historyId() > 0 || !items_.at(at).message.messageId().isEmpty())) {
-        auto *remove = menu->addAction(tr("Delete locally"));
-        remove->setObjectName(QStringLiteral("mamDeleteLocally"));
-        remove->setToolTip(tr("Remove this message from this device. Cached files are kept."));
-        connect(remove, &QAction::triggered, this, [this, key] {
+    if (!historyBrowserMode_) {
+        auto *quote = menu->addAction(tr("Quote"));
+        quote->setObjectName(QStringLiteral("mamQuoteMessage"));
+        // Group chats without stanza-ids still allow a plain-text quote (no reply
+        // reference); see applyMessageReply().
+        quote->setEnabled((quoteSelection || groupChat_ || !reactionTarget(items_.at(at).message).isEmpty())
+                          && !isRetracted(items_.at(at)));
+        if (!quote->isEnabled())
+            quote->setToolTip(tr("The message has no reply identifier assigned by its sender or room."));
+        connect(quote, &QAction::triggered, this, [this, key, quoteSelection, selectedQuoteText] {
             const int at = indexOfKey(key);
-            if (at < 0)
+            if (at < 0 || isRetracted(items_.at(at)))
                 return;
-            const auto message = items_.at(at).message;
-            emit       deleteMessageLocallyRequested(message.historyId(), message.messageId(), message.isLocal());
+            if (quoteSelection) {
+                // XEP-0461 can only reference a whole message, so a fragment is
+                // sent as plain XEP-0393 text without a reply reference.
+                emit quoteTextRequested(selectedQuoteText);
+                return;
+            }
+            const auto &message = items_.at(at).message;
+            emit replyRequested({reactionTarget(message), message.userId(), message.nick(), plainMessage(items_.at(at)),
+                                 message.dateTime()});
         });
+        if (items_.at(at).message.isLocal() && !items_.at(at).message.messageId().isEmpty()
+            && !isRetracted(items_.at(at))) {
+            auto *edit = menu->addAction(tr("Edit message"));
+            edit->setObjectName(QStringLiteral("mamEditMessage"));
+            connect(edit, &QAction::triggered, this, [this, key] {
+                const int index = indexOfKey(key);
+                if (index < 0 || isRetracted(items_.at(index)))
+                    return;
+                const auto &message = items_.at(index).message;
+                if (message.isLocal() && !message.messageId().isEmpty())
+                    emit editMessageRequested(message.messageId(), plainMessage(items_.at(index)));
+            });
+        }
+        if (canDeleteMessageLocally(items_.at(at))) {
+            auto *remove = menu->addAction(tr("Delete locally"));
+            remove->setObjectName(QStringLiteral("mamDeleteLocally"));
+            remove->setToolTip(tr("Remove this message from this device. Cached files are kept."));
+            connect(remove, &QAction::triggered, this, [this, key] {
+                const int at = indexOfKey(key);
+                if (at < 0)
+                    return;
+                const auto message = items_.at(at).message;
+                emit       deleteMessageLocallyRequested(message.historyId(), message.messageId(), message.isLocal());
+            });
+        }
+        if (canRetractMessage(items_.at(at))) {
+            auto *retract = menu->addAction(tr("Retract message"));
+            retract->setObjectName(QStringLiteral("mamRetractContextMessage"));
+            connect(retract, &QAction::triggered, this, [this, key] { retractMessage(key); });
+        }
     }
     auto *select = menu->addAction(tr("Select message"));
     select->setObjectName(QStringLiteral("mamSelectMessage"));
@@ -4024,16 +4222,26 @@ QMenu *MamChatWidget::createMessageContextMenu(const QString &key, QWidget *targ
         if (at >= 0)
             setMessageSelected(at, selected);
     });
-    auto *forward = menu->addAction(tr("Forward"));
-    forward->setObjectName(QStringLiteral("mamForwardMessage"));
-    forward->setEnabled(!isRetracted(items_.at(at)));
-    connect(forward, &QAction::triggered, this, [this, key] {
-        const int at = indexOfKey(key);
-        if (at >= 0 && !isRetracted(items_.at(at))) {
-            const auto &message = items_.at(at).message;
-            emit forwardMessageRequested(message.messageId(), message.userId(), plainMessage(items_.at(at)));
-        }
-    });
+    if (historyBrowserMode_ && historyContextEnabled_ && !items_.at(at).message.archiveId().isEmpty()) {
+        auto *context = menu->addAction(tr("Show surrounding messages"));
+        connect(context, &QAction::triggered, this, [this, key] {
+            const int at = indexOfKey(key);
+            if (at >= 0)
+                emit historyContextRequested(items_.at(at).message);
+        });
+    }
+    if (!historyBrowserMode_) {
+        auto *forward = menu->addAction(tr("Forward"));
+        forward->setObjectName(QStringLiteral("mamForwardMessage"));
+        forward->setEnabled(!isRetracted(items_.at(at)));
+        connect(forward, &QAction::triggered, this, [this, key] {
+            const int at = indexOfKey(key);
+            if (at >= 0 && !isRetracted(items_.at(at))) {
+                const auto &message = items_.at(at).message;
+                emit forwardMessageRequested(message.messageId(), message.userId(), plainMessage(items_.at(at)));
+            }
+        });
+    }
     // A file card may contain labels, a status line, or control buttons. Walk
     // up from the clicked child so right-clicking any part gets the same pair
     // of file actions, without changing the message's ordinary context menu.
@@ -4127,8 +4335,11 @@ void MamChatWidget::updateRowSelection(QFrame *row, bool selected)
             author->setSelection(0, 0);
     }
     if (auto *body = rowBody(row))
-        for (auto *prose : body->prose())
+        for (auto *prose : body->prose()) {
             prose->setWholeMessageSelectionMode(selecting);
+            // Keep the timeline's filter ahead of the scroll area's viewport filter.
+            prose->viewport()->installEventFilter(this);
+        }
 }
 
 void MamChatWidget::setHoveredNoticeTimestamp(QFrame *row)
@@ -4241,6 +4452,14 @@ void MamChatWidget::refreshSelection()
         selectionToolbar_->hide();
         return;
     }
+    if (auto *remove = selectionToolbar_->findChild<QPushButton *>(QStringLiteral("mamDeleteSelectedLocally"))) {
+        remove->setVisible(!historyBrowserMode_ && localDeletionEnabled_ && !groupChat_);
+        remove->setEnabled(canDeleteSelectedMessagesLocally());
+    }
+    if (auto *retract = selectionToolbar_->findChild<QPushButton *>(QStringLiteral("mamRetractSelected"))) {
+        retract->setVisible(!historyBrowserMode_);
+        retract->setEnabled(canRetractSelectedMessages());
+    }
     selectionCountLabel_->setText(tr("%1 selected").arg(selectedKeys_.size()));
     positionSelectionToolbar();
     selectionToolbar_->show();
@@ -4263,12 +4482,13 @@ void MamChatWidget::wheelEvent(QWheelEvent *event)
     const int delta = event->pixelDelta().y() != 0 ? event->pixelDelta().y()
                                                     : event->angleDelta().y();
     Mattermost::LongListWidget::wheelEvent(event);
-    if (delta <= 0)
-        return;
     const auto visible = visibleRange();
-    if (verticalScrollBar()->value() == verticalScrollBar()->minimum()
-        || (visible.isValid() && visible.first <= 1))
+    if (delta > 0 && (verticalScrollBar()->value() == verticalScrollBar()->minimum()
+        || (visible.isValid() && visible.first <= 1)))
         requestOlderMessages("wheel");
+    else if (delta < 0 && historyBrowserMode_ && (verticalScrollBar()->value() == verticalScrollBar()->maximum()
+             || (visible.isValid() && visible.last >= itemCount() - 2)))
+        requestNewerMessages();
 }
 
 void MamChatWidget::resizeEvent(QResizeEvent *event)
@@ -4339,6 +4559,13 @@ bool MamChatWidget::eventFilter(QObject *target, QEvent *event)
             return true;
     }
     if (event->type() == QEvent::ContextMenu) {
+        if (!selectedKeys_.isEmpty() && (target == viewport() || eventRow(target))) {
+            auto *context = static_cast<QContextMenuEvent *>(event);
+            hideMessageActions();
+            createSelectionContextMenu()->popup(context->globalPos());
+            context->accept();
+            return true;
+        }
         if (auto *row = eventRow(target)) {
             auto *context = static_cast<QContextMenuEvent *>(event);
             for (auto *child = qobject_cast<QWidget *>(target); groupChat_ && child && child != row;
@@ -4383,26 +4610,30 @@ bool MamChatWidget::eventFilter(QObject *target, QEvent *event)
         // A scrollbar at zero cannot emit valueChanged; Qt may even omit
         // actionTriggered for an outward user action that clamps to zero.
         // Observe actual input, do not intercept it or react to geometry.
-        bool upward = false;
+        bool upward = false, downward = false;
         if (event->type() == QEvent::Wheel) {
             auto *wheel = static_cast<QWheelEvent *>(event);
-            upward = (wheel->pixelDelta().y() != 0 ? wheel->pixelDelta().y()
-                                                    : wheel->angleDelta().y()) > 0;
+            const int delta = wheel->pixelDelta().y() != 0 ? wheel->pixelDelta().y() : wheel->angleDelta().y();
+            upward = delta > 0;
+            downward = delta < 0;
         } else if (event->type() == QEvent::KeyPress) {
             const int key = static_cast<QKeyEvent *>(event)->key();
             upward = key == Qt::Key_Up || key == Qt::Key_PageUp || key == Qt::Key_Home;
+            downward = key == Qt::Key_Down || key == Qt::Key_PageDown || key == Qt::Key_End;
         }
-        if (upward) {
+        if (upward || (downward && historyBrowserMode_)) {
             const quint64 serial = historyRequestSerial_;
             const auto visible = visibleRange();
-            // Capture the boundary at the moment of user input. Deferred
-            // showEvent/layout updates may move the scrollbar before we handle
-            // the gesture, but must not erase that initial user demand.
-            const bool atOldest = verticalScrollBar()->value() == verticalScrollBar()->minimum()
-                || (visible.isValid() && visible.first <= 1);
-            QTimer::singleShot(0, this, [this, serial, atOldest] {
-                if (historyRequestSerial_ == serial && atOldest)
+            const bool atEdge = upward
+                ? verticalScrollBar()->value() == verticalScrollBar()->minimum() || (visible.isValid() && visible.first <= 1)
+                : verticalScrollBar()->value() == verticalScrollBar()->maximum() || (visible.isValid() && visible.last >= itemCount() - 2);
+            QTimer::singleShot(0, this, [this, serial, atEdge, upward] {
+                if (historyRequestSerial_ != serial || !atEdge)
+                    return;
+                if (upward)
                     requestOlderMessages("scrollbar-input");
+                else
+                    requestNewerMessages();
             });
         }
     }

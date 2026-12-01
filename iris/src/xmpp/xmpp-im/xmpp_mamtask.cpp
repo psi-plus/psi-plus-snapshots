@@ -54,6 +54,9 @@ struct Request {
     bool                             flipPages        = false;
     bool                             backwards        = true;
     int                              rsmIndex         = -1;
+    bool                             singlePage       = false;
+    QString                          initialCursor;
+    QString                          fullText;
 
     static Request create(const Jid &with, bool allowMUCArchives, int pageSize, int maxMessages, bool flipPages,
                           bool backwards)
@@ -222,6 +225,8 @@ private:
             addField(QLatin1String("before-id"), request_.toId);
         }
 
+        addField(QLatin1String("{urn:xmpp:fulltext:0}fulltext"), request_.request.fullText);
+
         XData data;
         data.setType(XData::Data_Submit);
         data.setFields(fields);
@@ -322,6 +327,7 @@ public:
         bool               started  = false;
         bool               active   = false;
         QString            cursor;
+        QString            nextCursor;
         int                resultCount          = -1;
         int                firstResultIndex     = -1;
         bool               receivedPageMetadata = false;
@@ -413,6 +419,29 @@ void MAMTask::getAtIndex(const Jid &with, int index, int pageSize, bool allowMUC
     d->request       = std::move(request);
 }
 
+void MAMTask::getBeforePage(const Jid &with, const QDateTime &from, const QDateTime &to, const QString &before,
+                            int pageSize, bool allowMUCArchives, const QString &fullText)
+{
+    if (d->progress.started)
+        return;
+    auto request          = Request::create(with, allowMUCArchives, pageSize, qMax(1, pageSize), false, true);
+    request.range         = TimeRange { from, to };
+    request.singlePage    = true;
+    request.initialCursor = before.isEmpty() ? QString() : before;
+    request.fullText      = fullText;
+    d->request            = std::move(request);
+}
+
+void MAMTask::getAfterPage(const Jid &with, const QDateTime &from, const QDateTime &to, const QString &after,
+                           int pageSize, bool allowMUCArchives, const QString &fullText)
+{
+    getBeforePage(with, from, to, after, pageSize, allowMUCArchives, fullText);
+    if (!d->progress.started)
+        d->request.backwards = false;
+}
+
+QString MAMTask::nextCursor() const { return d->progress.nextCursor; }
+
 void MAMTask::onGo()
 {
     if (d->progress.started)
@@ -425,6 +454,16 @@ void MAMTask::onGo()
     auto &progress   = d->progress;
     progress.started = true;
     progress.active  = true;
+
+    if (!d->request.fullText.isEmpty()
+        && !d->archiveFeatures.test(QStringLiteral("urn:xmpp:fulltext:0"))) {
+        setError(1, QStringLiteral("Archive does not advertise urn:xmpp:fulltext:0"));
+        return;
+    }
+    if (!d->request.initialCursor.isEmpty()) {
+        progress.cursor = d->request.initialCursor;
+        progress.visitedCursors.insert(progress.cursor);
+    }
 
     if (const auto *ids = std::get_if<IdRange>(&d->request.range)) {
         progress.fromId = ids->from;
@@ -515,6 +554,15 @@ void MAMTask::startPage()
         if (!current.receivedPageMetadata)
             current.firstResultIndex = firstIndex;
         current.receivedPageMetadata = true;
+        if (d->request.singlePage) {
+            if (!current.complete && (cursor.isEmpty() || current.visitedCursors.contains(cursor))) {
+                setError(1, QStringLiteral("MAM pagination returned an empty or repeated cursor"));
+                return;
+            }
+            current.nextCursor = current.complete ? QString() : cursor;
+            setSuccess();
+            return;
+        }
         if (d->request.rsmIndex >= 0 || current.complete
             || (d->request.maxMessages > 0 && current.fetched >= d->request.maxMessages)) {
             setSuccess();

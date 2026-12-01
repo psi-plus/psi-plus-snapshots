@@ -1,40 +1,29 @@
-cmake_minimum_required(VERSION 3.11.0)
+cmake_minimum_required(VERSION 3.19)
 
 set(IRIS_BUNDLED_QCA_GIT_REPOSITORY "https://github.com/psi-im/qca.git" CACHE STRING
     "Bundled QCA git repository")
-# Read the same lock used by CI; keep compatibility with CMake 3.11.
+# Read the same lock used by CI; use the native JSON reader.
 set(_iris_qca_lock_file "${CMAKE_CURRENT_LIST_DIR}/../../dependencies.lock.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_iris_qca_lock_file}")
-file(READ "${_iris_qca_lock_file}" _iris_qca_lock)
-string(REGEX MATCH "\"qca\"[ \t\r\n]*:[ \t\r\n]*\\{[^}]*\\}" _iris_qca_entry "${_iris_qca_lock}")
-string(REGEX MATCH "\"commit\"[ \t\r\n]*:[ \t\r\n]*\"([0-9a-f]+)\"" _iris_qca_match "${_iris_qca_entry}")
-set(_iris_qca_commit "${CMAKE_MATCH_1}")
+include("${CMAKE_CURRENT_LIST_DIR}/JsonGet.cmake")
+json_get(_iris_qca_commit "${_iris_qca_lock_file}" qca commit)
 string(LENGTH "${_iris_qca_commit}" _iris_qca_commit_length)
-if(NOT _iris_qca_commit_length EQUAL 40)
+if(NOT _iris_qca_commit_length EQUAL 40 OR NOT _iris_qca_commit MATCHES "^[0-9a-f]+$")
     message(FATAL_ERROR "dependencies.lock.json: QCA commit must be a full lowercase Git SHA")
 endif()
-# Keep the runtime/SDK minimum independent of the pinned build revision.
-string(REGEX MATCH "\"minimum_version\"[ \t\r\n]*:[ \t\r\n]*\"([^\"]*)\""
-    _iris_qca_min_match "${_iris_qca_entry}")
-set(IRIS_QCA_MIN_VERSION "${CMAKE_MATCH_1}")
+json_get(IRIS_QCA_MIN_VERSION "${_iris_qca_lock_file}" qca minimum_version)
 if(NOT IRIS_QCA_MIN_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
     message(FATAL_ERROR "dependencies.lock.json: QCA minimum_version must be a numeric X.Y.Z string")
 endif()
-# Windows WinCrypto/Schannel needs the newer QCA release. Unix platforms
-# continue accepting compatible system OpenSSL-based QCA 3 installations.
-string(REGEX MATCH "\"minimum_version_windows\"[ \t\r\n]*:" _iris_qca_windows_key "${_iris_qca_entry}")
-if(_iris_qca_windows_key)
-    string(REGEX MATCH "\"minimum_version_windows\"[ \t\r\n]*:[ \t\r\n]*\"([^\"]*)\"" _iris_qca_windows_min_match "${_iris_qca_entry}")
-    set(_iris_qca_windows_min "${CMAKE_MATCH_1}")
-    if(NOT _iris_qca_windows_min MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
-        message(FATAL_ERROR "dependencies.lock.json: QCA minimum_version_windows must be a numeric X.Y.Z string")
-    endif()
-    if(_iris_qca_windows_min VERSION_LESS IRIS_QCA_MIN_VERSION)
-        message(FATAL_ERROR "dependencies.lock.json: QCA minimum_version_windows cannot be lower than minimum_version")
-    endif()
-    if(WIN32)
-        set(IRIS_QCA_MIN_VERSION "${_iris_qca_windows_min}")
-    endif()
+# The lock schema includes the Windows baseline separately.
+json_get(_iris_qca_windows_min "${_iris_qca_lock_file}" qca minimum_version_windows)
+if(NOT _iris_qca_windows_min MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "dependencies.lock.json: QCA minimum_version_windows must be a numeric X.Y.Z string")
+endif()
+if(_iris_qca_windows_min VERSION_LESS IRIS_QCA_MIN_VERSION)
+    message(FATAL_ERROR "dependencies.lock.json: QCA minimum_version_windows cannot be lower than minimum_version")
+endif()
+if(WIN32)
+    set(IRIS_QCA_MIN_VERSION "${_iris_qca_windows_min}")
 endif()
 file(WRITE "${CMAKE_BINARY_DIR}/iris-qca-min-version.txt" "${IRIS_QCA_MIN_VERSION}\n")
 

@@ -87,6 +87,18 @@ public:
     // Returns one bounded page without moving the ordinary cursor.
     void getAtIndex(const Jid &with, int index, int pageSize, bool allowMUCArchives = true);
 
+    // One physical backward RSM page, retaining the same date and optional
+    // XEP-0431 text filters across requests. Empty before starts at the tail.
+    // The caller must discover fulltext support for the exact archive first.
+    void getBeforePage(const Jid &with, const QDateTime &from, const QDateTime &to, const QString &before,
+                       int pageSize, bool allowMUCArchives = true, const QString &fullText = {});
+    // Forward counterpart for detached context around an exact archive UID.
+    void getAfterPage(const Jid &with, const QDateTime &from, const QDateTime &to, const QString &after,
+                      int pageSize, bool allowMUCArchives = true, const QString &fullText = {});
+    // RSM continuation of the last successful physical page (even if it
+    // contained no usable messages). Empty on completion or unavailable.
+    QString nextCursor() const;
+
     void onGo() override;
     bool take(const QDomElement &) override;
 

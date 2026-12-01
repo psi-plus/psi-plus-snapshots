@@ -21,7 +21,9 @@ class DependencyLock(unittest.TestCase):
         module = self.root / 'cmake/modules/IrisQCA.cmake'
         module.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / 'cmake/modules/IrisQCA.cmake', module)
-        (self.root / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.11)
+        for name in ('JsonGet.cmake', 'json_get.py'):
+            shutil.copyfile(ROOT / 'cmake/modules' / name, module.parent / name)
+        (self.root / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.19)
 project(lock_test LANGUAGES C CXX)
 set(QT_DEFAULT_MAJOR_VERSION 6)
 set(IRIS_BUNDLED_QCA ON)
@@ -32,7 +34,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/selected-ref" "${IRIS_BUNDLED_QCA_GIT_TAG}")
 
     def lock(self, commit, minimum_version="3.0.10", tag="v3.0.10"):
         (self.root / 'dependencies.lock.json').write_text(
-            json.dumps({'qca': {'tag': tag, 'commit': commit, 'minimum_version': minimum_version}}))
+            json.dumps({'qca': {'tag': tag, 'commit': commit, 'minimum_version': minimum_version, 'minimum_version_windows': '3.1.2'}}))
 
     def configure(self, *args, success=True):
         result = subprocess.run(['cmake', '-S', str(self.root), '-B', str(self.build), *args],

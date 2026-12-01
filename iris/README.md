@@ -12,7 +12,7 @@ This library is licensed under the Lesser GNU General Public License. See the CO
 
 ## What do I need to be able to use it?
 
-Iris depends on Qt and QCA.
+Iris depends on Qt and [QCA3 (Qt Cryptographic Architecture 3)](https://psi-im.github.io/qca/), the provider-based C++ cryptography library for Qt. QCA3 supplies cryptographic operations, TLS/DTLS and SASL. Its DTLS and DTLS-SRTP support enables Iris to establish secure WebRTC-based peer-to-peer (P2P) connections using XMPP Jingle and ICE, including audio/video calls over SRTP and file transfers over SCTP/DTLS data channels. See the [QCA3 source and releases](https://github.com/psi-im/qca) for installation and provider details.
 
 `dependencies.lock.json` records the QCA release tag, its full Git commit SHA,
 and `qca.minimum_version` for runtime/SDK compatibility. The minimum remains

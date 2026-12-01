@@ -648,6 +648,86 @@ int main(int argc, char **argv)
     const auto loopPage2 = stream.sent.last();
     fin(c, loopPage2, QStringLiteral("alice@example.test"), QStringLiteral("same"), QStringLiteral("same"), false);
     require(!loop.success() && !loop.statusString().isEmpty(), "Repeated cursor caused an infinite loop");
+    // XEP-0431 is opt-in for the exact queried archive. A date-bounded
+    // page without the extension remains available for client-side search.
+    const auto start = QDateTime::fromString(QStringLiteral("2026-10-01T00:00:00Z"), Qt::ISODate);
+    const auto searchEnd = QDateTime::fromString(QStringLiteral("2026-10-31T00:00:00Z"), Qt::ISODate);
+    const auto term = QStringLiteral("one & two");
+    const auto peer = Jid(QStringLiteral("bob@example.test"));
+    const auto field = QStringLiteral("{urn:xmpp:fulltext:0}fulltext");
+    MAMTask unsupportedSearch(c.rootTask());
+    unsupportedSearch.getBeforePage(peer, start, searchEnd, {}, 10, false, term);
+    const int beforeSearch = stream.sent.size();
+    unsupportedSearch.go();
+    require(!unsupportedSearch.success() && stream.sent.size() == beforeSearch,
+            "Unadvertised fulltext search was sent");
+
+    Features searchFeatures;
+    searchFeatures.addFeature(QStringLiteral("urn:xmpp:fulltext:0"));
+    MAMTask search(c.rootTask()), ordinary(c.rootTask());
+    search.setArchiveFeatures(searchFeatures);
+    search.getBeforePage(peer, start, searchEnd, QStringLiteral("older-than"), 10, false, term);
+    search.go();
+    const auto searchIq = stream.sent.last();
+    require(hasField(searchIq, field) && !hasField(searchIq, QStringLiteral("withtext"))
+                && hasField(searchIq, QStringLiteral("with")) && hasField(searchIq, QStringLiteral("start"))
+                && hasField(searchIq, QStringLiteral("end")) && !hasField(searchIq, QStringLiteral("before-id"))
+                && rsm(searchIq).firstChildElement(QStringLiteral("before")).text() == QStringLiteral("older-than"),
+            "Search lost scope, date filters or RSM cursor");
+    const auto fields = searchIq.elementsByTagName(QStringLiteral("field"));
+    bool exactTerm = false;
+    for (int i = 0; i < fields.count(); ++i) {
+        const auto element = fields.at(i).toElement();
+        if (element.attribute(QStringLiteral("var")) == field)
+            exactTerm = element.firstChildElement(QStringLiteral("value")).text() == term;
+    }
+    require(exactTerm, "Search term was not encoded verbatim");
+
+    ordinary.getBeforePage(peer, start, searchEnd, {}, 10, false);
+    ordinary.go();
+    const auto ordinaryIq = stream.sent.last();
+    require(!hasField(ordinaryIq, field) && qid(ordinaryIq) != qid(searchIq),
+            "Ordinary query inherited the search filter or queryid");
+    result(c, searchIq, QStringLiteral("alice@example.test"), QStringLiteral("match"));
+    result(c, ordinaryIq, QStringLiteral("alice@example.test"), QStringLiteral("ordinary"));
+    const int beforeFin = stream.sent.size();
+    fin(c, searchIq, QStringLiteral("alice@example.test"), QStringLiteral("match"), QStringLiteral("match"), false);
+    require(search.success() && !search.isComplete() && search.nextCursor() == QStringLiteral("match")
+                && search.archive().size() == 1 && ordinary.archive().size() == 1
+                && ordinary.archive().first().attribute(QStringLiteral("id")) == QStringLiteral("ordinary")
+                && stream.sent.size() == beforeFin,
+            "Detached search continued automatically or contaminated concurrent query");
+    fin(c, ordinaryIq, QStringLiteral("alice@example.test"), QStringLiteral("ordinary"), QStringLiteral("ordinary"), true);
+    require(ordinary.success() && ordinary.nextCursor().isEmpty(), "Completed page has a continuation");
+
+    MAMTask emptyPage(c.rootTask());
+    emptyPage.getBeforePage(peer, start, searchEnd, QStringLiteral("old"), 10, false);
+    emptyPage.go();
+    fin(c, stream.sent.last(), QStringLiteral("alice@example.test"), QStringLiteral("older"), QStringLiteral("older"), false);
+    require(emptyPage.success() && emptyPage.archive().isEmpty() && emptyPage.nextCursor() == QStringLiteral("older"),
+            "Empty page with advancing cursor was lost");
+
+    MAMTask stalledSearch(c.rootTask());
+    stalledSearch.setArchiveFeatures(searchFeatures);
+    stalledSearch.getBeforePage(peer, start, searchEnd, QStringLiteral("same"), 10, false, term);
+    stalledSearch.go();
+    fin(c, stream.sent.last(), QStringLiteral("alice@example.test"), QStringLiteral("same"), QStringLiteral("same"), false);
+    require(!stalledSearch.success(), "Repeated detached cursor was accepted");
+
+    MAMTask forwardContext(c.rootTask());
+    forwardContext.getAfterPage(peer, start, searchEnd, QStringLiteral("match"), 10, false);
+    forwardContext.go();
+    const auto contextIq = stream.sent.last();
+    require(rsm(contextIq).firstChildElement(QStringLiteral("after")).text() == QStringLiteral("match")
+                && rsm(contextIq).firstChildElement(QStringLiteral("before")).isNull()
+                && !hasField(contextIq, field),
+            "Forward context did not use the unfiltered RSM cursor");
+    result(c, contextIq, QStringLiteral("alice@example.test"), QStringLiteral("next-one"));
+    result(c, contextIq, QStringLiteral("alice@example.test"), QStringLiteral("next-two"));
+    fin(c, contextIq, QStringLiteral("alice@example.test"), QStringLiteral("next-one"), QStringLiteral("next-two"), false);
+    require(forwardContext.success() && forwardContext.nextCursor() == QStringLiteral("next-two"),
+            "Forward context did not continue from the last result");
+
     c.pushMessage()->unsubscribeMessage(&observer);
     return 0;
 }

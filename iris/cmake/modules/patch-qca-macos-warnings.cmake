@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11)
+cmake_minimum_required(VERSION 3.19)
 
 if(NOT DEFINED QCA_SOURCE_DIR OR NOT IS_DIRECTORY "${QCA_SOURCE_DIR}")
     message(FATAL_ERROR "QCA source tree is unavailable for macOS warning fixes")

@@ -19,6 +19,8 @@ class JDnsSelection(unittest.TestCase):
             modules = root / "cmake/modules"
             modules.mkdir(parents=True)
             shutil.copy(ROOT / "cmake/modules/IrisJDns.cmake", modules)
+            for name in ("JsonGet.cmake", "json_get.py"):
+                shutil.copy(ROOT / "cmake/modules" / name, modules)
             lock = json.loads((ROOT / "dependencies.lock.json").read_text())
             if commit is not None:
                 lock["jdns"]["commit"] = commit

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10.0)
+cmake_minimum_required(VERSION 3.19)
 
 set(IRIS_USRSCTP_GIT_REPO "https://github.com/sctplab/usrsctp.git")
 set(IRIS_USRSCTP_GIT_TAG fd070e05a7474f38c7fecdf4d4b6005d2547ee00)

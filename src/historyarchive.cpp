@@ -1169,7 +1169,8 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
                 || incoming.value("psi:decryption-error").toBool();
             const bool savedPlaintext = merged.value("psi:decoded").toBool()
                 || (!merged.contains("psi:decoded") && !q.value(1).toString().isEmpty());
-            preserveProjection = failedReplay && savedPlaintext;
+            preserveProjection = (failedReplay && savedPlaintext)
+                || (merged.value("psi:mam-tombstone").toBool() && !incoming.value("psi:mam-tombstone").toBool());
             q.finish();
             // Archive connectivity and plaintext availability are independent.
             // Even an unverified live row can contain successfully decrypted
@@ -1181,6 +1182,7 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
                 // Replace known protocol fields, retaining extension/plugin data.
                 for (const auto &name : { "psi:message", "psi:events", "psi:html", "psi:ids", "psi:origin",
                                           "psi:encrypted", "psi:encryption-protocol", "psi:decoded", "psi:has-body",
+                                          "psi:moderation", "psi:mam-tombstone",
                                           "psi:decryption-error", "psi:decryption-not-for-device", "psi:protocol-only", "psi:media-refs", "psi:media-resources",
                                           "urn:xmpp:reference:0", "urn:xmpp:sfs:0", "jabber:x:oob" })
                     merged.remove(QLatin1String(name));
@@ -1244,7 +1246,8 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
         for (const auto eventId : std::as_const(stateEvents))
             if (!eventStored(eventId))
                 return fail();
-    if (page.checkpoint) {
+    // Detached search results share payloads, never unfiltered coverage.
+    if (!page.detached && page.checkpoint) {
         // Failed/unstable queries cannot leave an older reusable checkpoint behind.
         q.prepare("DELETE FROM archive_pages WHERE " + scope + " AND before_uid=:before AND page_size=:limit");
         bindKey(q, key);
@@ -1255,7 +1258,7 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
     }
     // The supplied cursor is the neighbour immediately after this result
     // page. Link it back as well, so new page offsets can follow the chain.
-    if (!before.isEmpty() && (!page.entries.isEmpty() || page.complete)) {
+    if (!page.detached && !before.isEmpty() && (!page.entries.isEmpty() || page.complete)) {
         const QString previous
             = reusable ? (page.entries.isEmpty() ? QStringLiteral("") : page.entries.last().uid) : QString();
         q.prepare("UPDATE archive_items SET previous_uid=:previous WHERE " + scope + " AND uid=:uid");
@@ -1273,7 +1276,7 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
         if (!q.exec())
             return fail();
     }
-    if (reusable) {
+    if (!page.detached && reusable) {
         if (!page.previous.isEmpty() && !page.entries.isEmpty()) {
             q.prepare("UPDATE archive_items SET next_uid=:next WHERE " + scope + " AND uid=:uid AND stable=1");
             bindKey(q, key);
@@ -1334,7 +1337,7 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
             }
         }
     }
-    if (page.requestIndex >= 0 && page.resultCount >= 0 && page.firstIndex >= 0) {
+    if (!page.detached && page.requestIndex >= 0 && page.resultCount >= 0 && page.firstIndex >= 0) {
         // Ordinal checkpoints belong to a count snapshot and must never share
         // the before-UID/tail key space. Payloads and internal links are shared.
         q.prepare("DELETE FROM archive_index_pages WHERE " + scope
@@ -1371,7 +1374,7 @@ bool storePage(QSqlDatabase db, const Key &key, const QString &before, int limit
             }
         }
     }
-    if (page.snapshot.observedAt.isValid() && !storeSnapshot(db, key, page.snapshot))
+    if (!page.detached && page.snapshot.observedAt.isValid() && !storeSnapshot(db, key, page.snapshot))
         return fail();
     if (!db.commit())
         return fail();

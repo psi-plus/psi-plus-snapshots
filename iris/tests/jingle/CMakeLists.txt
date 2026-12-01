@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 # This file is both a standalone CI project and the root Iris test subdirectory.
 # Keep the historical standalone entry point, but do not recursively add Iris

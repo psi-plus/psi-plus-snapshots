@@ -152,6 +152,52 @@ private slots:
         QVERIFY(!readSnapshot(db, key).observedAt.isValid());
         QCOMPARE(scalar("SELECT count(*) FROM events").toInt(), 2);
     }
+    void detachedSearchStoresPayloadsWithoutChangingArchiveCoverage()
+    {
+        QVERIFY(migrate(db));
+        auto timeline = page({ "one", "two", "three" }, true);
+        QVERIFY(storePage(db, key, "", 3, timeline));
+        const auto time = QDateTime::currentDateTimeUtc();
+        QVERIFY(storeSnapshot(db, key, { 99, "three", time, true }));
+
+        auto search = page({ "one", "three", "new-match" }, true);
+        search.detached = true;
+        // Even if the response supplies these values they describe the
+        // filtered result set, not the unfiltered archive.
+        search.resultCount = 3;
+        search.firstIndex = 0;
+        search.requestIndex = 0;
+        search.snapshot = { 3, "new-match", time.addSecs(1), true };
+        QVERIFY(storePage(db, key, "two", 3, search));
+        QCOMPARE(search.entries[0].eventId, timeline.entries[0].eventId);
+        QCOMPARE(search.entries[1].eventId, timeline.entries[2].eventId);
+        QVERIFY(search.entries[2].eventId > 0);
+        QCOMPARE(scalar("SELECT previous_uid FROM archive_items WHERE uid='two'").toString(), QString("one"));
+        QCOMPARE(scalar("SELECT next_uid FROM archive_items WHERE uid='one'").toString(), QString("two"));
+        QCOMPARE(scalar("SELECT previous_uid FROM archive_items WHERE uid='three'").toString(), QString("two"));
+        QVERIFY(scalar("SELECT previous_uid FROM archive_items WHERE uid='new-match'").isNull());
+        QVERIFY(scalar("SELECT next_uid FROM archive_items WHERE uid='new-match'").isNull());
+        QCOMPARE(scalar("SELECT history_state FROM events WHERE id="
+                        + QString::number(search.entries[2].eventId)).toInt(), int(Archived));
+        QCOMPARE(readSnapshot(db, key).resultCount, 99);
+        QCOMPARE(scalar("SELECT count(*) FROM archive_pages").toInt(), 1);
+        QCOMPARE(scalar("SELECT count(*) FROM archive_index_pages").toInt(), 0);
+        const auto cached = readPage(db, key, "", 3);
+        QVERIFY(cached.found && cached.complete);
+        QCOMPARE(cached.entries.size(), 3);
+        QCOMPARE(cached.entries[1].uid, QString("two"));
+
+        // An empty search is not a proof of an empty conversation.
+        auto empty = page({}, true);
+        empty.detached = true;
+        QVERIFY(storePage(db, key, "", 3, empty));
+        QCOMPARE(readPage(db, key, "", 3).entries.size(), 3);
+        // A later ordinary MAM request can reuse the canonical payload.
+        auto normal = page({ "new-match" });
+        QVERIFY(storePage(db, key, "", 1, normal));
+        QCOMPARE(normal.entries[0].eventId, search.entries[2].eventId);
+        QCOMPARE(scalar("SELECT count(*) FROM events").toInt(), 4);
+    }
     void migrationFromSparseSchemaKeepsBodiesAndCoverage()
     {
         QVERIFY(migrate(db));
@@ -951,6 +997,69 @@ private slots:
         QCOMPARE(flags(message.eventId), 0);
         QVERIFY(retract("correct-author", "room@example.org/Alice", "alice-1"));
         QCOMPARE(flags(message.eventId), int(MessageState::Retracted));
+    }
+
+    void moderatedRetractionRequiresRoomAuthorityAndAssignedId()
+    {
+        QVERIFY(migrate(db));
+        Key roomKey { key.account, "room@example.org", "room@example.org", true };
+        const auto retract = [&](const QString &uid, const QString &sender, const QString &target) {
+            auto p = page({});
+            auto e = effect(uid, "moderate", target, 2);
+            e.type = 9;
+            e.sender = sender;
+            auto extra = QJsonDocument::fromJson(e.extra.toUtf8()).object();
+            auto envelope = extra.value("psi:message").toObject();
+            envelope.insert("from", sender);
+            extra.insert("psi:message", envelope);
+            extra.insert("psi:occupant", QString());
+            e.extra = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+            p.entries.append(e);
+            return storePage(db, roomKey, uid + "-edge", 1, p);
+        };
+        auto original = page({ "archive-uid" });
+        auto &message = original.entries[0];
+        message.type = 9;
+        message.sender = "room@example.org/Alice";
+        auto extra = QJsonDocument::fromJson(message.extra.toUtf8()).object();
+        extra.insert("psi:origin", "origin-only");
+        extra.insert("psi:occupant", "alice-1");
+        extra.insert("psi:ids", QJsonArray { QJsonObject { { "by", "room@example.org" }, { "id", "room-id" } } });
+        message.extra = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+        QVERIFY(storePage(db, roomKey, "original-edge", 1, original));
+        QVERIFY(retract("forged", "room@example.org/Bob", "room-id"));
+        QCOMPARE(flags(message.eventId), 0);
+        QVERIFY(retract("wrong-target", "room@example.org", "origin-only"));
+        QCOMPARE(flags(message.eventId), 0);
+        QVERIFY(retract("correct", "room@example.org", "room-id"));
+        QCOMPARE(flags(message.eventId), int(MessageState::Retracted));
+    }
+
+    void moderatedArchiveTombstoneSurvivesReplayAndStateRebuild()
+    {
+        QVERIFY(migrate(db));
+        Key roomKey { key.account, "room@example.org", "room@example.org", true };
+        auto original = page({ "room-uid" });
+        original.entries[0].type = 9;
+        original.entries[0].sender = "room@example.org/Alice";
+        QVERIFY(storePage(db, roomKey, "edge", 1, original));
+        const auto id = original.entries[0].eventId;
+        auto tombstone = original;
+        auto &entry = tombstone.entries[0];
+        entry.body.clear();
+        auto extra = QJsonDocument::fromJson(entry.extra.toUtf8()).object();
+        extra.insert("psi:decoded", true);
+        extra.insert("psi:protocol-only", false);
+        extra.insert("psi:mam-tombstone", true);
+        extra.insert("psi:moderation", QJsonObject { { "kind", "tombstone" } });
+        entry.extra = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+        QVERIFY(storePage(db, roomKey, "edge", 1, tombstone));
+        QCOMPARE(entry.eventId, id);
+        QCOMPARE(flags(id), int(MessageState::Retracted));
+        QVERIFY(storePage(db, roomKey, "edge", 1, original));
+        QCOMPARE(flags(id), int(MessageState::Retracted));
+        QVERIFY(backfillMessageStates(db));
+        QCOMPARE(flags(id), int(MessageState::Retracted));
     }
 
     void failedReplayCannotEraseMaterializedMessageState()

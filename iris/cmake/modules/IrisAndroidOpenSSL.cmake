@@ -38,16 +38,11 @@ endif()
 
 set(_iris_android_openssl_include "${IRIS_ANDROID_OPENSSL_ROOT}/include")
 set(_iris_android_openssl_lib_dir "${IRIS_ANDROID_OPENSSL_ROOT}/${_iris_android_openssl_abi}")
-set(_iris_android_openssl_ssl "${_iris_android_openssl_lib_dir}/libssl.a")
-set(_iris_android_openssl_crypto "${_iris_android_openssl_lib_dir}/libcrypto.a")
 set(_iris_android_openssl_ssl_runtime "${_iris_android_openssl_lib_dir}/libssl_3.so")
 set(_iris_android_openssl_crypto_runtime "${_iris_android_openssl_lib_dir}/libcrypto_3.so")
 
 if(NOT EXISTS "${_iris_android_openssl_include}/openssl/opensslv.h")
     message(FATAL_ERROR "Android OpenSSL headers were not found under ${_iris_android_openssl_include}")
-endif()
-if(NOT EXISTS "${_iris_android_openssl_ssl}" OR NOT EXISTS "${_iris_android_openssl_crypto}")
-    message(FATAL_ERROR "Android OpenSSL bundle has no static libraries for ${_iris_android_openssl_abi}")
 endif()
 if(NOT EXISTS "${_iris_android_openssl_ssl_runtime}" OR NOT EXISTS "${_iris_android_openssl_crypto_runtime}")
     message(FATAL_ERROR "Android OpenSSL bundle has no libssl_3.so/libcrypto_3.so for ${_iris_android_openssl_abi}")
@@ -58,9 +53,9 @@ endif()
 # from the already selected per-ABI files instead.
 set(OPENSSL_ROOT_DIR "${IRIS_ANDROID_OPENSSL_ROOT}" CACHE PATH "OpenSSL root directory" FORCE)
 set(OPENSSL_INCLUDE_DIR "${_iris_android_openssl_include}" CACHE PATH "OpenSSL include directory" FORCE)
-set(OPENSSL_SSL_LIBRARY "${_iris_android_openssl_ssl}" CACHE FILEPATH "OpenSSL SSL library" FORCE)
-set(OPENSSL_CRYPTO_LIBRARY "${_iris_android_openssl_crypto}" CACHE FILEPATH "OpenSSL Crypto library" FORCE)
-set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "Prefer static OpenSSL libraries" FORCE)
+set(OPENSSL_SSL_LIBRARY "${_iris_android_openssl_ssl_runtime}" CACHE FILEPATH "OpenSSL SSL library" FORCE)
+set(OPENSSL_CRYPTO_LIBRARY "${_iris_android_openssl_crypto_runtime}" CACHE FILEPATH "OpenSSL Crypto library" FORCE)
+set(OPENSSL_USE_STATIC_LIBS OFF CACHE BOOL "Prefer static OpenSSL libraries" FORCE)
 set(OPENSSL_CRYPTO_LIBRARIES "${OPENSSL_CRYPTO_LIBRARY}")
 set(OPENSSL_SSL_LIBRARIES "${OPENSSL_SSL_LIBRARY};${OPENSSL_CRYPTO_LIBRARY}")
 set(OPENSSL_LIBRARIES "${OPENSSL_SSL_LIBRARIES}")
@@ -68,13 +63,13 @@ set(OpenSSL_FOUND TRUE)
 set(OPENSSL_FOUND TRUE)
 
 if(NOT TARGET OpenSSL::Crypto)
-    add_library(OpenSSL::Crypto STATIC IMPORTED GLOBAL)
+    add_library(OpenSSL::Crypto SHARED IMPORTED GLOBAL)
     set_target_properties(OpenSSL::Crypto PROPERTIES
         IMPORTED_LOCATION "${OPENSSL_CRYPTO_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${OPENSSL_INCLUDE_DIR}")
 endif()
 if(NOT TARGET OpenSSL::SSL)
-    add_library(OpenSSL::SSL STATIC IMPORTED GLOBAL)
+    add_library(OpenSSL::SSL SHARED IMPORTED GLOBAL)
     set_target_properties(OpenSSL::SSL PROPERTIES
         IMPORTED_LOCATION "${OPENSSL_SSL_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${OPENSSL_INCLUDE_DIR}"

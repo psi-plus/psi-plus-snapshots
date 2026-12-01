@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11.0)
+cmake_minimum_required(VERSION 3.19)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/IrisVersion.cmake")
 
