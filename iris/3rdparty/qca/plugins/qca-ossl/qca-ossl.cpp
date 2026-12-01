@@ -29,6 +29,7 @@
 #include "rsakey.h"
 #include "tlscontext.h"
 #include "utils.h"
+#include "../modp_groups.h"
 
 #include <QDebug>
 #include <QElapsedTimer>
@@ -43,6 +44,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <cstdint>
 
 #include <openssl/err.h>
 #include <openssl/opensslv.h>
@@ -65,6 +68,10 @@
 
 #ifndef RSA_F_RSA_OSSL_PRIVATE_DECRYPT
 #define RSA_F_RSA_OSSL_PRIVATE_DECRYPT RSA_F_RSA_EAY_PRIVATE_DECRYPT
+#endif
+
+#ifdef QCA_OSSL_PORTABLE_ARGON2ID
+#include "../portable/argon2id/portable_argon2id.h"
 #endif
 
 using namespace QCA;
@@ -505,6 +512,79 @@ public:
 };
 #endif // LIBRESSL_VERSION_NUMBER
 
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_ARGON2)
+static bool supportsArgon2id()
+{
+    // An unavailable algorithm must not pollute the caller's error queue.
+    const bool marked = ERR_set_mark() == 1;
+    EVP_KDF *kdf = EVP_KDF_fetch(nullptr, "ARGON2ID", nullptr);
+    const bool available = kdf != nullptr;
+    EVP_KDF_free(kdf);
+    if (marked)
+        ERR_pop_to_mark();
+    else
+        ERR_clear_error();
+    return available;
+}
+
+class opensslArgon2idContext : public Argon2idContext
+{
+public:
+    explicit opensslArgon2idContext(Provider *p)
+        : Argon2idContext(p)
+    {
+    }
+
+    Provider::Context *clone() const override
+    {
+        return new opensslArgon2idContext(*this);
+    }
+
+    SymmetricKey makeKey(const SecureArray          &password,
+                         const InitializationVector &salt,
+                         unsigned int                keyLength,
+                         unsigned int                memoryKiB,
+                         unsigned int                passes,
+                         unsigned int                lanes) override
+    {
+        if (!validParameters(salt, keyLength, memoryKiB, passes, lanes))
+            return {};
+
+        std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)> kdf(
+            EVP_KDF_fetch(nullptr, "ARGON2ID", nullptr), EVP_KDF_free);
+        if (!kdf)
+            return {};
+        std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> ctx(
+            EVP_KDF_CTX_new(kdf.get()), EVP_KDF_CTX_free);
+        if (!ctx)
+            return {};
+
+        uint32_t memory = memoryKiB, iterations = passes, parallelism = lanes, version = 0x13;
+        // Keep lane count exact. Avoid changing the process-wide OpenSSL
+        // thread pool configuration; all lanes can be evaluated serially.
+        uint32_t threads = 1, earlyClean = 1;
+        char emptyPassword = 0;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD,
+                password.isEmpty() ? &emptyPassword : const_cast<char *>(password.constData()), size_t(password.size())),
+            OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT,
+                const_cast<char *>(salt.constData()), size_t(salt.size())),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &iterations),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST, &memory),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_LANES, &parallelism),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &threads),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_VERSION, &version),
+            OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_EARLY_CLEAN, &earlyClean),
+            OSSL_PARAM_construct_end()
+        };
+        SecureArray out(int(keyLength), char(0));
+        if (EVP_KDF_derive(ctx.get(), reinterpret_cast<unsigned char *>(out.data()), size_t(out.size()), params) != 1)
+            return {};
+        return SymmetricKey(out);
+    }
+};
+#endif
+
 class opensslHMACContext : public MACContext
 {
     Q_OBJECT
@@ -712,53 +792,6 @@ private:
 //----------------------------------------------------------------------------
 // MyDLGroup
 //----------------------------------------------------------------------------
-// clang-format off
-// IETF primes from Botan
-static const char *IETF_1024_PRIME =
-    "FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1"
-    "29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD"
-    "EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245"
-    "E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED"
-    "EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE65381"
-    "FFFFFFFF FFFFFFFF";
-
-static const char *IETF_2048_PRIME =
-    "FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1"
-    "29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD"
-    "EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245"
-    "E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED"
-    "EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D"
-    "C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F"
-    "83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D"
-    "670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B"
-    "E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9"
-    "DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510"
-    "15728E5A 8AACAA68 FFFFFFFF FFFFFFFF";
-
-static const char *IETF_4096_PRIME =
-    "FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1"
-    "29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD"
-    "EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245"
-    "E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED"
-    "EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D"
-    "C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F"
-    "83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D"
-    "670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B"
-    "E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9"
-    "DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510"
-    "15728E5A 8AAAC42D AD33170D 04507A33 A85521AB DF1CBA64"
-    "ECFB8504 58DBEF0A 8AEA7157 5D060C7D B3970F85 A6E1E4C7"
-    "ABF5AE8C DB0933D7 1E8C94E0 4A25619D CEE3D226 1AD2EE6B"
-    "F12FFA06 D98A0864 D8760273 3EC86A64 521F2B18 177B200C"
-    "BBE11757 7A615D6C 770988C0 BAD946E2 08E24FA0 74E5AB31"
-    "43DB5BFC E0FD108E 4B82D120 A9210801 1A723C12 A787E6D7"
-    "88719A10 BDBA5B26 99C32718 6AF4E23C 1A946834 B6150BDA"
-    "2583E9CA 2AD44CE8 DBBBC2DB 04DE8EF9 2E8EFC14 1FBECAA6"
-    "287C5947 4E6BC05D 99B2964F A090C3A2 233BA186 515BE7ED"
-    "1F612970 CEE2D7AF B81BDD76 2170481C D0069127 D5B05AA9"
-    "93B4EA98 8D8FDDC1 86FFB7DC 90A6C08F 4DF435C9 34063199"
-    "FFFFFFFF FFFFFFFF";
-// clang-format on
 
 #ifndef OPENSSL_FIPS
 // JCE DSA-512 parameters derived using FIPS 186-2.
@@ -906,15 +939,19 @@ public:
 #endif
 
         case IETF_1024:
-            ok = get_dlgroup(decode(IETF_1024_PRIME), 2, &params);
+            ok = get_dlgroup(QcaInternal::modpGroup(IETF_1024).p(), 2, &params);
+            break;
+
+        case IETF_1536:
+            ok = get_dlgroup(QcaInternal::modpGroup(IETF_1536).p(), 2, &params);
             break;
 
         case IETF_2048:
-            ok = get_dlgroup(decode(IETF_2048_PRIME), 2, &params);
+            ok = get_dlgroup(QcaInternal::modpGroup(IETF_2048).p(), 2, &params);
             break;
 
         case IETF_4096:
-            ok = get_dlgroup(decode(IETF_4096_PRIME), 2, &params);
+            ok = get_dlgroup(QcaInternal::modpGroup(IETF_4096).p(), 2, &params);
             break;
 
         default:
@@ -969,6 +1006,7 @@ public:
         list += DSA_1024;
 #endif
         list += IETF_1024;
+        list += IETF_1536;
         list += IETF_2048;
         list += IETF_4096;
         return list;
@@ -1191,7 +1229,7 @@ public:
                 sk_X509_pop_free(ca, X509_free);
             return ErrorDecode;
         }
-        pk->k = k;
+        pk->setKey(k);
         *priv = pk;
 
         QList<CertContext *> certs;
@@ -1294,7 +1332,6 @@ public:
     STACK_OF(X509) * other_certs;
     BIO       *bi;
     int        flags;
-    PKCS7     *p7;
     bool       ok;
     QByteArray out, sig;
 
@@ -1303,6 +1340,8 @@ public:
         , ok(false)
     {
     }
+
+    ~MyMessageContextThread() override { wait(); }
 
 protected:
     static int ssl_error_callback(const char *message, size_t len, void *user_data)
@@ -1320,7 +1359,8 @@ protected:
         X509          *cx = cc->item.cert;
         EVP_PKEY      *kx = kc->get_pkey();
 
-        p7 = PKCS7_sign(cx, kx, other_certs, bi, flags);
+        const std::unique_ptr<PKCS7, decltype(&PKCS7_free)> p7(
+            PKCS7_sign(cx, kx, other_certs, bi, flags), PKCS7_free);
 
         BIO_free(bi);
         sk_X509_pop_free(other_certs, X509_free);
@@ -1330,16 +1370,16 @@ protected:
             BIO *bo;
 
             // BIO *bo = BIO_new(BIO_s_mem());
-            // i2d_PKCS7_bio(bo, p7);
-            // PEM_write_bio_PKCS7(bo, p7);
+            // i2d_PKCS7_bio(bo, p7.get());
+            // PEM_write_bio_PKCS7(bo, p7.get());
             // SecureArray buf = bio2buf(bo);
             // printf("[%s]\n", buf.data());
 
             bo = BIO_new(BIO_s_mem());
             if (format == SecureMessage::Binary)
-                i2d_PKCS7_bio(bo, p7);
+                i2d_PKCS7_bio(bo, p7.get());
             else // Ascii
-                PEM_write_bio_PKCS7(bo, p7);
+                PEM_write_bio_PKCS7(bo, p7.get());
 
             if (SecureMessage::Detached == signMode)
                 sig = bio2ba(bo);
@@ -1392,6 +1432,7 @@ public:
 
     ~MyMessageContext() override
     {
+        delete thread;
     }
 
     Provider::Context *clone() const override
@@ -1497,7 +1538,7 @@ public:
                 // make a new private key object to hold it
                 MyPKeyContext *pk = new MyPKeyContext(provider());
                 PKeyBase      *k  = pk->pkeyToBase(pkey, true); // does an EVP_PKEY_free()
-                pk->k             = k;
+                pk->setKey(k);
                 key.change(pk);
             }
 
@@ -1593,19 +1634,17 @@ public:
         } else if (op == Verify) {
             // TODO: support non-detached sigs
 
-            BIO *out = BIO_new(BIO_s_mem());
-            BIO *bi  = BIO_new(BIO_s_mem());
+            BIO *bi = BIO_new(BIO_s_mem());
             if (false == sig.isEmpty()) {
                 // We have detached signature
                 BIO_write(bi, sig.data(), sig.size());
             } else {
                 BIO_write(bi, in.data(), in.size());
             }
-            PKCS7 *p7;
-            if (format == SecureMessage::Binary)
-                p7 = d2i_PKCS7_bio(bi, nullptr);
-            else // Ascii
-                p7 = PEM_read_bio_PKCS7(bi, nullptr, passphrase_cb, nullptr);
+            const std::unique_ptr<PKCS7, decltype(&PKCS7_free)> p7(
+                format == SecureMessage::Binary ? d2i_PKCS7_bio(bi, nullptr)
+                                                : PEM_read_bio_PKCS7(bi, nullptr, passphrase_cb, nullptr),
+                PKCS7_free);
             BIO_free(bi);
 
             if (!p7) {
@@ -1616,18 +1655,19 @@ public:
             }
 
             // intermediates/signers that may not be in the blob
-            STACK_OF(X509) *other_certs       = sk_X509_new_null();
+            const auto freeCerts = [](STACK_OF(X509) *certs) { sk_X509_pop_free(certs, X509_free); };
+            const std::unique_ptr<STACK_OF(X509), decltype(freeCerts)> other_certs(sk_X509_new_null(), freeCerts);
             QList<Certificate> untrusted_list = cms->untrustedCerts.certificates();
             const QList<CRL>   untrusted_crls = cms->untrustedCerts.crls(); // we'll use the crls later
             for (int n = 0; n < untrusted_list.count(); ++n) {
                 X509 *x = static_cast<MyCertContext *>(untrusted_list[n].context())->item.cert;
                 X509_up_ref(x);
-                sk_X509_push(other_certs, x);
+                sk_X509_push(other_certs.get(), x);
             }
 
             // get the possible message signers
             QList<Certificate> signers;
-            STACK_OF(X509) *xs = PKCS7_get0_signers(p7, other_certs, 0);
+            STACK_OF(X509) *xs = PKCS7_get0_signers(p7.get(), other_certs.get(), 0);
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
@@ -1642,7 +1682,7 @@ public:
 
             // get the rest of the certificates lying around
             QList<Certificate> others;
-            xs = get_pk7_certs(p7); // don't free
+            xs = get_pk7_certs(p7.get()); // don't free
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
@@ -1670,7 +1710,7 @@ public:
 
             signerChain = chain;
 
-            X509_STORE              *store     = X509_STORE_new();
+            const std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store(X509_STORE_new(), X509_STORE_free);
             const QList<Certificate> cert_list = cms->trustedCerts.certificates();
             QList<CRL>               crl_list  = cms->trustedCerts.crls();
             for (int n = 0; n < cert_list.count(); ++n) {
@@ -1678,13 +1718,13 @@ public:
                 const MyCertContext *cc = static_cast<const MyCertContext *>(cert_list[n].context());
                 X509                *x  = cc->item.cert;
                 // CRYPTO_add(&x->references, 1, CRYPTO_LOCK_X509);
-                X509_STORE_add_cert(store, x);
+                X509_STORE_add_cert(store.get(), x);
             }
             for (int n = 0; n < crl_list.count(); ++n) {
                 const MyCRLContext *cc = static_cast<const MyCRLContext *>(crl_list[n].context());
                 X509_CRL           *x  = cc->item.crl;
                 // CRYPTO_add(&x->references, 1, CRYPTO_LOCK_X509_CRL);
-                X509_STORE_add_crl(store, x);
+                X509_STORE_add_crl(store.get(), x);
             }
             // add these crls also
             crl_list = untrusted_crls;
@@ -1692,7 +1732,7 @@ public:
                 const MyCRLContext *cc = static_cast<const MyCRLContext *>(crl_list[n].context());
                 X509_CRL           *x  = cc->item.crl;
                 // CRYPTO_add(&x->references, 1, CRYPTO_LOCK_X509_CRL);
-                X509_STORE_add_crl(store, x);
+                X509_STORE_add_crl(store.get(), x);
             }
 
             int ret;
@@ -1700,17 +1740,15 @@ public:
                 // Detached signMode
                 bi = BIO_new(BIO_s_mem());
                 BIO_write(bi, in.data(), in.size());
-                ret = PKCS7_verify(p7, other_certs, store, bi, nullptr, 0);
+                ret = PKCS7_verify(p7.get(), other_certs.get(), store.get(), bi, nullptr, 0);
                 BIO_free(bi);
             } else {
-                ret = PKCS7_verify(p7, other_certs, store, nullptr, out, 0);
+                const std::unique_ptr<BIO, decltype(&BIO_free)> verified(BIO_new(BIO_s_mem()), BIO_free);
+                ret = PKCS7_verify(p7.get(), other_certs.get(), store.get(), nullptr, verified.get(), 0);
                 // qDebug() << "Verify: " << ret;
             }
             // if(!ret)
             //    ERR_print_errors_fp(stdout);
-            sk_X509_pop_free(other_certs, X509_free);
-            X509_STORE_free(store);
-            PKCS7_free(p7);
 
             ver_ret = ret;
             // TODO
@@ -1743,8 +1781,10 @@ public:
                 BIO *bo  = BIO_new(BIO_s_mem());
                 int  ret = PKCS7_decrypt(p7, kx, cx, bo, 0);
                 PKCS7_free(p7);
-                if (!ret)
+                if (!ret) {
+                    BIO_free(bo);
                     continue;
+                }
 
                 ok  = true;
                 out = bio2ba(bo);
@@ -2226,6 +2266,9 @@ class opensslProvider : public Provider
 {
 public:
     bool openssl_initted;
+#ifdef OPENSSL_VERSION_MAJOR
+    OSSL_PROVIDER *legacyProvider = nullptr;
+#endif
 
     opensslProvider()
     {
@@ -2233,9 +2276,8 @@ public:
 // OPENSSL_VERSION_MAJOR is only defined in openssl3
 #ifdef OPENSSL_VERSION_MAJOR
         /* Load the legacy providers into the default (NULL) library context */
-        if (OSSL_PROVIDER_try_load(nullptr, "legacy", 1)) {
-            s_legacyProviderAvailable = true;
-        }
+        legacyProvider = OSSL_PROVIDER_try_load(nullptr, "legacy", 1);
+        s_legacyProviderAvailable = legacyProvider != nullptr;
 #else
         s_legacyProviderAvailable = true;
 #endif
@@ -2257,16 +2299,12 @@ public:
 
     ~opensslProvider() override
     {
-        // FIXME: ?  for now we never deinit, in case other libs/code
-        //   are using openssl
-        /*if(!openssl_initted)
-            return;
-        // todo: any other shutdown?
-        EVP_cleanup();
-        //ENGINE_cleanup();
-        CRYPTO_cleanup_all_ex_data();
-        ERR_remove_state(0);
-        ERR_free_strings();*/
+#ifdef OPENSSL_VERSION_MAJOR
+        // Release only the reference acquired by this provider. Do not
+        // shut down the process-wide OpenSSL library.
+        if (legacyProvider)
+            OSSL_PROVIDER_unload(legacyProvider);
+#endif
     }
 
     int qcaVersion() const override
@@ -2316,6 +2354,12 @@ public:
 #ifndef LIBRESSL_VERSION_NUMBER
         list += QStringLiteral("hkdf(sha256)");
 #endif // LIBRESSL_VERSION_NUMBER
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_ARGON2)
+        if (supportsArgon2id())
+            list += QStringLiteral("argon2id");
+#elif defined(QCA_OSSL_PORTABLE_ARGON2ID)
+        list += QStringLiteral("argon2id");
+#endif
         list += QStringLiteral("pkey");
 #ifdef EVP_PKEY_ED25519
         list += QStringLiteral("ed25519");
@@ -2412,6 +2456,13 @@ public:
         else if (type == QLatin1String("hkdf(sha256)"))
             return new opensslHkdfContext(this, type);
 #endif // LIBRESSL_VERSION_NUMBER
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_ARGON2)
+        else if (type == QLatin1String("argon2id"))
+            return supportsArgon2id() ? new opensslArgon2idContext(this) : nullptr;
+#elif defined(QCA_OSSL_PORTABLE_ARGON2ID)
+        else if (type == QLatin1String("argon2id"))
+            return QcaPortable::createArgon2idContext(this);
+#endif
         else if (type == QLatin1String("hmac(md5)"))
             return new opensslHMACContext(EVP_md5(), this, type);
         else if (type == QLatin1String("hmac(sha1)"))
@@ -2597,13 +2648,24 @@ public:
 class qca_ossl : public QObject, public QCAPlugin
 {
     Q_OBJECT
+#ifndef QCA_OSSL_NO_QT_PLUGIN
     Q_PLUGIN_METADATA(IID QCA_PLUGIN_IID)
     Q_INTERFACES(QCAPlugin)
+#endif
 public:
     Provider *createProvider() override
     {
         return new opensslProvider;
     }
 };
+
+// Static consumers cannot use the Qt plugin loader. They link this factory
+// and register the provider with QCA::insertProvider(). This file is also
+// compiled for qca-ossl-provider without Q_PLUGIN_METADATA, so its object
+// does not carry a second .qtmetadata section into the consumer.
+extern "C" Q_DECL_EXPORT QCA::Provider *qca_ossl_create_provider()
+{
+    return new opensslProvider;
+}
 
 #include "qca-ossl.moc"
