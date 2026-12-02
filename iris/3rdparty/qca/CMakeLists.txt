@@ -7,7 +7,7 @@ if(NOT CMAKE_INSTALL_PREFIX)
 endif()
 
 # The cmake min. version should be set before calling project(...) too
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/QcaVersion.cmake")
 
@@ -19,7 +19,7 @@ set(QCA_LIB_MAJOR_VERSION "${PROJECT_VERSION_MAJOR}")
 set(QCA_LIB_MINOR_VERSION "${PROJECT_VERSION_MINOR}")
 set(QCA_LIB_PATCH_VERSION "${PROJECT_VERSION_PATCH}")
 
-# cmake_minimum_required(3.16) selects CMP0042 NEW. Keep QCA's
+# cmake_minimum_required(3.19) selects CMP0042 NEW. Keep QCA's
 # explicit no-@rpath installation preference without selecting the
 # deprecated (and CMake 4-removed) OLD policy behavior.
 set(CMAKE_MACOSX_RPATH OFF)
@@ -39,6 +39,7 @@ option(BUILD_TESTS "Create test" ${_qca_build_tests_default})
 option(BUILD_TOOLS "Compile mozcerts and qcatool" ${_qca_build_tools_default})
 set(BUILD_PLUGINS "${_qca_build_plugins_default}" CACHE STRING
     "Plugins for building (also possible values: none, all and auto)")
+option(BUILD_OSSL_STATIC_PROVIDER "Build qca-ossl-provider for static QCA consumers" ON)
 # BUILD_SHARED_LIBS is cmake variable. Need to change default value.
 option(BUILD_SHARED_LIBS "Build shared library" ON)
 option(DEVELOPER_MODE "Special developer mode" OFF)
@@ -104,6 +105,8 @@ if(NOT BUILD_SHARED_LIBS OR QT_IS_STATIC)
   set(STATIC_PLUGINS ON)
   add_definitions(-DQT_STATICPLUGIN -DQCA_STATIC)
   set(PLUGIN_TYPE "STATIC")
+  # Static QCA may be linked into a shared library.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 else()
   set(PLUGIN_TYPE "MODULE")
 endif()
@@ -449,6 +452,17 @@ if(STATIC_PLUGINS)
   endforeach(PLUGIN IN LISTS PLUGINS)
 endif()
 
+option(QCA_ANDROID_NATIVE_TEST "Build the Android native crypto smoke-test APK" OFF)
+if(QCA_ANDROID_NATIVE_TEST)
+  if(NOT ANDROID OR NOT BUILD_WITH_QT6 OR NOT STATIC_PLUGINS OR NOT WITH_android_PLUGIN_INTERNAL)
+    message(FATAL_ERROR "Android native test requires Qt6 and static qca-android")
+  endif()
+  if(NOT Qt6_VERSION VERSION_GREATER_EQUAL 6.8)
+    message(FATAL_ERROR "Android native test APK requires Qt 6.8 or later")
+  endif()
+  add_subdirectory(unittest/androidnative)
+endif()
+
 if(BUILD_TESTS)
   enable_testing()
   add_subdirectory(unittest)
@@ -470,6 +484,10 @@ if(DOXYGEN_FOUND)
 endif()
 
 include(CMakePackageConfigHelpers)
+set(QCA_CONFIG_NEEDS_THREADS OFF)
+if(NOT BUILD_SHARED_LIBS AND NOT WIN32)
+  set(QCA_CONFIG_NEEDS_THREADS ON)
+endif()
 configure_package_config_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/QcaConfig.cmake.in"
   "${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/${QCA_CONFIG_NAME_BASE}/${QCA_CONFIG_NAME_BASE}Config.cmake"

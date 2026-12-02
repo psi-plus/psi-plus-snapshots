@@ -10,7 +10,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -185,13 +184,22 @@ endif()
         header.parent.mkdir(parents=True)
         header.write_text('int iris(void);\n')
 
-        action = (ROOT / '.github/actions/build-iris-deb/action.yml').read_text()
-        step = action.split('  - name: Build split deb packages\n', 1)[1]
-        step = step.split('  - name: Install package smoke test\n', 1)[0]
-        script = textwrap.dedent(step.split('    run: |\n', 1)[1])
-        script = script.replace('${{ inputs.version }}', '1.1.2')
-        result = subprocess.run(['bash', '-c', script], cwd=self.root,
-                                capture_output=True, text=True, timeout=30)
+        (self.build / 'iris-version.txt').write_text('1.1.2\n')
+        # Exercise the real script without touching the source or needing Qt.
+        debian = self.root / 'debian'
+        debian.mkdir()
+        changelog = debian / 'changelog'
+        changelog.write_text('sentinel changelog\n')
+        control = debian / 'control'
+        control.write_text('sentinel control\n')
+        result = subprocess.run(['bash', str(ROOT / 'admin/debbuild.sh'),
+                                 '--source', str(self.root), '--build-dir', str(self.build),
+                                 '--stage', str(self.root / 'stage'), '--output', str(self.root / 'debs')],
+                                cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertEqual(changelog.read_text(), 'sentinel changelog\n')
+        self.assertEqual(control.read_text(), 'sentinel control\n')
+        self.assertFalse((self.root / '.version').exists())
+        self.assertEqual(list(self.build.glob('package.*')), [])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         debs = list((self.root / 'debs').glob('*.deb'))
         self.assertEqual(len(debs), 2)

@@ -31,6 +31,33 @@ available; system QCA selection is unchanged. Existing build trees with a cached
 Git ref keep that ref; use `cmake -U IRIS_BUNDLED_QCA_GIT_TAG ...` once to adopt
 the lock default.
 
+## Local Debian / Ubuntu packages
+
+From a checkout, run:
+
+```sh
+./admin/debbuild.sh
+```
+
+The script detects the native distribution from `/etc/os-release`, uses Qt 6
+and installed QCA3, and writes the runtime and development packages to
+`build-deb-<distribution>/debs/`. Ubuntu 24.04/26.04 and Debian 13 are the
+CI packaging profiles; other Debian/Ubuntu versions work only when their
+required dependencies are available. For another distribution, build in a
+matching container. Use `--help` for options.
+
+Install QCA3 development/runtime packages for your distribution first if
+they are not available through APT. With `--install-deps`, the script can
+install its dependencies from the configured APT repositories (using sudo).
+By default, it neither installs dependencies nor installs the resulting
+packages. The normal Iris CMake version mechanism is used, or pass
+`--version 1.6.2` explicitly. Neither the version file nor Debian changelog
+or control files in the source tree are modified. JDNS is bundled statically
+from the locked revision so the generated packages do not need a separate
+QJDns package.
+
+CI invokes this same script after installing its locked QCA packages.
+
 ## JDNS 3 DNS support
 
 JDNS 3 is enabled by default on desktop and Linux, and required on Android.

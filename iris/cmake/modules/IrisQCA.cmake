@@ -127,6 +127,7 @@ if(IRIS_BUNDLED_QCA)
     set(QCA_BUILD_OPTIONS
         -DBUILD_SHARED_LIBS=OFF
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DBUILD_OSSL_STATIC_PROVIDER=ON
         -DBUILD_PLUGINS=${_iris_qca_crypto_plugin}
         -DLOAD_SHARED_PLUGINS=OFF
         -DBUILD_TESTS=OFF
@@ -207,7 +208,8 @@ if(IRIS_BUNDLED_QCA)
     if(WIN32)
         set_property(TARGET Qca3::Qca APPEND PROPERTY INTERFACE_LINK_LIBRARIES bcrypt ncrypt secur32)
     else()
-        set_property(TARGET Qca3::Qca APPEND PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::Crypto OpenSSL::SSL)
+        find_package(Threads REQUIRED)
+        set_property(TARGET Qca3::Qca APPEND PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::Crypto OpenSSL::SSL Threads::Threads)
     endif()
     if(WIN32 OR USE_MXE)
         set_property(TARGET Qca3::Qca APPEND PROPERTY INTERFACE_LINK_LIBRARIES crypt32 ws2_32)

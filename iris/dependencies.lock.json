@@ -5,8 +5,8 @@
     "minimum_version": "3.1.1"
   },
   "qca": {
-    "tag": "v3.3.0",
-    "commit": "05f03c7864aa58c1feed8658803ccec0796632ef",
+    "tag": "v3.4.0",
+    "commit": "af26977c71d21c112addcb891422793654a6ba27",
     "minimum_version": "3.0.10",
     "minimum_version_windows": "3.1.2"
   }
