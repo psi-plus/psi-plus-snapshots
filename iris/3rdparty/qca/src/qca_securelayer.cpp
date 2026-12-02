@@ -398,7 +398,7 @@ public:
             peerCert     = CertificateChain();
             peerValidity = ErrorValidityUnknown;
             hostMismatch = false;
-            errorCode    = TLS::ErrorNone;
+            errorCode    = (TLS::Error)-1;
 
             in.clear();
             to_net.clear();
@@ -1550,7 +1550,7 @@ public:
 
         if (mode >= ResetSessionAndData) {
             mech      = QString();
-            errorCode = SASL::ErrorNone;
+            errorCode = (SASL::Error)-1;
 
             in.clear();
             to_net.clear();

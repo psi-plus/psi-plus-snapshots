@@ -22,7 +22,7 @@
 
 #pragma once
 
-#include "keyutils.h"
+#include "qca_tools.h"
 
 #include <openssl/evp.h>
 
@@ -30,27 +30,37 @@ using namespace QCA;
 
 namespace opensslQCAPlugin {
 
-// State of a streaming digest signature (or RSA raw signature), not a key owner.
-class DigestSignature
+// note: this class squelches processing errors, since QCA doesn't care about them
+class EVPKey
 {
 public:
-    void        clear();
-    void        startSign(EVP_PKEY *key, const EVP_MD *type);
+    enum State
+    {
+        Idle,
+        SignActive,
+        SignError,
+        VerifyActive,
+        VerifyError
+    };
+    EVP_PKEY   *pkey;
+    EVP_MD_CTX *mdctx;
+    State       state;
+    bool        raw_type;
+    SecureArray raw;
+
+    EVPKey();
+    EVPKey(const EVPKey &from);
+    EVPKey &operator=(const EVPKey &from) = delete;
+    ~EVPKey();
+
+    void        reset();
+    void        startSign(const EVP_MD *type);
     void        startSignError();
-    void        startVerify(EVP_PKEY *key, const EVP_MD *type);
+    void        startVerify(const EVP_MD *type);
     void        startVerifyError();
     void        update(const MemoryRegion &in);
-    SecureArray endSign(EVP_PKEY *key);
-    bool        endVerify(EVP_PKEY *key, const SecureArray &sig);
-
-private:
-    enum State { Idle, SignActive, SignError, VerifyActive, VerifyError };
-    bool ensureDigestContext();
-
-    MdCtxPtr    mdctx_;
-    State       state = Idle;
-    bool        raw_type = false;
-    SecureArray raw;
+    SecureArray endSign();
+    bool        endVerify(const SecureArray &sig);
 };
 
 }

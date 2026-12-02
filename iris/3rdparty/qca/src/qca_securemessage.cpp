@@ -311,7 +311,6 @@ public:
 
         if (mode >= ResetAll) {
             bundleSigner = true;
-            smime        = true;
             format       = SecureMessage::Binary;
             to.clear();
             from.clear();

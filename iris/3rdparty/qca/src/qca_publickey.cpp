@@ -1066,8 +1066,6 @@ QByteArray PrivateKey::signMessage(const MemoryRegion &a, SignatureAlgorithm alg
 
 SymmetricKey PrivateKey::deriveKey(const PublicKey &theirs)
 {
-    if (isNull() || theirs.isNull())
-        return {};
     const PKeyContext *theirContext = static_cast<const PKeyContext *>(theirs.context());
     return static_cast<PKeyContext *>(context())->key()->deriveKey(*(theirContext->key()));
 }

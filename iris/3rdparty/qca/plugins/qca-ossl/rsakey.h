@@ -22,8 +22,7 @@
 
 #pragma once
 
-#include "keycontext.h"
-#include "digestsignature.h"
+#include "evpkey.h"
 #include "qcaprovider.h"
 
 #include <openssl/rsa.h>
@@ -31,14 +30,27 @@
 using namespace QCA;
 namespace opensslQCAPlugin {
 
-class RSAKey final : public KeyContext<RSAKey, RSAContext, PKey::RSA>
+class RSAKeyMaker;
+class RSAKey : public RSAContext
 {
-    using Base = KeyContext<RSAKey, RSAContext, PKey::RSA>;
-    friend Base;
-
+    Q_OBJECT
 public:
-    using Base::Base;
-    RSAKey(const RSAKey &from) : Base(from) {}
+    EVPKey       evp;
+    RSAKeyMaker *keymaker;
+    bool         wasBlocking;
+    bool         sec;
+
+    RSAKey(Provider *p);
+    RSAKey(const RSAKey &from);
+    ~RSAKey() override;
+
+    Provider::Context *clone() const override;
+    bool               isNull() const override;
+    PKey::Type         type() const override;
+    bool               isPrivate() const override;
+    bool               canExport() const override;
+    void               convertToPublic() override;
+    int                bits() const override;
     int                maximumEncryptSize(EncryptionAlgorithm alg) const override;
     SecureArray        encrypt(const SecureArray &in, EncryptionAlgorithm alg) override;
     bool               decrypt(const SecureArray &in, SecureArray *out, EncryptionAlgorithm alg) override;
@@ -61,10 +73,8 @@ public:
     BigInteger q() const override;
     BigInteger d() const override;
 
-private:
-    EVP_PKEY *publicKey() const;
-    void clearOperation() { signature_.clear(); }
-    DigestSignature signature_;
+private Q_SLOTS:
+    void km_finished();
 };
 
 }

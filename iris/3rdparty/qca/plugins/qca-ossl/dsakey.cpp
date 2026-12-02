@@ -241,9 +241,102 @@ static EVP_PKEY *generateDsaKey(const DLGroup &domain)
 //----------------------------------------------------------------------------
 // DSAKey
 //----------------------------------------------------------------------------
-EVP_PKEY *DSAKey::publicKey() const
+class DSAKeyMaker : public QThread
 {
-    return dsaPublicKey(domain(), y());
+    Q_OBJECT
+public:
+    DLGroup   domain;
+    EVP_PKEY *result;
+
+    DSAKeyMaker(const DLGroup &_domain, QObject *parent = nullptr)
+        : QThread(parent)
+        , domain(_domain)
+        , result(nullptr)
+    {
+    }
+
+    ~DSAKeyMaker() override
+    {
+        wait();
+        EVP_PKEY_free(result);
+    }
+
+    void run() override
+    {
+        result = generateDsaKey(domain);
+    }
+
+    EVP_PKEY *takeResult()
+    {
+        EVP_PKEY *pkey = result;
+        result         = nullptr;
+        return pkey;
+    }
+};
+
+DSAKey::DSAKey(Provider *p)
+    : DSAContext(p)
+{
+    keymaker = nullptr;
+    sec      = false;
+}
+
+DSAKey::DSAKey(const DSAKey &from)
+    : DSAContext(from.provider())
+    , evp(from.evp)
+{
+    keymaker = nullptr;
+    sec      = from.sec;
+}
+
+DSAKey::~DSAKey()
+{
+    delete keymaker;
+}
+
+Provider::Context *DSAKey::clone() const
+{
+    return new DSAKey(*this);
+}
+
+bool DSAKey::isNull() const
+{
+    return !evp.pkey;
+}
+
+PKey::Type DSAKey::type() const
+{
+    return PKey::DSA;
+}
+
+bool DSAKey::isPrivate() const
+{
+    return sec;
+}
+
+bool DSAKey::canExport() const
+{
+    return true;
+}
+
+void DSAKey::convertToPublic()
+{
+    clearRaw();
+    if (!sec)
+        return;
+
+    EVP_PKEY *publicKey = dsaPublicKey(domain(), y());
+    if (!publicKey)
+        return;
+
+    evp.reset();
+    evp.pkey = publicKey;
+    sec      = false;
+}
+
+int DSAKey::bits() const
+{
+    return EVP_PKEY_bits(evp.pkey);
 }
 
 void DSAKey::clearRaw()
@@ -266,21 +359,21 @@ void DSAKey::startSign(SignatureAlgorithm alg, SignatureFormat format)
     // OpenSSL native format is DER, so transform otherwise.
     transformsig = format != DERSequence;
     if (alg == SignatureAlgorithm {SignatureScheme::DSA, SignatureDigest::None}) {
-        signature_.startSignError();
-        rawOperation = isPrivate() && rawDomainSupported() ? RawOperation::Sign : RawOperation::Invalid;
+        evp.startSignError();
+        rawOperation = sec && rawDomainSupported() ? RawOperation::Sign : RawOperation::Invalid;
         return;
     }
     if (alg.scheme != SignatureScheme::DSA || alg.digest == SignatureDigest::None) {
-        signature_.startSignError();
+        evp.startSignError();
         return;
     }
 
     const EVP_MD *md = signatureDigestToEvp(alg.digest, s_legacyProviderAvailable);
     if (!md) {
-        signature_.startSignError();
+        evp.startSignError();
         return;
     }
-    signature_.startSign(pkey(), md);
+    evp.startSign(md);
 }
 
 void DSAKey::startVerify(SignatureAlgorithm alg, SignatureFormat format)
@@ -289,27 +382,27 @@ void DSAKey::startVerify(SignatureAlgorithm alg, SignatureFormat format)
     // OpenSSL native format is DER, so transform otherwise.
     transformsig = format != DERSequence;
     if (alg == SignatureAlgorithm {SignatureScheme::DSA, SignatureDigest::None}) {
-        signature_.startVerifyError();
+        evp.startVerifyError();
         rawOperation = rawDomainSupported() ? RawOperation::Verify : RawOperation::Invalid;
         return;
     }
     if (alg.scheme != SignatureScheme::DSA || alg.digest == SignatureDigest::None) {
-        signature_.startVerifyError();
+        evp.startVerifyError();
         return;
     }
 
     const EVP_MD *md = signatureDigestToEvp(alg.digest, s_legacyProviderAvailable);
     if (!md) {
-        signature_.startVerifyError();
+        evp.startVerifyError();
         return;
     }
-    signature_.startVerify(pkey(), md);
+    evp.startVerify(md);
 }
 
 void DSAKey::update(const MemoryRegion &in)
 {
     if (rawOperation == RawOperation::None) {
-        signature_.update(in);
+        evp.update(in);
         return;
     }
     if (rawOperation == RawOperation::Invalid)
@@ -326,14 +419,14 @@ QByteArray DSAKey::endSign()
 {
     SecureArray output;
     if (rawOperation == RawOperation::None) {
-        output = signature_.endSign(pkey());
+        output = evp.endSign();
     } else if (rawOperation == RawOperation::Sign && rawInput.size() == 20) {
-        PkeyCtxPtr context(newPkeyContext(pkey()));
+        PkeyCtxPtr context(newPkeyContext(evp.pkey));
         // SHA-1 describes the input width only. EVP_PKEY_sign signs the
         // supplied representative directly, unlike EVP_DigestSign.
         if (context && EVP_PKEY_sign_init(context.get()) > 0
             && EVP_PKEY_CTX_set_signature_md(context.get(), EVP_sha1()) > 0) {
-            const int maximum = EVP_PKEY_size(pkey());
+            const int maximum = EVP_PKEY_size(evp.pkey);
             if (maximum > 0) {
                 output.resize(maximum);
                 size_t written = size_t(maximum);
@@ -355,9 +448,9 @@ bool DSAKey::endVerify(const QByteArray &sig)
     const SecureArray input = transformsig ? dsasig_raw_to_der(sig) : SecureArray(sig);
     bool valid = false;
     if (rawOperation == RawOperation::None) {
-        valid = signature_.endVerify(pkey(), input);
+        valid = evp.endVerify(input);
     } else if (rawOperation == RawOperation::Verify && rawInput.size() == 20 && !input.isEmpty()) {
-        PkeyCtxPtr context(newPkeyContext(pkey()));
+        PkeyCtxPtr context(newPkeyContext(evp.pkey));
         valid = context && EVP_PKEY_verify_init(context.get()) > 0
             && EVP_PKEY_CTX_set_signature_md(context.get(), EVP_sha1()) > 0
             && EVP_PKEY_verify(context.get(), reinterpret_cast<const unsigned char *>(input.constData()),
@@ -370,27 +463,49 @@ bool DSAKey::endVerify(const QByteArray &sig)
 
 void DSAKey::createPrivate(const DLGroup &domain, bool block)
 {
-    generateKey([domain] { return generateDsaKey(domain); }, block);
+    clearRaw();
+    evp.reset();
+    sec = false;
+
+    keymaker    = new DSAKeyMaker(domain, !block ? this : nullptr);
+    wasBlocking = block;
+    if (block) {
+        keymaker->run();
+        km_finished();
+    } else {
+        connect(keymaker, &DSAKeyMaker::finished, this, &DSAKey::km_finished);
+        keymaker->start();
+    }
 }
 
 void DSAKey::createPrivate(const DLGroup &domain, const BigInteger &y, const BigInteger &x)
 {
-    setKey(dsaPrivateKey(domain, y, x), true);
+    clearRaw();
+    evp.reset();
+    sec = false;
+
+    evp.pkey = dsaPrivateKey(domain, y, x);
+    if (evp.pkey)
+        sec = true;
 }
 
 void DSAKey::createPublic(const DLGroup &domain, const BigInteger &y)
 {
-    setKey(dsaPublicKey(domain, y), false);
+    clearRaw();
+    evp.reset();
+    sec = false;
+
+    evp.pkey = dsaPublicKey(domain, y);
 }
 
 DLGroup DSAKey::domain() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return DLGroup(pkeyBnParameter(pkey(), OSSL_PKEY_PARAM_FFC_P),
-                   pkeyBnParameter(pkey(), OSSL_PKEY_PARAM_FFC_Q),
-                   pkeyBnParameter(pkey(), OSSL_PKEY_PARAM_FFC_G));
+    return DLGroup(pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_P),
+                   pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_Q),
+                   pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_G));
 #else
-    const DSA    *dsa = EVP_PKEY_get0_DSA(pkey());
+    const DSA    *dsa = EVP_PKEY_get0_DSA(evp.pkey);
     const BIGNUM *p   = nullptr;
     const BIGNUM *q   = nullptr;
     const BIGNUM *g   = nullptr;
@@ -402,9 +517,9 @@ DLGroup DSAKey::domain() const
 BigInteger DSAKey::y() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(pkey(), OSSL_PKEY_PARAM_PUB_KEY);
+    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_PUB_KEY);
 #else
-    const DSA    *dsa       = EVP_PKEY_get0_DSA(pkey());
+    const DSA    *dsa       = EVP_PKEY_get0_DSA(evp.pkey);
     const BIGNUM *publicKey = nullptr;
     DSA_get0_key(dsa, &publicKey, nullptr);
     return bn2bi(publicKey);
@@ -414,15 +529,33 @@ BigInteger DSAKey::y() const
 BigInteger DSAKey::x() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(pkey(), OSSL_PKEY_PARAM_PRIV_KEY, true);
+    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_PRIV_KEY, true);
 #else
-    const DSA    *dsa        = EVP_PKEY_get0_DSA(pkey());
+    const DSA    *dsa        = EVP_PKEY_get0_DSA(evp.pkey);
     const BIGNUM *privateKey = nullptr;
     DSA_get0_key(dsa, nullptr, &privateKey);
     return bn2bi(privateKey);
 #endif
 }
 
+void DSAKey::km_finished()
+{
+    EVP_PKEY *pkey = keymaker->takeResult();
+    if (wasBlocking)
+        delete keymaker;
+    else
+        keymaker->deleteLater();
+    keymaker = nullptr;
+
+    if (pkey) {
+        evp.pkey = pkey;
+        sec      = true;
+    }
+
+    if (!wasBlocking)
+        emit finished();
+}
 
 } // namespace opensslQCAPlugin
 
+#include "dsakey.moc"

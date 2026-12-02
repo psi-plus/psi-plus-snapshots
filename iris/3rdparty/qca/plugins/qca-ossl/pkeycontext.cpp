@@ -30,90 +30,94 @@
 
 #include <openssl/err.h>
 #include <openssl/pkcs12.h>
-#include <openssl/buffer.h>
-#include <openssl/crypto.h>
-
-#include <cstring>
-#include <limits>
 
 namespace opensslQCAPlugin {
 
-namespace {
-
-using BioPtr = std::unique_ptr<BIO, decltype(&BIO_free)>;
-using Pkcs8Ptr = std::unique_ptr<PKCS8_PRIV_KEY_INFO, decltype(&PKCS8_PRIV_KEY_INFO_free)>;
-using X509SigPtr = std::unique_ptr<X509_SIG, decltype(&X509_SIG_free)>;
-
-// A read-only memory BIO borrows the input for the duration of the call.
-BioPtr inputBio(const char *data, qint64 size)
+EVP_PKEY *qca_d2i_PKCS8PrivateKey(const SecureArray &in, EVP_PKEY **x, pem_password_cb *cb, void *u)
 {
-    return BioPtr(size > 0 && size <= std::numeric_limits<int>::max()
-                      ? BIO_new_mem_buf(data, int(size)) : nullptr, BIO_free);
-}
+    PKCS8_PRIV_KEY_INFO *p8inf;
 
-struct PrivateBioDeleter
-{
-    void operator()(BIO *bio) const
-    {
-        if (bio) {
-            BUF_MEM *buffer = nullptr;
-            BIO_get_mem_ptr(bio, &buffer);
-            if (buffer && buffer->data)
-                OPENSSL_cleanse(buffer->data, buffer->max);
-            BIO_free(bio);
+    // first try unencrypted form
+    BIO *bi = BIO_new(BIO_s_mem());
+    BIO_write(bi, in.data(), in.size());
+    p8inf = d2i_PKCS8_PRIV_KEY_INFO_bio(bi, nullptr);
+    BIO_free(bi);
+    if (!p8inf) {
+        X509_SIG *p8;
+
+        // now try encrypted form
+        bi = BIO_new(BIO_s_mem());
+        BIO_write(bi, in.data(), in.size());
+        p8 = d2i_PKCS8_bio(bi, nullptr);
+        BIO_free(bi);
+        if (!p8)
+            return nullptr;
+
+        // get passphrase
+        char psbuf[PEM_BUFSIZE];
+        int  klen;
+        if (cb)
+            klen = cb(psbuf, PEM_BUFSIZE, 0, u);
+        else
+            klen = PEM_def_callback(psbuf, PEM_BUFSIZE, 0, u);
+        if (klen <= 0) {
+            PEMerr(PEM_F_D2I_PKCS8PRIVATEKEY_BIO, PEM_R_BAD_PASSWORD_READ);
+            X509_SIG_free(p8);
+            return nullptr;
         }
+
+        // decrypt it
+        p8inf = PKCS8_decrypt(p8, psbuf, klen);
+        X509_SIG_free(p8);
+        if (!p8inf)
+            return nullptr;
     }
-};
 
-using PrivateBioPtr = std::unique_ptr<BIO, PrivateBioDeleter>;
-
-EVP_PKEY *readPrivateDER(BIO *bio, const SecureArray &passphrase)
-{
-    // Accept both unencrypted PrivateKeyInfo and encrypted PKCS#8, as before.
-    Pkcs8Ptr info(d2i_PKCS8_PRIV_KEY_INFO_bio(bio, nullptr), PKCS8_PRIV_KEY_INFO_free);
-    if (!info) {
-        if (BIO_reset(bio) != 1)
-            return nullptr;
-        X509SigPtr encrypted(d2i_PKCS8_bio(bio, nullptr), X509_SIG_free);
-        if (!encrypted)
-            return nullptr;
-
-        SecureArray password(PEM_BUFSIZE);
-        const int length = passphrase.isEmpty()
-            ? passphrase_cb(password.data(), password.size(), 0, nullptr)
-            : PEM_def_callback(password.data(), password.size(), 0,
-                               const_cast<char *>(passphrase.constData()));
-        if (length <= 0)
-            return nullptr;
-        info.reset(PKCS8_decrypt(encrypted.get(), password.constData(), length));
+    EVP_PKEY *ret = EVP_PKCS82PKEY(p8inf);
+    PKCS8_PRIV_KEY_INFO_free(p8inf);
+    if (!ret)
+        return nullptr;
+    if (x) {
+        if (*x)
+            EVP_PKEY_free(*x);
+        *x = ret;
     }
-    return info ? EVP_PKCS82PKEY(info.get()) : nullptr;
+    return ret;
 }
 
-const EVP_CIPHER *pbeCipher(PBEAlgorithm pbe)
+static SecureArray bio2buf(BIO *b)
 {
-    switch (pbe) {
-    case PBES2_TripleDES_SHA1: return EVP_des_ede3_cbc();
-    case PBES2_DES_SHA1: return EVP_des_cbc();
-    default: return nullptr;
+    SecureArray buf;
+    while (true) {
+        SecureArray block(1024);
+        int         ret = BIO_read(b, block.data(), block.size());
+        if (ret <= 0)
+            break;
+        block.resize(ret);
+        buf.append(block);
+        if (ret != 1024)
+            break;
     }
+    BIO_free(b);
+    return buf;
 }
-
-} // namespace
 
 MyPKeyContext::MyPKeyContext(Provider *p)
     : PKeyContext(p)
 {
+    k = nullptr;
 }
 
-MyPKeyContext::~MyPKeyContext() = default;
+MyPKeyContext::~MyPKeyContext()
+{
+    delete k;
+}
 
 Provider::Context *MyPKeyContext::clone() const
 {
-    auto c = std::make_unique<MyPKeyContext>(provider());
-    if (k)
-        c->setKey(static_cast<PKeyBase *>(k->clone()));
-    return c.release();
+    MyPKeyContext *c = new MyPKeyContext(*this);
+    c->k             = (PKeyBase *)k->clone();
+    return c;
 }
 
 QList<PKey::Type> MyPKeyContext::supportedTypes() const
@@ -149,18 +153,17 @@ QList<PBEAlgorithm> MyPKeyContext::supportedPBEAlgorithms() const
 
 PKeyBase *MyPKeyContext::key()
 {
-    return k.get();
+    return k;
 }
 
 const PKeyBase *MyPKeyContext::key() const
 {
-    return k.get();
+    return k;
 }
 
 void MyPKeyContext::setKey(PKeyBase *key)
 {
-    if (key != k.get())
-        k.reset(key);
+    k = key;
 }
 
 bool MyPKeyContext::importKey(const PKeyBase *key)
@@ -171,160 +174,225 @@ bool MyPKeyContext::importKey(const PKeyBase *key)
 
 EVP_PKEY *MyPKeyContext::get_pkey() const
 {
-    if (!k)
-        return nullptr;
     PKey::Type t = k->type();
     if (t == PKey::RSA)
-        return static_cast<RSAKey *>(k.get())->pkey();
+        return static_cast<RSAKey *>(k)->evp.pkey;
     else if (t == PKey::DSA)
-        return static_cast<DSAKey *>(k.get())->pkey();
+        return static_cast<DSAKey *>(k)->evp.pkey;
 #ifdef EVP_PKEY_ED25519
     else if (t == PKey::Ed25519)
-        return static_cast<Ed25519Key *>(k.get())->pkey();
+        return static_cast<Ed25519Key *>(k)->pkey();
 #endif
-    else if (t == PKey::DH)
-        return static_cast<DHKey *>(k.get())->pkey();
-    return nullptr;
+    else
+        return static_cast<DHKey *>(k)->evp.pkey;
 }
 
 PKeyBase *MyPKeyContext::pkeyToBase(EVP_PKEY *pkey, bool sec) const
 {
-    PkeyPtr owned(pkey);
-    if (!owned)
-        return nullptr;
-    const int type = EVP_PKEY_type(EVP_PKEY_id(owned.get()));
-    if (type == EVP_PKEY_RSA)
-        return new RSAKey(provider(), owned.release(), sec);
-    if (type == EVP_PKEY_DSA)
-        return new DSAKey(provider(), owned.release(), sec);
-    if (type == EVP_PKEY_DH)
-        return new DHKey(provider(), owned.release(), sec);
+    PKeyBase *nk        = nullptr;
+    int       pkey_type = EVP_PKEY_type(EVP_PKEY_id(pkey));
+    if (pkey_type == EVP_PKEY_RSA) {
+        RSAKey *c   = new RSAKey(provider());
+        c->evp.pkey = pkey;
+        c->sec      = sec;
+        nk          = c;
+    } else if (pkey_type == EVP_PKEY_DSA) {
+        DSAKey *c   = new DSAKey(provider());
+        c->evp.pkey = pkey;
+        c->sec      = sec;
+        nk          = c;
+    } else if (pkey_type == EVP_PKEY_DH) {
+        DHKey *c    = new DHKey(provider());
+        c->evp.pkey = pkey;
+        c->sec      = sec;
+        nk          = c;
 #ifdef EVP_PKEY_ED25519
-    if (type == EVP_PKEY_ED25519)
-        return new Ed25519Key(provider(), owned.release(), sec);
+    } else if (pkey_type == EVP_PKEY_ED25519) {
+        nk = new Ed25519Key(provider(), pkey, sec);
 #endif
-    return nullptr;
-}
-
-EVP_PKEY *MyPKeyContext::exportableKey() const
-{
-    EVP_PKEY *pkey = get_pkey();
-    // Preserve the provider's existing DH serialization policy.
-    return pkey && EVP_PKEY_type(EVP_PKEY_id(pkey)) != EVP_PKEY_DH ? pkey : nullptr;
-}
-
-QByteArray MyPKeyContext::serializePublic(bool pem) const
-{
-    EVP_PKEY *pkey = exportableKey();
-    if (!pkey)
-        return {};
-
-    BioPtr bio(BIO_new(BIO_s_mem()), BIO_free);
-    if (!bio || (pem ? PEM_write_bio_PUBKEY(bio.get(), pkey)
-                     : i2d_PUBKEY_bio(bio.get(), pkey)) != 1)
-        return {};
-    char *data = nullptr;
-    const auto size = BIO_get_mem_data(bio.get(), &data);
-    if (size <= 0 || size > std::numeric_limits<int>::max() || !data)
-        return {};
-    return QByteArray(data, int(size));
-}
-
-SecureArray MyPKeyContext::serializePrivate(bool pem, const SecureArray &passphrase, PBEAlgorithm pbe) const
-{
-    EVP_PKEY *pkey = exportableKey();
-    const EVP_CIPHER *cipher = pbeCipher(pbe);
-    if (!pkey || !cipher)
-        return {};
-
-    PrivateBioPtr bio(BIO_new(BIO_s_mem()));
-    if (!bio)
-        return {};
-    if (passphrase.isEmpty())
-        cipher = nullptr;
-    // Preserve the existing OpenSSL default password callback semantics.
-    void *password = passphrase.isEmpty() ? nullptr : const_cast<char *>(passphrase.constData());
-    const int written = pem
-        ? PEM_write_bio_PKCS8PrivateKey(bio.get(), pkey, cipher, nullptr, 0, nullptr, password)
-        : i2d_PKCS8PrivateKey_bio(bio.get(), pkey, cipher, nullptr, 0, nullptr, password);
-    if (written != 1)
-        return {};
-
-    char *data = nullptr;
-    const auto size = BIO_get_mem_data(bio.get(), &data);
-    if (size <= 0 || size > std::numeric_limits<int>::max() || !data)
-        return {};
-    SecureArray result(int(size), char(0));
-    std::memcpy(result.data(), data, size_t(size));
-    return result;
-}
-
-ConvertResult MyPKeyContext::deserialize(const char *data, qint64 size, bool pem, bool secret,
-                                         const SecureArray &passphrase)
-{
-    k.reset();
-    auto bio = inputBio(data, size);
-    if (!bio)
-        return ErrorDecode;
-
-    EVP_PKEY *pkey = nullptr;
-    if (!secret) {
-        pkey = pem ? PEM_read_bio_PUBKEY(bio.get(), nullptr, passphrase_cb, nullptr)
-                   : d2i_PUBKEY_bio(bio.get(), nullptr);
-    } else if (pem) {
-        pkey = passphrase.isEmpty()
-            ? PEM_read_bio_PrivateKey(bio.get(), nullptr, passphrase_cb, nullptr)
-            : PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, const_cast<char *>(passphrase.constData()));
     } else {
-        pkey = readPrivateDER(bio.get(), passphrase);
+        EVP_PKEY_free(pkey);
     }
-    k.reset(pkeyToBase(pkey, secret));
-    return k ? ConvertGood : ErrorDecode;
+    return nk;
 }
 
 QByteArray MyPKeyContext::publicToDER() const
 {
-    return serializePublic(false);
+    EVP_PKEY *pkey = get_pkey();
+
+    int pkey_type = EVP_PKEY_type(EVP_PKEY_id(pkey));
+
+    // OpenSSL does not have DH import/export support
+    if (pkey_type == EVP_PKEY_DH)
+        return QByteArray();
+
+    BIO *bo = BIO_new(BIO_s_mem());
+    i2d_PUBKEY_bio(bo, pkey);
+    const QByteArray buf = bio2ba(bo);
+    return buf;
 }
 
 QString MyPKeyContext::publicToPEM() const
 {
-    return QString::fromLatin1(serializePublic(true));
+    EVP_PKEY *pkey = get_pkey();
+
+    int pkey_type = EVP_PKEY_type(EVP_PKEY_id(pkey));
+
+    // OpenSSL does not have DH import/export support
+    if (pkey_type == EVP_PKEY_DH)
+        return QString();
+
+    BIO *bo = BIO_new(BIO_s_mem());
+    PEM_write_bio_PUBKEY(bo, pkey);
+    const QByteArray buf = bio2ba(bo);
+    return QString::fromLatin1(buf);
 }
 
 ConvertResult MyPKeyContext::publicFromDER(const QByteArray &in)
 {
-    return deserialize(in.constData(), in.size(), false, false);
+    delete k;
+    k = nullptr;
+
+    BIO *bi = BIO_new(BIO_s_mem());
+    BIO_write(bi, in.data(), in.size());
+    EVP_PKEY *pkey = d2i_PUBKEY_bio(bi, nullptr);
+    BIO_free(bi);
+
+    if (!pkey)
+        return ErrorDecode;
+
+    k = pkeyToBase(pkey, false);
+    if (k)
+        return ConvertGood;
+    else
+        return ErrorDecode;
 }
 
 ConvertResult MyPKeyContext::publicFromPEM(const QString &s)
 {
-    const auto in = s.toLatin1();
-    return deserialize(in.constData(), in.size(), true, false);
+    delete k;
+    k = nullptr;
+
+    const QByteArray in = s.toLatin1();
+    BIO             *bi = BIO_new(BIO_s_mem());
+    BIO_write(bi, in.data(), in.size());
+    EVP_PKEY *pkey = PEM_read_bio_PUBKEY(bi, nullptr, passphrase_cb, nullptr);
+    BIO_free(bi);
+
+    if (!pkey)
+        return ErrorDecode;
+
+    k = pkeyToBase(pkey, false);
+    if (k)
+        return ConvertGood;
+    else
+        return ErrorDecode;
 }
 
 SecureArray MyPKeyContext::privateToDER(const SecureArray &passphrase, PBEAlgorithm pbe) const
 {
-    return serializePrivate(false, passphrase, pbe);
+    // if(pbe == PBEDefault)
+    //    pbe = PBES2_TripleDES_SHA1;
+
+    const EVP_CIPHER *cipher = nullptr;
+    if (pbe == PBES2_TripleDES_SHA1)
+        cipher = EVP_des_ede3_cbc();
+    else if (pbe == PBES2_DES_SHA1)
+        cipher = EVP_des_cbc();
+
+    if (!cipher)
+        return SecureArray();
+
+    EVP_PKEY *pkey      = get_pkey();
+    int       pkey_type = EVP_PKEY_type(EVP_PKEY_id(pkey));
+
+    // OpenSSL does not have DH import/export support
+    if (pkey_type == EVP_PKEY_DH)
+        return SecureArray();
+
+    BIO *bo = BIO_new(BIO_s_mem());
+    if (!passphrase.isEmpty())
+        i2d_PKCS8PrivateKey_bio(bo, pkey, cipher, nullptr, 0, nullptr, (void *)passphrase.data());
+    else
+        i2d_PKCS8PrivateKey_bio(bo, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+    SecureArray buf = bio2buf(bo);
+    return buf;
 }
 
 QString MyPKeyContext::privateToPEM(const SecureArray &passphrase, PBEAlgorithm pbe) const
 {
-    const auto bytes = serializePrivate(true, passphrase, pbe);
-    return QString::fromLatin1(bytes.constData(), bytes.size());
+    // if(pbe == PBEDefault)
+    //    pbe = PBES2_TripleDES_SHA1;
+
+    const EVP_CIPHER *cipher = nullptr;
+    if (pbe == PBES2_TripleDES_SHA1)
+        cipher = EVP_des_ede3_cbc();
+    else if (pbe == PBES2_DES_SHA1)
+        cipher = EVP_des_cbc();
+
+    if (!cipher)
+        return QString();
+
+    EVP_PKEY *pkey      = get_pkey();
+    int       pkey_type = EVP_PKEY_type(EVP_PKEY_id(pkey));
+
+    // OpenSSL does not have DH import/export support
+    if (pkey_type == EVP_PKEY_DH)
+        return QString();
+
+    BIO *bo = BIO_new(BIO_s_mem());
+    if (!passphrase.isEmpty())
+        PEM_write_bio_PKCS8PrivateKey(bo, pkey, cipher, nullptr, 0, nullptr, (void *)passphrase.data());
+    else
+        PEM_write_bio_PKCS8PrivateKey(bo, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+    SecureArray buf = bio2buf(bo);
+    return QString::fromLatin1(buf.toByteArray());
 }
 
 ConvertResult MyPKeyContext::privateFromDER(const SecureArray &in, const SecureArray &passphrase)
 {
-    return deserialize(in.constData(), in.size(), false, true, passphrase);
+    delete k;
+    k = nullptr;
+
+    EVP_PKEY *pkey;
+    if (!passphrase.isEmpty())
+        pkey = qca_d2i_PKCS8PrivateKey(in, nullptr, nullptr, (void *)passphrase.data());
+    else
+        pkey = qca_d2i_PKCS8PrivateKey(in, nullptr, passphrase_cb, nullptr);
+
+    if (!pkey)
+        return ErrorDecode;
+
+    k = pkeyToBase(pkey, true);
+    if (k)
+        return ConvertGood;
+    else
+        return ErrorDecode;
 }
 
 ConvertResult MyPKeyContext::privateFromPEM(const QString &s, const SecureArray &passphrase)
 {
-    auto in = s.toLatin1();
-    const auto result = deserialize(in.constData(), in.size(), true, true, passphrase);
-    OPENSSL_cleanse(in.data(), size_t(in.size()));
-    return result;
+    delete k;
+    k = nullptr;
+
+    const QByteArray in = s.toLatin1();
+    BIO             *bi = BIO_new(BIO_s_mem());
+    BIO_write(bi, in.data(), in.size());
+    EVP_PKEY *pkey;
+    if (!passphrase.isEmpty())
+        pkey = PEM_read_bio_PrivateKey(bi, nullptr, nullptr, (void *)passphrase.data());
+    else
+        pkey = PEM_read_bio_PrivateKey(bi, nullptr, passphrase_cb, nullptr);
+    BIO_free(bi);
+
+    if (!pkey)
+        return ErrorDecode;
+
+    k = pkeyToBase(pkey, true);
+    if (k)
+        return ConvertGood;
+    else
+        return ErrorDecode;
 }
 
-} // namespace opensslQCAPlugin
+}

@@ -12,7 +12,6 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
   enable_plugin("ossl")
 
   include(CheckSymbolExists)
-  include(CheckCXXSourceCompiles)
   include(CMakePushCheckState)
 
   cmake_push_check_state(RESET)
@@ -41,15 +40,6 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
   openssl_evp_detect(EVP_sha3_512 SHA3_512)
   openssl_evp_detect(EVP_blake2b512 BLAKE2B_512)
 
-  check_cxx_source_compiles("
-    #include <openssl/evp.h>
-    #include <openssl/kdf.h>
-    #if OPENSSL_VERSION_NUMBER < 0x30200000L || defined(LIBRESSL_VERSION_NUMBER)
-    #error No native Argon2id API
-    #endif
-    int main() { return 0; }
-  " QCA_OSSL_HAS_ARGON2_API)
-
   cmake_pop_check_state()
 
   set(QCA_OSSL_SOURCES
@@ -76,16 +66,11 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
       dsakey.h
       dhkey.cpp
       dhkey.h
-      digestsignature.cpp
-      digestsignature.h
-      keycontext.h
+      evpkey.cpp
+      evpkey.h
       )
 
   add_library(qca-ossl ${PLUGIN_TYPE} ${QCA_OSSL_SOURCES})
-  if(NOT QCA_OSSL_HAS_ARGON2_API)
-    target_sources(qca-ossl PRIVATE $<TARGET_OBJECTS:qca-portable-argon2id>)
-    target_compile_definitions(qca-ossl PRIVATE QCA_OSSL_PORTABLE_ARGON2ID)
-  endif()
 
   if(APPLE AND ${PLUGIN_TYPE} STREQUAL "MODULE")
     set_property(TARGET qca-ossl PROPERTY SUFFIX ".dylib")
@@ -103,22 +88,6 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
     target_link_libraries(qca-ossl ws2_32 crypt32 advapi32 user32 bcrypt)
   endif()
 
-  if(PLUGIN_TYPE STREQUAL "STATIC" AND BUILD_OSSL_STATIC_PROVIDER)
-    # Static providers for external consumers. Unlike qca-ossl this target
-    # has no Qt plugin class, so linking it does not add a second
-    # .qtmetadata section to the consumer.
-    add_library(qca-ossl-provider STATIC ${QCA_OSSL_SOURCES})
-    set_target_properties(qca-ossl-provider PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_compile_definitions(qca-ossl-provider PRIVATE
-      QCA_OSSL_NO_QT_PLUGIN ${QCA_OSSL_COMPILE_DEFINITIONS})
-    target_link_libraries(qca-ossl-provider Qt${QT_MAJOR_VERSION}::Core)
-    target_link_libraries(qca-ossl-provider ${QCA_LIB_NAME})
-    target_link_libraries(qca-ossl-provider OpenSSL::SSL OpenSSL::Crypto)
-    if(WIN32)
-      target_link_libraries(qca-ossl-provider ws2_32 crypt32 advapi32 user32 bcrypt)
-    endif()
-  endif()
-
   if(NOT DEVELOPER_MODE)
     install(TARGETS qca-ossl
             LIBRARY DESTINATION "${QCA_CRYPTO_INSTALL_DIR}"
@@ -126,11 +95,6 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
             RUNTIME DESTINATION "${QCA_CRYPTO_INSTALL_DIR}")
 
     install_pdb(qca-ossl ${QCA_CRYPTO_INSTALL_DIR})
-
-    if(PLUGIN_TYPE STREQUAL "STATIC" AND BUILD_OSSL_STATIC_PROVIDER)
-      install(TARGETS qca-ossl-provider
-              ARCHIVE DESTINATION "${QCA_CRYPTO_INSTALL_DIR}")
-    endif()
   endif()
 
 else()

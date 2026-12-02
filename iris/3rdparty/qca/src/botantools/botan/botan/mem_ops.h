@@ -50,25 +50,22 @@ namespace Botan {
  *************************************************/
 template<typename T> inline void copy_mem(T *out, const T *in, u32bit n)
 {
-    if (n)
-        memmove(out, in, sizeof(T) * n);
+    memmove(out, in, sizeof(T) * n);
 }
 
 template<typename T> inline void clear_mem(T *ptr, u32bit n)
 {
-    if (n)
-        memset(ptr, 0, sizeof(T) * n);
+    memset(ptr, 0, sizeof(T) * n);
 }
 
 template<typename T> inline void set_mem(T *ptr, u32bit n, byte val)
 {
-    if (n)
-        memset(ptr, val, sizeof(T) * n);
+    memset(ptr, val, sizeof(T) * n);
 }
 
 template<typename T> inline bool same_mem(const T *p1, const T *p2, u32bit n)
 {
-    return n == 0 || memcmp(p1, p2, sizeof(T) * n) == 0;
+    return (memcmp(p1, p2, sizeof(T) * n) == 0);
 }
 
 }

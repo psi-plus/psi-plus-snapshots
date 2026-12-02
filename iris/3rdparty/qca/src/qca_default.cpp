@@ -728,8 +728,6 @@ public:
     // Run your data through this
     void sha1_update(SHA1_CONTEXT *context, unsigned char *data, quint32 len)
     {
-        if (!len)
-            return;
         quint32 i, j;
 
         j = (context->count[0] >> 3) & 63;
