@@ -2,7 +2,7 @@
     "name": "Multimedia",
     "name:ru": "Мультимедия",
     "shortname": "psimedia",
-    "version": "0.1",
+    "version": "1.2.2",
     "priority": 2,
     "description": "A framework providing multimedia capabilities to Psi like audio/video calls, audio/video broadcast or just audio/video messages.",
     "description:ru": "Средство обеспечивающее мультимедийные звонки, трансляции и сообщения",
