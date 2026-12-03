@@ -300,7 +300,7 @@ private:
     }
 };
 
-ProviderManager::ProviderManager()
+ProviderManager::ProviderManager(ProviderDiscovery discovery) : discovery_(discovery)
 {
     g_pluginman    = this;
     def            = nullptr;
@@ -318,6 +318,10 @@ ProviderManager::~ProviderManager()
 
 void ProviderManager::scan()
 {
+    // Qt's static plugin registry is process-wide, not QCA-instance-local.
+    if (discovery_ == ProviderDiscovery::ExplicitOnly)
+        return;
+
     QMutexLocker locker(&providerMutex);
 
     // check static first, but only once
@@ -775,6 +779,14 @@ int ProviderManager::get_default_priority(const QString &name) const
         if (sname == name)
             return spriority;
     }
+#ifdef Q_OS_ANDROID
+    // Keep the existing OpenSSL preference when both SDK providers are
+    // installed. Explicit application configuration still takes precedence.
+    if (name == QLatin1String("qca-ossl"))
+        return 0;
+    if (name == QLatin1String("qca-android"))
+        return 1;
+#endif
     return -1;
 }
 
