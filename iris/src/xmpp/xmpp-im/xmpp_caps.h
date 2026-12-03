@@ -97,6 +97,7 @@ public:
     CapsSpec       capsSpec(const Jid &jid) const;
 
 signals:
+    void enabledChanged();
     /**
      * This signal is emitted when the feature list of a given JID have changed.
      */

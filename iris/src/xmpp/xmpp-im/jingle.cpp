@@ -715,6 +715,8 @@ namespace XMPP { namespace Jingle {
                         }
                     }
                     providerDestructionConnections.remove(provider);
+                    if (!shuttingDown)
+                        emit manager->discoFeaturesChanged();
                 }));
         }
 
@@ -857,7 +859,13 @@ namespace XMPP { namespace Jingle {
 
     bool Manager::messageInitiationEnabled() const { return d->messageInitiationEnabled; }
 
-    void Manager::setMessageInitiationEnabled(bool enabled) { d->messageInitiationEnabled = enabled; }
+    void Manager::setMessageInitiationEnabled(bool enabled)
+    {
+        if (d->messageInitiationEnabled == enabled)
+            return;
+        d->messageInitiationEnabled = enabled;
+        emit discoFeaturesChanged();
+    }
 
     std::optional<std::any> Manager::parseMessageInitiationDescription(const QDomElement &element) const
     {
@@ -914,11 +922,17 @@ namespace XMPP { namespace Jingle {
 
     void Manager::addSignalingFilter(SignalingFilter *filter)
     {
-        if (filter && !d->filters.contains(filter))
+        if (filter && !d->filters.contains(filter)) {
             d->filters.append(filter);
+            emit discoFeaturesChanged();
+        }
     }
 
-    void Manager::removeSignalingFilter(SignalingFilter *filter) { d->filters.removeAll(filter); }
+    void Manager::removeSignalingFilter(SignalingFilter *filter)
+    {
+        if (d->filters.removeAll(filter))
+            emit discoFeaturesChanged();
+    }
 
     void Manager::receiveFiltered(const QDomElement &iq)
     {
@@ -983,6 +997,7 @@ namespace XMPP { namespace Jingle {
             d->applicationManagers.emplace(ns, app);
         d->watchProvider(app, d->applicationManagers, "application");
         app->setJingleManager(this);
+        emit discoFeaturesChanged();
     }
 
     void Manager::unregisterApp(const QString &ns)
@@ -996,6 +1011,7 @@ namespace XMPP { namespace Jingle {
                                 [provider](const auto &entry) { return entry.second == provider; }))
                 provider->setJingleManager(nullptr);
         }
+        emit discoFeaturesChanged();
     }
 
     bool Manager::isRegisteredApplication(const QString &ns) { return d->applicationManagers.count(ns); }
@@ -1016,6 +1032,7 @@ namespace XMPP { namespace Jingle {
             d->transportManagers.emplace(ns, transport);
         d->watchProvider(transport, d->transportManagers, "transport");
         transport->setJingleManager(this);
+        emit discoFeaturesChanged();
     }
 
     void Manager::unregisterTransport(const QString &ns)
@@ -1029,6 +1046,7 @@ namespace XMPP { namespace Jingle {
                                 [provider](const auto &entry) { return entry.second == provider; }))
                 provider->setJingleManager(nullptr);
         }
+        emit discoFeaturesChanged();
     }
 
     bool Manager::isRegisteredTransport(const QString &ns) { return d->transportManagers.count(ns); }

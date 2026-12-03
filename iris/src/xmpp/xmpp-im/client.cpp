@@ -121,7 +121,10 @@ public:
     QNetworkAccessManager  *qnam = nullptr;
     QString                 host, user, pass, resource;
     QString                 osName, osVersion, tzname, clientName, clientVersion;
-    CapsSpec                caps, serverCaps;
+    CapsSpec                caps, serverCaps, announcedCaps;
+    Status                  lastPresence;
+    bool                    presenceAdvertised = false;
+    bool                    capsUpdatePending  = false;
     DiscoItem::Identity     identity;
     Features                features;
     QMap<QString, Features> extension_features;
@@ -171,10 +174,10 @@ Client::Client(QObject *par) : QObject(par)
 
     d->root                              = new Task(this, true);
     d->encryptionManager                 = new EncryptionManager(this);
-    const auto encryptionFeaturesChanged = [this](const QString &) { d->caps.resetVersion(); };
+    const auto encryptionFeaturesChanged = [this](const QString &) { scheduleCapsUpdate(); };
     connect(d->encryptionManager, &EncryptionManager::methodRegistered, this, encryptionFeaturesChanged);
     connect(d->encryptionManager, &EncryptionManager::methodUnregistered, this, encryptionFeaturesChanged);
-    connect(d->encryptionManager, &EncryptionManager::featuresChanged, this, [this]() { d->caps.resetVersion(); });
+    connect(d->encryptionManager, &EncryptionManager::featuresChanged, this, &Client::scheduleCapsUpdate);
 
     d->s5bman = new S5BManager(this);
     connect(d->s5bman, SIGNAL(incomingReady()), SLOT(s5b_incomingReady()));
@@ -187,6 +190,7 @@ Client::Client(QObject *par) : QObject(par)
     d->ftman = nullptr;
 
     d->capsman = new CapsManager(this);
+    connect(d->capsman, &CapsManager::enabledChanged, this, &Client::scheduleCapsUpdate);
 
     d->serverInfoManager        = new ServerInfoManager(this);
     d->pubSubManager            = new PubSubManager(this);
@@ -195,6 +199,7 @@ Client::Client(QObject *par) : QObject(par)
     d->httpFileUploadManager    = new HttpFileUploadManager(this);
 
     d->jingleManager = new Jingle::Manager(this);
+    connect(d->jingleManager, &Jingle::Manager::discoFeaturesChanged, this, &Client::scheduleCapsUpdate);
     auto ft          = new Jingle::FileTransfer::Manager(this);
     d->jingleManager->registerApplication(ft);
     d->jingleS5BManager = new Jingle::S5B::Manager(d->jingleManager);
@@ -279,6 +284,8 @@ void Client::start(const QString &host, const QString &user, const QString &pass
         delete task.data();
     d->sessionTasks.clear();
     d->resourceList.clear();
+    d->presenceAdvertised = false;
+    d->announcedCaps = {};
     // TODO
     d->host     = host;
     d->user     = user;
@@ -316,6 +323,8 @@ TcpPortReserver *Client::tcpPortReserver() const { return d->tcpPortReserver; }
 
 void Client::setFileTransferEnabled(bool b)
 {
+    if (b == bool(d->ftman))
+        return;
     if (b) {
         if (!d->ftman)
             d->ftman = new FileTransferManager(this);
@@ -325,6 +334,7 @@ void Client::setFileTransferEnabled(bool b)
             d->ftman = nullptr;
         }
     }
+    scheduleCapsUpdate();
 }
 
 FileTransferManager *Client::fileTransferManager() const { return d->ftman; }
@@ -347,7 +357,8 @@ void Client::setCapsOptimizationAllowed(bool allowed) { d->capsOptimization = al
 
 bool Client::capsOptimizationAllowed() const
 {
-    if (d->capsOptimization && d->active && d->serverInfoManager->serverFeatures().hasCapsOptimize()) {
+    if (d->capsOptimization && d->active && d->caps == d->announcedCaps
+        && d->serverInfoManager->serverFeatures().hasCapsOptimize()) {
         auto it = d->resourceList.find(d->resource);
         return it != d->resourceList.end() && it->status().isAvailable();
     }
@@ -450,6 +461,8 @@ void Client::cancelPendingDecryptionJobs()
 void Client::cleanup()
 {
     d->active = false;
+    d->presenceAdvertised = false;
+    d->announcedCaps = {};
     // d->authed = false;
     d->mucManager->clear();
 }
@@ -1281,6 +1294,41 @@ void Client::sendSubscription(const Jid &jid, const QString &type, const QString
     j->go(true);
 }
 
+void Client::scheduleCapsUpdate()
+{
+    d->caps.resetVersion();
+    if (d->capsUpdatePending)
+        return;
+    d->capsUpdatePending = true;
+    QTimer::singleShot(0, this, [this] {
+        d->capsUpdatePending = false;
+        refreshCaps();
+        if (!d->active || !d->stream || !d->presenceAdvertised
+            || qobject_cast<LinkLocalService *>(d->stream.data()))
+            return;
+        const auto current = d->capsman->isEnabled() && d->caps.isValid() ? d->caps : CapsSpec();
+        if (current == d->announcedCaps)
+            return;
+        // Announce capabilities without replaying local presence or changing status.
+        sendPresence(d->lastPresence);
+    });
+}
+
+void Client::refreshCaps()
+{
+    if (d->capsman->isEnabled() && d->caps.version().isEmpty() && !d->caps.node().isEmpty())
+        d->caps = CapsSpec(makeDiscoResult(d->caps.node()),
+                           d->caps.hashAlgorithm().value_or(QCryptographicHash::Sha1));
+}
+
+void Client::sendPresence(const Status &s)
+{
+    auto *task = new JT_Presence(rootTask());
+    task->pres(s);
+    d->announcedCaps = s.isAvailable() && d->capsman->isEnabled() && d->caps.isValid() ? d->caps : CapsSpec();
+    task->go(true);
+}
+
 void Client::setPresence(const Status &s)
 {
     if (auto *local = qobject_cast<LinkLocalService *>(d->stream.data())) {
@@ -1288,15 +1336,10 @@ void Client::setPresence(const Status &s)
         ppPresence(jid(), s);
         return;
     }
-    if (d->capsman->isEnabled()) {
-        if (d->caps.version().isEmpty() && !d->caps.node().isEmpty()) {
-            d->caps = CapsSpec(makeDiscoResult(d->caps.node())); /* recompute caps hash */
-        }
-    }
-
-    JT_Presence *j = new JT_Presence(rootTask());
-    j->pres(s);
-    j->go(true);
+    refreshCaps();
+    d->lastPresence = s;
+    d->presenceAdvertised = d->active && d->stream && s.isAvailable() && !s.isInvisible();
+    sendPresence(s);
 
     // PEP node+notify subscriptions are established by available presence.
     // Start XEP-0358 authority snapshots only after that stanza has been
@@ -1304,11 +1347,7 @@ void Client::setPresence(const Status &s)
     if (s.isAvailable())
         d->jingleManager->clientPresenceAvailable();
 
-    // update our resourceList
     ppPresence(jid(), s);
-    // ResourceList::Iterator rit = d->resourceList.find(resource());
-    // Resource &r = *rit;
-    // r.setStatus(s);
 }
 
 QString Client::OSName() const { return d->osName; }
@@ -1342,14 +1381,14 @@ CapsSpec Client::serverCaps() const { return d->serverCaps; }
 void Client::setOSName(const QString &name)
 {
     if (d->osName != name)
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     d->osName = name;
 }
 
 void Client::setOSVersion(const QString &version)
 {
     if (d->osVersion != version)
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     d->osVersion = version;
 }
 
@@ -1363,18 +1402,24 @@ void Client::setTimeZone(const QString &name, int offset)
 void Client::setClientName(const QString &s)
 {
     if (d->clientName != s)
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     d->clientName = s;
 }
 
 void Client::setClientVersion(const QString &s)
 {
     if (d->clientVersion != s)
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     d->clientVersion = s;
 }
 
-void Client::setCaps(const CapsSpec &s) { d->caps = s; }
+void Client::setCaps(const CapsSpec &s)
+{
+    if (d->caps == s)
+        return;
+    d->caps = s;
+    scheduleCapsUpdate();
+}
 
 EncryptionManager *Client::encryptionManager() const { return d->encryptionManager; }
 
@@ -1385,7 +1430,7 @@ DiscoItem::Identity Client::identity() const { return d->identity; }
 void Client::setIdentity(const DiscoItem::Identity &identity)
 {
     if (!(d->identity == identity)) {
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     }
     d->identity = identity;
 }
@@ -1393,7 +1438,7 @@ void Client::setIdentity(const DiscoItem::Identity &identity)
 void Client::setFeatures(const Features &f)
 {
     if (!(d->features == f)) {
-        d->caps.resetVersion();
+        scheduleCapsUpdate();
     }
     d->features = f;
 }

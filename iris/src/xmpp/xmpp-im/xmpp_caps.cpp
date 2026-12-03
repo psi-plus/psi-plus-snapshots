@@ -213,7 +213,13 @@ bool CapsManager::isEnabled() { return isEnabled_; }
 /**
  * \brief Enables or disables the caps manager.
  */
-void CapsManager::setEnabled(bool b) { isEnabled_ = b; }
+void CapsManager::setEnabled(bool b)
+{
+    if (isEnabled_ == b)
+        return;
+    isEnabled_ = b;
+    emit enabledChanged();
+}
 
 /**
  * \brief Registers new incoming capabilities information of a JID.

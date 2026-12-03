@@ -438,6 +438,7 @@ namespace Jingle {
 
         void detachSession(Session *s); // disconnect the session from manager
     signals:
+        void discoFeaturesChanged();
         void incomingSession(Session *);
         void incomingMessageInitiation(const XMPP::Message &message, const XMPP::Jingle::MessageInitiation &initiation);
 

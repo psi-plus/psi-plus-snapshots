@@ -2,6 +2,7 @@
 #include <iris/xmpp.h>
 #include <iris/xmpp_client.h>
 #include <iris/xmpp_clientstream.h>
+#include <iris/xmpp_caps.h>
 #include <iris/xmpp_encryption.h>
 #include <iris/xmpp_message.h>
 
@@ -94,7 +95,7 @@ public:
     {
         return caps ? new StreamSession(ctx) : nullptr;
     }
-    Features     features() const override { return {}; }
+    Features     features() const override { return Features(QStringList { QStringLiteral("urn:test:stream") }); }
     bool         canDecrypt(const QDomElement &) const override { return false; }
     Availability availability(const Jid &peer) const override
     {
@@ -116,7 +117,12 @@ public:
 class TestStream final : public ClientStream {
 public:
     explicit TestStream(Connector *connector) : ClientStream(connector) { }
-    void   write(const Stanza &) override { }
+    void   write(const Stanza &stanza) override
+    {
+        if (stanza.element().tagName() == QStringLiteral("presence"))
+            presences.append(stanza.toString());
+    }
+    QStringList presences;
     bool   stanzaAvailable() const override { return !incoming.isEmpty(); }
     Stanza read() override { return incoming.takeFirst(); }
     void   inject(const QDomElement &xml)
@@ -334,9 +340,50 @@ static EncryptionJob *await(EncryptionJob *job)
     return job;
 }
 
+static void exerciseCapsAnnouncements()
+{
+    TestConnector connector;
+    TestStream stream(&connector);
+    Client client;
+    StreamMethod method;
+    const auto flush = [] { QCoreApplication::processEvents(); };
+    client.connectToStream(&stream, Jid(QStringLiteral("bob@example.test/device")));
+    client.capsManager()->setEnabled(true);
+    client.setCaps(CapsSpec(QStringLiteral("https://example.test/caps"), QCryptographicHash::Sha1));
+    int localPresence = 0;
+    QObject::connect(&client, &Client::resourceAvailable, &client,
+                     [&](const Jid &, const Resource &) { ++localPresence; });
+    flush();
+    check(stream.presences.isEmpty(), "Capabilities announced before initial presence");
+    client.setPresence(Status(Status::Online, QStringLiteral("test status"), 42));
+    check(stream.presences.size() == 1, "Initial presence missing");
+    const auto initial = client.caps();
+    check(client.encryptionManager()->registerMethod(&method), "Cannot register test caps method");
+    const Features features(QStringList { QStringLiteral("urn:test:app") });
+    client.setFeatures(features);
+    client.setFeatures(features);
+    flush();
+    check(stream.presences.size() == 2, "Capabilities were not coalesced into one presence");
+    check(client.caps() != initial, "Capabilities hash did not change");
+    check(stream.presences.last().contains(QStringLiteral("test status"))
+              && stream.presences.last().contains(QStringLiteral("42")), "Capabilities refresh lost user status");
+    check(localPresence == 1, "Capabilities refresh synthesized local presence");
+    client.setFeatures(features);
+    flush();
+    check(stream.presences.size() == 2, "Unchanged capabilities were announced");
+    client.encryptionManager()->unregisterMethod(&method);
+    flush();
+    check(stream.presences.size() == 3, "Removed method was not announced");
+    client.setPresence(Status(Status::Offline));
+    client.setFeatures({});
+    flush();
+    check(stream.presences.size() == 4, "Capabilities update sent presence after logout");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication  app(argc, argv);
+    exerciseCapsAnnouncements();
     EncryptionManager manager;
     StreamMethod      method;
     check(manager.registerMethod(&method), "Cannot register stream method");

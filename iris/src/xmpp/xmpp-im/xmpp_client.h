@@ -263,6 +263,9 @@ private slots:
     void parseUnhandledStreamFeatures();
 
 private:
+    void scheduleCapsUpdate();
+    void refreshCaps();
+    void sendPresence(const Status &);
     void cleanup();
     void cancelPendingDecryptionJobs();
     void distribute(const QDomElement &);
