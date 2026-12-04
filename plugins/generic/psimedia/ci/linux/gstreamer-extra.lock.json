@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sdk_tag": "gstreamer-sdk-linux-v1",
+  "sdk_tag": "gstreamer-sdk-linux-v2",
   "platform": "ubuntu-24.04",
   "architecture": "x86_64",
   "gstreamer": {
@@ -12,5 +12,11 @@
     "version": "1.3",
     "url": "https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/webrtc-audio-processing-1.3.tar.xz",
     "sha256": "2365e93e778d7b61b5d6e02d21c47d97222e9c7deff9e1d0838ad6ec2e86f1b9"
+  },
+  "libsrtp": {
+    "version": "2.8.2",
+    "repository": "https://github.com/cisco/libsrtp.git",
+    "commit": "448c27f9d976330f42f000000d6a0719b63dd073",
+    "crypto_backend": "openssl"
   }
 }

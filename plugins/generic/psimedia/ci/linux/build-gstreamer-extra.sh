@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the missing Ubuntu Noble GStreamer AEC plugin against the distro ABI.
+# Build the missing Ubuntu Noble GStreamer AEC plugin and OpenSSL-backed libSRTP.
 set -euo pipefail
 export LC_ALL=C
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -68,6 +68,45 @@ done
 test -f sdk/licenses/webrtc-COPYING || test -f sdk/licenses/webrtc-LICENSE
 cp /usr/share/doc/libabsl-dev/copyright sdk/licenses/abseil-copyright
 
+# Use the same distro OpenSSL ABI as QCA/Qt, not Noble's NSS-backed libSRTP.
+srtp_commit=$(jq -er .libsrtp.commit "$lock")
+srtp_version=$(jq -er .libsrtp.version "$lock")
+test "$(jq -er .libsrtp.crypto_backend "$lock")" = openssl
+git init -q srtp
+git -C srtp remote add origin "$(jq -er .libsrtp.repository "$lock")"
+git -C srtp fetch --depth 1 origin "$srtp_commit"
+test "$(git -C srtp rev-parse FETCH_HEAD)" = "$srtp_commit"
+git -C srtp archive "$srtp_commit" > sources/libsrtp.tar
+tar -C srtp -xf sources/libsrtp.tar
+xz sources/libsrtp.tar
+cmake -S srtp -B srtp-build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/srtp-install" \
+    -DBUILD_SHARED_LIBS=ON -DENABLE_OPENSSL=ON -DENABLE_NSS=OFF \
+    -DENABLE_MBEDTLS=OFF -DOPENSSL_USE_STATIC_LIBS=FALSE -DLIBSRTP_TEST_APPS=ON
+cmake --build srtp-build --parallel 4
+ctest --test-dir srtp-build --output-on-failure --timeout 60
+cmake --install srtp-build
+# Keep the development SDK separate from the AEC runtime closure.
+mkdir -p sdk/srtp/lib
+cp -a srtp-install/include sdk/srtp/
+cp -a srtp-install/lib/libsrtp2.so* sdk/srtp/lib/
+srtp_lib="$work/sdk/srtp/lib/libsrtp2.so"
+test -f "$srtp_lib"
+test -f sdk/srtp/include/srtp2/srtp.h
+cp srtp/LICENSE sdk/licenses/libsrtp-LICENSE
+# Inspect the actual shared library and execute the upstream SRTP validation
+# against the staged copy. No NSS libraries or second OpenSSL build are needed.
+srtp_deps=$(LD_LIBRARY_PATH="$work/sdk/srtp/lib" ldd "$srtp_lib")
+printf '%s\n' "$srtp_deps"
+grep -Eq 'libcrypto\.so\.3[[:space:]]+=>' <<< "$srtp_deps"
+if grep -Eq 'not found|lib(nss3|nssutil3|nspr4|softokn3|freebl3)\.so' <<< "$srtp_deps"; then exit 1; fi
+srtp_driver=$(find "$work/srtp-build" -type f -name srtp_driver -perm -u+x -print -quit)
+test -n "$srtp_driver"
+driver_deps=$(LD_LIBRARY_PATH="$work/sdk/srtp/lib" ldd "$srtp_driver")
+printf '%s\n' "$driver_deps"
+awk -v prefix="$work/sdk/srtp/lib/" '$1 ~ /^libsrtp2\.so/ && $2 == "=>" && index($3, prefix) == 1 {ok=1} END {exit !ok}' <<< "$driver_deps"
+timeout 60s env LD_LIBRARY_PATH="$work/sdk/srtp/lib" "$srtp_driver" -v
+
 # Verify the staged runtime, with a new registry and no build-prefix libraries.
 export LD_LIBRARY_PATH="$work/sdk/lib"
 export GST_PLUGIN_PATH_1_0="$work/sdk/lib/gstreamer-1.0"
@@ -90,10 +129,10 @@ timeout 45s gst-launch-1.0 -q audiotestsrc num-buffers=100 samplesperbuffer=480 
     ! webrtcechoprobe name=reference \
     ! webrtcdsp probe=reference echo-cancel=true ! fakesink
 
-dpkg-query -W -f='${binary:Package}=${Version}\n' 'libabsl*' 'libgstreamer*' > sdk/build-packages.txt
+dpkg-query -W -f='${binary:Package}=${Version}\n' 'libabsl*' 'libgstreamer*' 'libssl-dev' 'libssl3t64' > sdk/build-packages.txt
 jq --arg sha "$(git -C "$repo" rev-parse HEAD)" \
     '. + {psimedia_source_commit: $sha}' "$lock" > sdk/manifest.json
-(cd sdk; find lib licenses -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+(cd sdk; find lib srtp licenses -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 asset=gstreamer-extra-ubuntu-24.04-x86_64
 tar -C sdk -cJf "$out/$asset.tar.xz" .
 # Corresponding source and build instructions accompany the LGPL plugin.
