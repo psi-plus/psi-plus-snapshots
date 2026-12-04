@@ -1,0 +1,5 @@
+iris (1.6.4-1) UNRELEASED; urgency=medium
+
+  * Package Iris with system QCA3 and JDNS.
+
+ -- Iris maintainers <rion4ik@gmail.com>  Thu, 03 Dec 2026 12:00:00 +0000

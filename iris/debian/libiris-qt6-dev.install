@@ -1,0 +1,4 @@
+usr/include/iris
+usr/lib/*/libiris-qt6.so
+usr/lib/*/cmake/Iris
+usr/lib/*/pkgconfig/iris-qt6.pc

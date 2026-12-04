@@ -1,0 +1,8 @@
+Source: https://github.com/psi-im/iris
+
+Iris is distributed under the GNU Lesser General Public License, version 2.1
+or later. Copyright notices and exceptions are retained in the individual
+source files. See COPYING and /usr/share/common-licenses/LGPL-2.1.
+
+The original license notices for bundled stringprep and SCTP code are
+included in the accompanying documentation.

@@ -1,0 +1,27 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/pkg-info.mk
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+IRIS_VERSION := $(firstword $(subst +, ,$(DEB_VERSION_UPSTREAM)))
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+override_dh_auto_configure:
+	dh_auto_configure -- -DIRIS_VERSION=$(IRIS_VERSION) -DCMAKE_BUILD_TYPE=Release \
+		-DUSE_QT6=ON -DBUILD_SHARED_LIBS=ON -DIRIS_ENABLE_INSTALL=ON \
+		-DIRIS_SYSTEM_QCA=3 -DIRIS_BUNDLED_QCA=OFF \
+		-DIRIS_ENABLE_OMEMO=ON -DIRIS_BUNDLED_OMEMO_C=OFF \
+		-DIRIS_ENABLE_JINGLE_SCTP=ON -DIRIS_BUNDLED_USRSCTP=OFF \
+		-DIRIS_ENABLE_JDNS=ON -DIRIS_SYSTEM_JDNS=ON -DIRIS_BUILD_TESTS=OFF
+
+# The library regression suite has its own CI workflows.
+override_dh_auto_test:
+
+override_dh_shlibdeps:
+	printf 'libqca3-qt6 3 libqca3-qt6-3 (>= %s)\n' "$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["qca"]["minimum_version"])')" > debian/shlibs.local
+	printf 'libqjdns-qt6 3 libqjdns-qt6-3 (>= %s)\n' "$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["jdns"]["minimum_version"])')" >> debian/shlibs.local
+	dh_shlibdeps
+	rm -f debian/shlibs.local
+
+override_dh_gencontrol:
+	dh_gencontrol -- -Viris:QcaMin="$$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["qca"]["minimum_version"])')"
