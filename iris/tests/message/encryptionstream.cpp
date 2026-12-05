@@ -121,8 +121,10 @@ public:
     {
         if (stanza.element().tagName() == QStringLiteral("presence"))
             presences.append(stanza.toString());
+        if (stanza.element().tagName() == QStringLiteral("iq"))
+            iqs.append(stanza.toString());
     }
-    QStringList presences;
+    QStringList presences, iqs;
     bool   stanzaAvailable() const override { return !incoming.isEmpty(); }
     Stanza read() override { return incoming.takeFirst(); }
     void   inject(const QDomElement &xml)
@@ -358,10 +360,58 @@ static void exerciseCapsAnnouncements()
     client.setPresence(Status(Status::Online, QStringLiteral("test status"), 42));
     check(stream.presences.size() == 1, "Initial presence missing");
     const auto initial = client.caps();
+    const auto readXml = [](const QString &xml) {
+        QDomDocument doc;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        check(bool(doc.setContent(xml, QDomDocument::ParseOption::UseNamespaceProcessing)), "Cannot parse captured stanza");
+#else
+        check(doc.setContent(xml, true), "Cannot parse captured stanza");
+#endif
+        return doc;
+    };
+    const auto requestDisco = [&](const QString &node, const Jid &peer) {
+        QDomDocument request;
+        auto iq = request.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("iq"));
+        request.appendChild(iq);
+        iq.setAttribute(QStringLiteral("type"), QStringLiteral("get"));
+        iq.setAttribute(QStringLiteral("from"), peer.full());
+        iq.setAttribute(QStringLiteral("id"), QStringLiteral("caps-query"));
+        auto query = request.createElementNS(QStringLiteral("http://jabber.org/protocol/disco#info"),
+                                             QStringLiteral("query"));
+        query.setAttribute(QStringLiteral("node"), node);
+        iq.appendChild(query);
+        const auto before = stream.iqs.size();
+        stream.inject(iq);
+        check(stream.iqs.size() == before + 1, "Missing caps disco reply");
+        return readXml(stream.iqs.last());
+    };
+    const auto checkDisco = [&](const QString &presenceXml, const Jid &peer) {
+        const auto presence = readXml(presenceXml);
+        const auto advertised = CapsSpec::fromXml(presence.documentElement().firstChildElement(QStringLiteral("c")));
+        check(advertised.isValid(), "Presence has no valid capabilities");
+        const auto reply = requestDisco(advertised.flatten(), peer);
+        const auto result = reply.documentElement();
+        check(result.attribute(QStringLiteral("type")) == QLatin1String("result")
+                  && result.attribute(QStringLiteral("id")) == QLatin1String("caps-query"),
+              "Advertised caps node rejected");
+        const auto disco = DiscoItem::fromDiscoInfoResult(result.firstChildElement(QStringLiteral("query")));
+        check(disco.node() == advertised.flatten() && disco.capsHash(*advertised.hashAlgorithm()) == advertised.version(),
+              "Disco payload does not match advertised caps");
+        return advertised;
+    };
+    const Jid peer(QStringLiteral("alice@example.test/device"));
+    const auto initialPresence = stream.presences.last();
+    checkDisco(initialPresence, peer);
+    const auto unknown = requestDisco(QStringLiteral("https://example.test/caps#unknown"), peer);
+    check(unknown.documentElement().attribute(QStringLiteral("type")) == QLatin1String("error")
+              && !unknown.documentElement().firstChildElement(QStringLiteral("error"))
+                     .firstChildElement(QStringLiteral("item-not-found")).isNull(),
+          "Unknown caps node did not produce an IQ error");
     check(client.encryptionManager()->registerMethod(&method), "Cannot register test caps method");
     const Features features(QStringList { QStringLiteral("urn:test:app") });
     client.setFeatures(features);
     client.setFeatures(features);
+    checkDisco(initialPresence, peer); // Before the deferred publication runs.
     flush();
     check(stream.presences.size() == 2, "Capabilities were not coalesced into one presence");
     check(client.caps() != initial, "Capabilities hash did not change");
@@ -371,13 +421,55 @@ static void exerciseCapsAnnouncements()
     client.setFeatures(features);
     flush();
     check(stream.presences.size() == 2, "Unchanged capabilities were announced");
+    checkDisco(stream.presences.last(), peer);
+    checkDisco(initialPresence, peer);
+
+    // Join before the pending caps publication; directed presence must already
+    // have the new hash, and the subsequent flush must not duplicate it.
     client.encryptionManager()->unregisterMethod(&method);
+    const Jid occupant(QStringLiteral("room@conference.example.test/Bob"));
+    const Jid roomPeer(QStringLiteral("room@conference.example.test/Alice"));
+    check(client.groupChatJoin(occupant.domain(), occupant.node(), occupant.resource()),
+          "Could not join caps test MUC");
+    check(stream.presences.size() == 3, "MUC join presence missing");
+    const auto joinCaps = checkDisco(stream.presences.last(), roomPeer);
+    check(joinCaps != initial && joinCaps != checkDisco(stream.presences.at(1), peer),
+          "Join used stale capabilities");
+    {
+        QDomDocument doc;
+        auto presence = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("presence"));
+        doc.appendChild(presence);
+        presence.setAttribute(QStringLiteral("from"), occupant.full());
+        auto user = doc.createElementNS(QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x"));
+        auto status = doc.createElementNS(user.namespaceURI(), QStringLiteral("status"));
+        status.setAttribute(QStringLiteral("code"), QStringLiteral("110"));
+        user.appendChild(status);
+        presence.appendChild(user);
+        stream.inject(presence);
+    }
     flush();
-    check(stream.presences.size() == 3, "Removed method was not announced");
-    client.setPresence(Status(Status::Offline));
+    check(stream.presences.size() == 4, "Pending publication duplicated MUC join or missed broadcast");
+    check(checkDisco(stream.presences.last(), peer) == joinCaps, "Broadcast and MUC caps differ");
+    client.groupChatSetStatus(occupant.domain(), occupant.node(), Status(Status::Away, QStringLiteral("room status"), 7));
+    check(stream.presences.size() == 5, "MUC status presence missing");
     client.setFeatures({});
     flush();
-    check(stream.presences.size() == 4, "Capabilities update sent presence after logout");
+    check(stream.presences.size() == 7, "Caps change did not refresh broadcast and MUC once");
+    const auto roomUpdateDoc = readXml(stream.presences.last());
+    const auto roomUpdate = roomUpdateDoc.documentElement();
+    check(roomUpdate.attribute(QStringLiteral("to")) == occupant.full()
+              && roomUpdate.firstChildElement(QStringLiteral("status")).text() == QLatin1String("room status")
+              && roomUpdate.firstChildElement(QStringLiteral("priority")).text() == QLatin1String("7")
+              && roomUpdate.firstChildElement(QStringLiteral("x")).isNull(),
+          "Caps refresh changed room status or repeated join");
+    check(checkDisco(stream.presences.last(), roomPeer) == checkDisco(stream.presences.at(5), peer),
+          "MUC refresh advertised different capabilities");
+    client.groupChatLeave(occupant.domain(), occupant.node());
+    client.setPresence(Status(Status::Offline));
+    const auto count = stream.presences.size();
+    client.setFeatures(features);
+    flush();
+    check(stream.presences.size() == count, "Capabilities update sent presence after logout");
 }
 
 int main(int argc, char **argv)

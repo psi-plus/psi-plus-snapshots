@@ -30,6 +30,7 @@
 #include <QObject>
 #include <QStringList>
 #include <functional>
+#include <optional>
 
 class ByteStream;
 class QDomDocument;
@@ -264,7 +265,11 @@ private slots:
 
 private:
     void scheduleCapsUpdate();
-    void refreshCaps();
+    void refreshCaps() const;
+    CapsSpec capsForPresence(bool directed);
+    std::optional<DiscoItem> discoForCapsNode(const QString &node) const;
+    friend class JT_Presence;
+    friend class JT_ServInfo;
     void sendPresence(const Status &);
     void cleanup();
     void cancelPendingDecryptionJobs();

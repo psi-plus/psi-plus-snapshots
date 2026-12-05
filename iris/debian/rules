@@ -18,8 +18,8 @@ override_dh_auto_configure:
 override_dh_auto_test:
 
 override_dh_shlibdeps:
-	printf 'libqca3-qt6 3 libqca3-qt6-3 (>= %s)\n' "$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["qca"]["minimum_version"])')" > debian/shlibs.local
-	printf 'libqjdns-qt6 3 libqjdns-qt6-3 (>= %s)\n' "$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["jdns"]["minimum_version"])')" >> debian/shlibs.local
+	printf 'libqca3-qt6 3 libqca3-qt6-3 (>= %s)\n' "$$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["qca"]["minimum_version"])')" > debian/shlibs.local
+	printf 'libqjdns-qt6 3 libqjdns-qt6-3 (>= %s)\n' "$$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["jdns"]["minimum_version"])')" >> debian/shlibs.local
 	dh_shlibdeps
 	rm -f debian/shlibs.local
 

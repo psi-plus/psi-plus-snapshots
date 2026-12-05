@@ -31,6 +31,7 @@ public:
     void    setStatus(const QString &host, const QString &room, const Status &status);
     void    leave(const QString &host, const QString &room, const QString &reason);
     void    leaveAll(const QString &reason);
+    void    refreshCaps();
 
     // Return true for presence addressed to a currently tracked room.
     bool handlePresence(const Jid &occupant, const Status &status);
@@ -62,6 +63,8 @@ private:
         Jid     jid;
         State   state = State::Connecting;
         QString password;
+        Status status;
+        CapsSpec announcedCaps;
         // Presence-scoped; a nick is never a durable identity.
         QHash<QString, Jid> realJids;
     };

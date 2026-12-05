@@ -590,13 +590,6 @@ void JT_Presence::pres(const Status &s)
             tag.appendChild(x);
         }
 
-        if (client()->capsManager()->isEnabled() && !client()->capsOptimizationAllowed()) {
-            CapsSpec cs = client()->caps();
-            if (cs.isValid()) {
-                tag.appendChild(cs.toXml(doc()));
-            }
-        }
-
         if (s.isMUC()) {
             QDomElement m = doc()->createElementNS("http://jabber.org/protocol/muc", "x");
             if (!s.mucPassword().isEmpty()) {
@@ -663,6 +656,11 @@ void JT_Presence::probe(const Jid &to)
 
 void JT_Presence::onGo()
 {
+    if (type == 0 && tag.attribute("type") != QLatin1String("unavailable")) {
+        const auto caps = client()->capsForPresence(tag.hasAttribute("to"));
+        if (caps.isValid())
+            tag.appendChild(caps.toXml(doc()));
+    }
     send(tag);
     setSuccess();
 }
@@ -1397,15 +1395,13 @@ bool JT_ServInfo::take(const QDomElement &e)
         if (!q.isNull()) // NOTE: Should always be true, since a NS was found above
             node = q.attribute("node");
 
-        if (node.isEmpty() || node == client()->caps().flatten()) {
-
-            QDomElement iq   = createIQ(doc(), "result", e.attribute("from"), e.attribute("id"));
-            DiscoItem   item = client()->makeDiscoResult(node);
-            iq.appendChild(item.toDiscoInfoResult(doc()));
+        if (const auto item = client()->discoForCapsNode(node)) {
+            QDomElement iq = createIQ(doc(), "result", e.attribute("from"), e.attribute("id"));
+            iq.appendChild(item->toDiscoInfoResult(doc()));
             send(iq);
         } else {
             // Create error reply
-            QDomElement error_reply = createIQ(doc(), "result", e.attribute("from"), e.attribute("id"));
+            QDomElement error_reply = createIQ(doc(), "error", e.attribute("from"), e.attribute("id"));
 
             // Copy children
             for (QDomNode n = e.firstChild(); !n.isNull(); n = n.nextSibling()) {

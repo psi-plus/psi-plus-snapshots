@@ -13,3 +13,10 @@ These rules apply to automated/AI-assisted changes in this repository.
 - Prefer extending the existing architecture over creating a parallel signaling/media stack.
 - Preserve build compatibility with the supported Qt baseline: Qt 5 and Qt 6.4. Guard APIs introduced in newer Qt releases with `QT_VERSION` checks and keep the older code path buildable.
 - For CI/debug workflows that repeatedly rebuild the same C/C++ targets while iterating, use the reusable `hendrikmuhs/ccache-action` instead of hand-rolled `actions/cache` restore/save steps, and key the cache so it is reusable across nearby commits.
+
+## Releases
+
+- After explicit release authorization, verify the reviewed current master SHA and its CI/dependencies, then create `release/v1.X.Y` at that exact SHA. Use the branch creation API instead of asking the maintainer to create a tag manually.
+- `.github/workflows/promote-release-branch.yml` starts on branch creation, explicitly reruns release-critical suites, checks all required results, and creates the tag only after validation. It then dispatches `release.yml`, which packages the immutable tagged source and verifies all required artifacts before publishing.
+- The tag is needed for the existing packaging/version pipeline, so it precedes the final SDK matrix, not the CI gate. If packaging fails, fix the packaging workflow and dispatch the existing tag from master (or rerun the release workflow). Never move a published tag or retarget a release branch. Manual dispatch and tag-push release entry points remain available.
+- Check the actual GitHub release, source SHA and complete asset set before reporting success.

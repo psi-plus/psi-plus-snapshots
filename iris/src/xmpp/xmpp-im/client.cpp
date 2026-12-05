@@ -121,10 +121,13 @@ public:
     QNetworkAccessManager  *qnam = nullptr;
     QString                 host, user, pass, resource;
     QString                 osName, osVersion, tzname, clientName, clientVersion;
-    CapsSpec                caps, serverCaps, announcedCaps;
-    Status                  lastPresence;
-    bool                    presenceAdvertised = false;
-    bool                    capsUpdatePending  = false;
+    CapsSpec                 capsConfig, caps, serverCaps, announcedCaps;
+    DiscoItem                capsDisco;
+    QHash<QString, DiscoItem> publishedCaps;
+    Status                   lastPresence;
+    bool                     capsDirty         = true;
+    bool                     presenceAdvertised = false;
+    bool                     capsUpdatePending  = false;
     DiscoItem::Identity     identity;
     Features                features;
     QMap<QString, Features> extension_features;
@@ -286,6 +289,7 @@ void Client::start(const QString &host, const QString &user, const QString &pass
     d->resourceList.clear();
     d->presenceAdvertised = false;
     d->announcedCaps = {};
+    d->publishedCaps.clear();
     // TODO
     d->host     = host;
     d->user     = user;
@@ -357,7 +361,7 @@ void Client::setCapsOptimizationAllowed(bool allowed) { d->capsOptimization = al
 
 bool Client::capsOptimizationAllowed() const
 {
-    if (d->capsOptimization && d->active && d->caps == d->announcedCaps
+    if (d->capsOptimization && d->active && caps() == d->announcedCaps
         && d->serverInfoManager->serverFeatures().hasCapsOptimize()) {
         auto it = d->resourceList.find(d->resource);
         return it != d->resourceList.end() && it->status().isAvailable();
@@ -463,6 +467,7 @@ void Client::cleanup()
     d->active = false;
     d->presenceAdvertised = false;
     d->announcedCaps = {};
+    d->publishedCaps.clear();
     // d->authed = false;
     d->mucManager->clear();
 }
@@ -1296,36 +1301,70 @@ void Client::sendSubscription(const Jid &jid, const QString &type, const QString
 
 void Client::scheduleCapsUpdate()
 {
-    d->caps.resetVersion();
+    d->capsDirty = true;
     if (d->capsUpdatePending)
         return;
     d->capsUpdatePending = true;
     QTimer::singleShot(0, this, [this] {
         d->capsUpdatePending = false;
-        refreshCaps();
         if (!d->active || !d->stream || !d->presenceAdvertised
             || qobject_cast<LinkLocalService *>(d->stream.data()))
             return;
-        const auto current = d->capsman->isEnabled() && d->caps.isValid() ? d->caps : CapsSpec();
-        if (current == d->announcedCaps)
-            return;
-        // Announce capabilities without replaying local presence or changing status.
-        sendPresence(d->lastPresence);
+        // Coalesce publication, not the validity of already published snapshots.
+        QPointer<Client> guard(this);
+        if (caps() != d->announcedCaps)
+            sendPresence(d->lastPresence);
+        if (guard && d->presenceAdvertised)
+            d->mucManager->refreshCaps();
     });
 }
 
-void Client::refreshCaps()
+void Client::refreshCaps() const
 {
-    if (d->capsman->isEnabled() && d->caps.version().isEmpty() && !d->caps.node().isEmpty())
-        d->caps = CapsSpec(makeDiscoResult(d->caps.node()),
-                           d->caps.hashAlgorithm().value_or(QCryptographicHash::Sha1));
+    if (!d->capsDirty)
+        return;
+    d->capsDirty = false;
+    d->caps = {};
+    if (!d->capsman->isEnabled() || d->capsConfig.node().isEmpty())
+        return;
+
+    d->capsDisco = makeDiscoResult(d->capsConfig.node());
+    d->caps = CapsSpec(d->capsDisco, d->capsConfig.hashAlgorithm().value_or(QCryptographicHash::Sha1));
+    d->capsDisco.setNode(d->caps.flatten());
+}
+
+CapsSpec Client::capsForPresence(bool directed)
+{
+    const auto current = caps();
+    // Only broadcast presence can rely on the server's caps optimization.
+    const bool omit = !directed && capsOptimizationAllowed();
+    if (!directed)
+        d->announcedCaps = current;
+    if (!current.isValid() || omit)
+        return {};
+
+    // Install the exact disco payload before handing the stanza to the stream.
+    // Previously advertised nodes remain answerable throughout this session.
+    d->publishedCaps.insert(current.flatten(), d->capsDisco);
+    return current;
+}
+
+std::optional<DiscoItem> Client::discoForCapsNode(const QString &node) const
+{
+    if (node.isEmpty())
+        return makeDiscoResult();
+    const auto it = d->publishedCaps.constFind(node);
+    if (it == d->publishedCaps.cend())
+        return std::nullopt;
+    return *it;
 }
 
 void Client::sendPresence(const Status &s)
 {
     auto *task = new JT_Presence(rootTask());
     task->pres(s);
-    d->announcedCaps = s.isAvailable() && d->capsman->isEnabled() && d->caps.isValid() ? d->caps : CapsSpec();
+    if (!s.isAvailable())
+        d->announcedCaps = {};
     task->go(true);
 }
 
@@ -1336,7 +1375,6 @@ void Client::setPresence(const Status &s)
         ppPresence(jid(), s);
         return;
     }
-    refreshCaps();
     d->lastPresence = s;
     d->presenceAdvertised = d->active && d->stream && s.isAvailable() && !s.isInvisible();
     sendPresence(s);
@@ -1374,7 +1412,11 @@ QString Client::clientName() const { return d->clientName; }
 
 QString Client::clientVersion() const { return d->clientVersion; }
 
-CapsSpec Client::caps() const { return d->caps; }
+CapsSpec Client::caps() const
+{
+    refreshCaps();
+    return d->caps;
+}
 
 CapsSpec Client::serverCaps() const { return d->serverCaps; }
 
@@ -1415,9 +1457,10 @@ void Client::setClientVersion(const QString &s)
 
 void Client::setCaps(const CapsSpec &s)
 {
-    if (d->caps == s)
+    const CapsSpec config(s.node(), s.hashAlgorithm());
+    if (d->capsConfig == config)
         return;
-    d->caps = s;
+    d->capsConfig = config;
     scheduleCapsUpdate();
 }
 

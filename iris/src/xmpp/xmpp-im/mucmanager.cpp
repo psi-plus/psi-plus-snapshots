@@ -8,6 +8,7 @@
 #include "xmpp_tasks.h"
 #include "xmpp_xmlcommon.h"
 
+#include <QPointer>
 #include <utility>
 
 namespace XMPP {
@@ -107,6 +108,8 @@ void MucManager::sendPresence(const Jid &jid, const Status &status)
 {
     auto *task = new JT_Presence(client_->rootTask());
     task->pres(jid, status);
+    if (auto *room = findRoom(jid); room && room->jid.compare(jid))
+        room->announcedCaps = status.isAvailable() ? client_->caps() : CapsSpec();
     task->go(true);
 }
 
@@ -129,6 +132,7 @@ bool MucManager::join(const QString &host, const QString &room, const QString &n
     item.jid      = occupant;
     item.state    = State::Connecting;
     item.password = password;
+    item.status = status;
     rooms_.append(item);
 
     Status presenceStatus = status;
@@ -154,17 +158,41 @@ void MucManager::changeNick(const QString &host, const QString &room, const QStr
 
     Status newStatus = status;
     newStatus.setIsAvailable(true);
+    item->status = newStatus;
     sendPresence(newOccupant, newStatus);
 }
 
 void MucManager::setStatus(const QString &host, const QString &room, const Status &status)
 {
-    const auto *item = findRoom(Jid(room + QLatin1Char('@') + host));
+    auto *item = findRoom(Jid(room + QLatin1Char('@') + host));
     if (!item)
         return;
     Status newStatus = status;
     newStatus.setIsAvailable(true);
+    item->status = newStatus;
     sendPresence(item->jid, newStatus);
+}
+
+void MucManager::refreshCaps()
+{
+    const auto current = client_->caps();
+    QList<Jid> pending;
+    for (const auto &room : rooms_)
+        if (room.state == State::Connected && room.announcedCaps != current)
+            pending.append(room.jid);
+
+    QPointer<MucManager> guard(this);
+    for (const auto &jid : pending) {
+        const auto *room = findRoom(jid);
+        if (room && room->jid.compare(jid) && room->state == State::Connected
+            && room->announcedCaps != client_->caps()) {
+            // Do not resend join history/password or synthesize a user status change.
+            const auto status = room->status;
+            sendPresence(jid, status);
+            if (!guard)
+                return;
+        }
+    }
 }
 
 void MucManager::clearLiveEchoes(const Jid &room)
@@ -247,12 +275,20 @@ bool MucManager::handlePresence(const Jid &occupant, const Status &status)
                 emit error(jid, status.errorCode(), status.errorString());
             } else {
                 // Preserve existing Iris semantics for joining MUC presence.
+                QPointer<MucManager> guard(this);
+                bool capsStale = false;
                 if (!status.hasError()) {
                     room.state    = State::Connected;
                     const Jid jid = room.jid;
-                    emit      joined(jid);
+                    capsStale = room.announcedCaps != client_->caps();
+                    emit joined(jid);
+                    if (!guard)
+                        return true;
                 }
                 emit presence(occupant, status);
+                // A caps change may have occurred while the room was joining.
+                if (guard && capsStale)
+                    refreshCaps();
             }
             break;
         case State::Connected:
