@@ -25,6 +25,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QIcon>
 #include <QLibrary>
 #include <QMutex>
@@ -147,6 +149,21 @@ public:
     explicit GstSession(const QString &pluginPath = QString())
     {
         args.set(QCoreApplication::instance()->arguments());
+
+#ifdef Q_OS_MAC
+        // A portable application bundle can supply its own GStreamer runtime.
+        // Keep this policy in the backend, not in the application hosting it.
+        if (pluginPath.isEmpty() && !gst_is_initialized()) {
+            const QDir applicationDir(QCoreApplication::applicationDirPath());
+            const QDir bundledPlugins(applicationDir.absoluteFilePath("../PlugIns/gstreamer-1.0"));
+            const QString scanner = applicationDir.absoluteFilePath("gst-plugin-scanner");
+            if (bundledPlugins.exists() && QFileInfo(scanner).isExecutable()) {
+                qputenv("GST_PLUGIN_SYSTEM_PATH_1_0", QFile::encodeName(bundledPlugins.absolutePath()));
+                qputenv("GST_PLUGIN_PATH_1_0", QByteArray(""));
+                qputenv("GST_PLUGIN_SCANNER_1_0", QFile::encodeName(scanner));
+            }
+        }
+#endif
 
         // ignore "system" plugins
         if (!qEnvironmentVariableIsSet("GST_PLUGIN_SYSTEM_PATH") && !pluginPath.isEmpty()) {
