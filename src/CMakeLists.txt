@@ -25,7 +25,11 @@ if(APPLE AND NOT PSI_LIBDIR)
     endif()
 endif()
 
-set(TRANSLATIONS_DIR "${PROJECT_SOURCE_DIR}/translations" CACHE STRING "Path to Psi/Psi+ translations directory")
+set(default_translations "${PROJECT_SOURCE_DIR}/translations")
+if(NOT EXISTS "${default_translations}" AND EXISTS "${PROJECT_SOURCE_DIR}/external/psi-l10n/translations")
+    set(default_translations "${PROJECT_SOURCE_DIR}/external/psi-l10n/translations")
+endif()
+set(TRANSLATIONS_DIR "${default_translations}" CACHE STRING "Path to Psi/Psi+ translations directory")
 
 #Work with external packages
 set(REQUIRED_QT_COMPONENTS Widgets Core Gui Xml Network Concurrent Multimedia Svg Sql)
@@ -672,6 +676,9 @@ elseif(APPLE)
     target_sources(${PROJECT_NAME} PRIVATE ${MACOSX_ICON})
     set_source_files_properties(${MACOSX_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_property(TARGET ${PROJECT_NAME} PROPERTY OUTPUT_NAME "${CLIENT_NAME}")
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        INSTALL_RPATH "@executable_path/../Frameworks"
+    )
     install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION "bin" BUNDLE DESTINATION ".")
 
     # Special hack for qca package from Homebrew
@@ -690,21 +697,6 @@ elseif(APPLE)
     endif()
     # end of plugins hack
 
-    # Create a deployable application bundle that contains the all necessary libraries
-    set_target_properties(${PROJECT_NAME} PROPERTIES MACOSX_BUNDLE_INFO_PLIST
-                          ${PROJECT_SOURCE_DIR}/mac/Info.plist.in)
-    install(CODE "execute_process(COMMAND ${MACDEPLOYQT} ${CLIENT_NAME}.app -verbose=2 \
-                                                         ${MACDEPLOYQT_EXTRA_OPTS}
-                                  WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
-
-    # Move Psi plugins fixed by macdeployqt to proper place
-    if(ENABLE_PLUGINS AND (NOT ONLY_BINARY))
-        install(CODE "execute_process(COMMAND mv ${CLIENT_NAME}.app/Contents/PlugIns/plugins \
-                                                 ${CLIENT_NAME}.app/Contents/Resources/
-                                      WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
-    endif()
-    # end of plugins hack
-
     if(NOT ONLY_BINARY)
         if(INSTALL_EXTRA_FILES)
             install(FILES ${MACOSX_ICON} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
@@ -719,5 +711,20 @@ elseif(APPLE)
             endif()
         endif()
     endif()
+
+    # Create a deployable application bundle that contains the all necessary libraries
+    set_target_properties(${PROJECT_NAME} PROPERTIES MACOSX_BUNDLE_INFO_PLIST
+                          ${PROJECT_SOURCE_DIR}/mac/Info.plist.in)
+    install(CODE "execute_process(COMMAND ${MACDEPLOYQT} ${CLIENT_NAME}.app -verbose=2 \
+                                                         ${MACDEPLOYQT_EXTRA_OPTS}
+                                  WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
+
+    # Move Psi plugins fixed by macdeployqt to proper place
+    if(ENABLE_PLUGINS AND (NOT ONLY_BINARY))
+        install(CODE "execute_process(COMMAND mv ${CLIENT_NAME}.app/Contents/PlugIns/plugins \
+                                                 ${CLIENT_NAME}.app/Contents/Resources/
+                                      WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
+    endif()
+    # end of plugins hack
 endif()
 #INSTALL SECTION END
