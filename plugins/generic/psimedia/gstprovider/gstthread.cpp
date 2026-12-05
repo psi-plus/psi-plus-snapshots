@@ -155,7 +155,7 @@ public:
         // Keep this policy in the backend, not in the application hosting it.
         if (pluginPath.isEmpty() && !gst_is_initialized()) {
             const QDir applicationDir(QCoreApplication::applicationDirPath());
-            const QDir bundledPlugins(applicationDir.absoluteFilePath("../PlugIns/gstreamer-1.0"));
+            const QDir bundledPlugins(applicationDir.absoluteFilePath("../PlugIns/gstreamer"));
             const QString scanner = applicationDir.absoluteFilePath("gst-plugin-scanner");
             if (bundledPlugins.exists() && QFileInfo(scanner).isExecutable()) {
                 qputenv("GST_PLUGIN_SYSTEM_PATH_1_0", QFile::encodeName(bundledPlugins.absolutePath()));
