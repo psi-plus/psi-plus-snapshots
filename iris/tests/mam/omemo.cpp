@@ -86,6 +86,15 @@ void exercise(const QString &profile)
     for (auto endpoint : { &alice, &bob }) {
         auto *setup = wait(endpoint->omemo->setUp(), alice, bob);
         check(setup->success(), "OMEMO setup failed");
+        const auto identity = endpoint->storage.allData().ownDevice;
+        check(identity.has_value(), "OMEMO identity missing");
+        const auto canonical = endpoint->omemo->ownIdentityKey();
+        check(canonical.size() == 32 && identity->publicIdentityKey.size() == 33
+                  && endpoint->omemo->legacyFingerprint(canonical) == identity->publicIdentityKey.mid(1),
+              "Legacy fingerprint does not match stored Montgomery identity");
+        check(endpoint->omemo->legacyFingerprint(QByteArray()).isEmpty()
+                  && endpoint->omemo->legacyFingerprint(QByteArray(31, 'x')).isEmpty(),
+              "Invalid identity accepted for legacy fingerprint");
     }
     // The sender encrypts while the recipient is offline. No live delivery
     // consumes the prekey message before the archive is fetched.

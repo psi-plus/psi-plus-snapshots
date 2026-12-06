@@ -112,6 +112,8 @@ public:
     {
         out_mech = QString();
         out_buf.resize(0);
+        client_first_message.clear();
+        server_signature = QCA::SecureArray();
         authCondition_ = QCA::SASL::AuthFail;
     }
 
@@ -135,13 +137,14 @@ public:
     {
         Q_UNUSED(allowClientSendFirst);
 
+        resetState();
         mechanism_ = QString();
         for (const QString &mech : mechlist) {
-            if (mech == "SCRAM-SHA-1") {
+            if (mech == "SCRAM-SHA-1" && SCRAMSHA1Response::isSupported()) {
                 mechanism_ = "SCRAM-SHA-1";
                 break;
             }
-            if (mech == "DIGEST-MD5") {
+            if (mech == "DIGEST-MD5" && QCA::isSupported("md5")) {
                 mechanism_ = "DIGEST-MD5";
                 break;
             }
@@ -160,7 +163,6 @@ public:
             return;
         }
 
-        resetState();
         result_ = Continue;
         step    = 0;
         tryAgain();
@@ -266,6 +268,11 @@ public:
                     goto ready;
                 }
                 // parse server-first-message, send client-final-message
+                if (!SCRAMSHA1Response::isSupported()) {
+                    authCondition_ = QCA::SASL::NoMechanism;
+                    result_ = Error;
+                    goto ready;
+                }
                 QVariant prop = property("scram-salted-password-base64");
                 QString  salted_password_base64;
                 if (prop.isValid()) {

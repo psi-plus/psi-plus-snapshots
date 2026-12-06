@@ -31,7 +31,7 @@ SCRAMSHA1Signature::SCRAMSHA1Signature(const QByteArray       &server_final_mess
 {
     QRegularExpression pattern("v=([^,]*)");
     auto               match = pattern.match(QString(server_final_message));
-    isValid_                 = match.hasMatch();
+    isValid_                 = match.hasMatch() && server_signature_should.size() == 20;
     if (isValid_) {
         QString          server_signature = match.captured(1);
         QCA::SecureArray server_sig(QCA::Base64().stringToArray(server_signature));

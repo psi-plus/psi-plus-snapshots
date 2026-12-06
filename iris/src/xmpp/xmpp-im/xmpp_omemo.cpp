@@ -4200,6 +4200,17 @@ std::optional<OmemoProtocol> OmemoEncryption::preferredProtocolFor(const Jid &fu
 bool       OmemoEncryption::isReady() const { return d->ready; }
 uint32_t   OmemoEncryption::ownDeviceId() const { return d->data.ownDevice ? d->data.ownDevice->id : 0; }
 QByteArray OmemoEncryption::ownIdentityKey() const { return d->ownWireIdentity(OmemoProtocol::Omemo2); }
+QByteArray OmemoEncryption::legacyFingerprint(const QByteArray &identityKey) const
+{
+    if (!d->signalContext || identityKey.size() != 32)
+        return {};
+    const auto stored = d->storedIdentityFromWire(identityKey, OmemoProtocol::Omemo2);
+    // The legacy wire encoding has a DJB_TYPE prefix; fingerprints omit it.
+    if (stored.size() != 33 || stored.at(0) != char(0x05))
+        return {};
+    return stored.mid(1);
+}
+
 QString    OmemoEncryption::ownDeviceLabel() const { return d->data.ownDevice ? d->data.ownDevice->label : QString(); }
 
 QList<OmemoDeviceInfo> OmemoEncryption::devices(const Jid &owner) const

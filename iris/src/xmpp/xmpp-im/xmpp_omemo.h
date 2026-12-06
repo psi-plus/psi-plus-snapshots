@@ -112,6 +112,9 @@ public:
     bool       isReady() const;
     uint32_t   ownDeviceId() const;
     QByteArray ownIdentityKey() const;
+    /** Convert a canonical OMEMO identity to the raw 32-byte legacy fingerprint.
+     *  For display only; never use this representation as a trust-storage key. */
+    QByteArray legacyFingerprint(const QByteArray &identityKey) const;
     QString    ownDeviceLabel() const;
 
     QList<OmemoDeviceInfo> devices(const Jid &owner = {}) const;

@@ -97,5 +97,25 @@ int main(int argc, char **argv)
     checkNoSasl(stream);
     stream.connectToServer(Jid(QStringLiteral("alice@example.test/desktop")));
     checkNoSasl(stream); // A new attempt must not retain the old context.
+
+    // With external plugins disabled, QCA's default provider has SHA-1
+    // but no PBKDF2/HMAC. The fallback must reject SCRAM before requesting
+    // credentials or producing any initial response.
+    check(!QCA::isSupported("sha1,hmac(sha1),pbkdf2(sha1)"), "Missing-crypto fixture has SCRAM primitives");
+    QCA::SASL sasl(nullptr, QStringLiteral("simplesasl"));
+    bool rejected = false;
+    QObject::connect(&sasl, &QCA::SASL::error, &loop, [&] {
+        rejected = sasl.authCondition() == QCA::SASL::NoMechanism;
+        loop.quit();
+    });
+    QObject::connect(&sasl, &QCA::SASL::needParams, &loop, [&] { loop.quit(); });
+    QObject::connect(&sasl, &QCA::SASL::clientStarted, &loop, [&] { loop.quit(); });
+    sasl.setConstraints(QCA::SASL::AuthFlags(), 0, 256);
+    deadline.start(3000);
+    sasl.startClient(QStringLiteral("xmpp"), QStringLiteral("example.test"),
+                     QStringList{QStringLiteral("SCRAM-SHA-1")}, QCA::SASL::AllowClientSendFirst);
+    if (!rejected)
+        loop.exec();
+    check(rejected, "Unsupported SCRAM did not return NoMechanism");
     return 0;
 }

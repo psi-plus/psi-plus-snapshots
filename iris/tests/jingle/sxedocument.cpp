@@ -4,7 +4,7 @@
 #include <iris/xmpp-im/jingle-sxe.h>
 
 #include <QCoreApplication>
-#include <QTextStream>
+#include <QDomDocument>
 
 using namespace XMPP::Jingle::SXE;
 
@@ -14,12 +14,38 @@ static void check(bool ok, const char *message)
         qFatal("%s", message);
 }
 
-static QString dump(const QDomDocument &doc)
+// XML attributes are unordered. QDom serialization can emit identical
+// attributes in different orders, depending on hash seeds and insertion order.
+// Compare the actual DOM, including namespace, value and ordered child nodes.
+static bool sameNode(const QDomNode &a, const QDomNode &b)
 {
-    QString     out;
-    QTextStream stream(&out);
-    doc.documentElement().save(stream, -1);
-    return out;
+    if (a.isNull() || b.isNull())
+        return a.isNull() && b.isNull();
+    if (a.nodeType() != b.nodeType() || a.nodeName() != b.nodeName() ||
+        a.namespaceURI() != b.namespaceURI() || a.prefix() != b.prefix() ||
+        a.nodeValue() != b.nodeValue())
+        return false;
+    const auto attrs = a.attributes();
+    const auto other = b.attributes();
+    if (attrs.count() != other.count())
+        return false;
+    for (int i = 0; i < attrs.count(); ++i) {
+        const auto attr = attrs.item(i);
+        const auto match = attr.namespaceURI().isEmpty()
+            ? other.namedItem(attr.nodeName()) : other.namedItemNS(attr.namespaceURI(), attr.localName());
+        if (match.isNull() || attr.nodeName() != match.nodeName() || attr.prefix() != match.prefix() ||
+            attr.nodeValue() != match.nodeValue())
+            return false;
+    }
+    auto left = a.firstChild();
+    auto right = b.firstChild();
+    while (!left.isNull() && !right.isNull()) {
+        if (!sameNode(left, right))
+            return false;
+        left = left.nextSibling();
+        right = right.nextSibling();
+    }
+    return left.isNull() && right.isNull();
 }
 
 // Delivers local edits of one document to the others, like the SXE application does.
@@ -69,13 +95,21 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
 
+    // Attribute insertion order must not determine document equality.
+    QDomDocument attributeOrderA, attributeOrderB;
+    const auto firstRoot = xml(attributeOrderA, QStringLiteral("<r a='1' b='2'><c/></r>"));
+    auto secondRoot = xml(attributeOrderB, QStringLiteral("<r b='2' a='1'><c/></r>"));
+    check(sameNode(firstRoot, secondRoot), "attribute order changed document equality");
+    secondRoot.setAttribute(QStringLiteral("a"), QStringLiteral("different"));
+    check(!sameNode(firstRoot, secondRoot), "attribute value difference was ignored");
+
     // The initial document travels as a snapshot.
     Document host, joiner;
     host.reset(emptyWhiteboardDocument());
     check(host.document().documentElement().attribute(QStringLiteral("viewBox")) == QStringLiteral("0 0 600 400"),
           "empty whiteboard has no canvas");
     importState(joiner, host);
-    check(dump(joiner.document()) == dump(host.document()), "snapshot did not reproduce the document");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "snapshot did not reproduce the document");
 
     Link toJoiner(host), toHost(joiner);
 
@@ -88,7 +122,7 @@ int main(int argc, char **argv)
     check(!inserted.isNull() && inserted.ownerDocument() == host.document(), "insert did not create a local node");
     host.flush();
     joiner.applyEdits(toJoiner.take());
-    check(dump(joiner.document()) == dump(host.document()), "new edits diverged");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "new edits diverged");
 
     // In-order <set/> and partial character data replacement.
     joiner.setAttribute(joiner.document().documentElement().firstChildElement(), QStringLiteral("stroke"),
@@ -100,7 +134,7 @@ int main(int argc, char **argv)
     check(host.document().documentElement().firstChildElement().attribute(QStringLiteral("d"))
               == QStringLiteral("M 0 0 L 20 20"),
           "partial replacement failed");
-    check(dump(joiner.document()) == dump(host.document()), "set edits diverged");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "set edits diverged");
 
     // Conflicting non-commutative edits of the same version are both undone (XEP-0284 7.3).
     auto hostPath   = host.document().documentElement().firstChildElement();
@@ -111,7 +145,7 @@ int main(int argc, char **argv)
     joiner.flush();
     host.applyEdits(toHost.take());
     joiner.applyEdits(toJoiner.take());
-    check(dump(joiner.document()) == dump(host.document()), "conflicting edits did not converge");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "conflicting edits did not converge");
     check(hostPath.attribute(QStringLiteral("stroke")) == QStringLiteral("#0000ff"),
           "conflicting edits were not reverted to the previous version");
     // The records stay synchronized afterwards.
@@ -130,7 +164,7 @@ int main(int argc, char **argv)
     check(joiner.document().documentElement().firstChildElement().attribute(QStringLiteral("id"))
               == QStringLiteral("front"),
           "primary-weight ordering ignored");
-    check(dump(joiner.document()) == dump(host.document()), "insertBefore diverged");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "insertBefore diverged");
 
     // Long character data is split into edits and reassembled; the snapshot keeps the version.
     const QString image = QStringLiteral("data:image/png;base64,") + QString(3 * Document::MaxChdataPerEdit, 'A');
@@ -141,7 +175,7 @@ int main(int argc, char **argv)
     check(joinerPath.attribute(QStringLiteral("href")) == image, "split character data was not reassembled");
     Document late;
     importState(late, host);
-    check(dump(late.document()) == dump(host.document()), "snapshot with split data diverged");
+    check(sameNode(late.document().documentElement(), host.document().documentElement()), "snapshot with split data diverged");
     Link fromLate(late);
     late.setAttribute(late.document().documentElement().lastChildElement(), QStringLiteral("href"),
                       QStringLiteral("x"));
@@ -155,7 +189,7 @@ int main(int argc, char **argv)
     host.removeNode(hostPath);
     host.flush();
     joiner.applyEdits(toJoiner.take());
-    check(dump(joiner.document()) == dump(host.document()), "remove diverged");
+    check(sameNode(joiner.document().documentElement(), host.document().documentElement()), "remove diverged");
 
     QDomDocument wire;
     auto         bad    = xml(wire,
@@ -164,9 +198,9 @@ int main(int argc, char **argv)
                                                         "<new rid='badname' type='element' name='1 2' parent='%1'/>"
                                                         "</state>")
                                   .arg(QStringLiteral("unknown")));
-    const auto   before = dump(joiner.document());
+    const auto   before = joiner.document().documentElement().cloneNode(true);
     joiner.applyEdits(bad);
-    check(dump(joiner.document()) == before, "orphan or invalid records were applied");
+    check(sameNode(joiner.document().documentElement(), before), "orphan or invalid records were applied");
 
     // Duplicate attributes are resolved by the secondary weight on every endpoint.
     QDomDocument dupWire;

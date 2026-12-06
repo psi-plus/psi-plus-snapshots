@@ -36,10 +36,11 @@ public:
 
     const QString getSaltedPassword();
 
+    static bool isSupported();
     bool isValid() const { return isValid_; }
 
 private:
-    bool              isValid_;
+    bool              isValid_ = false;
     QByteArray        value_;
     QCA::SecureArray  server_signature_;
     QCA::SymmetricKey salted_password_;

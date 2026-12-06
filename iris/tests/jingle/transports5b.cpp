@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QtCrypto>
 
@@ -435,6 +436,53 @@ static void testCachedProxyDiscovery(Client &client)
           "S5B transport missed cached proxy and failed to start proxy info lookup");
 }
 
+static void testMalformedSocksReply()
+{
+    // A successful reply with an invalid version, reserved field or address
+    // type must not establish a SOCKS connection.
+    for (const auto &hex : { "040000017f0000010000", "050001017f0000010000", "0500007f0000" }) {
+        QTcpServer proxy;
+        check(proxy.listen(QHostAddress::LocalHost), "Could not listen for SOCKS5 regression");
+        QEventLoop loop;
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        QObject::connect(&watchdog, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&proxy, &QTcpServer::newConnection, &loop, [&] {
+            auto *socket = proxy.nextPendingConnection();
+            auto step = std::make_shared<int>(0);
+            QObject::connect(socket, &QTcpSocket::readyRead, &loop, [socket, step, hex] {
+                if (*step == 0 && socket->bytesAvailable() >= 3) {
+                    socket->read(3);
+                    ++*step;
+                    socket->write(QByteArray::fromHex("0500"));
+                }
+                // SOCKS request for the four-byte destination "test".
+                if (*step == 1 && socket->bytesAvailable() >= 11) {
+                    socket->read(11);
+                    ++*step;
+                    socket->write(QByteArray::fromHex(hex));
+                }
+            });
+        });
+        auto xml = payload(QStringLiteral("<candidate cid='malformed' host='127.0.0.1' port='%1' priority='100'/>")
+                               .arg(proxy.serverPort()));
+        S::Candidate candidate(nullptr, xml.firstChildElement());
+        check(candidate.isValid(), "Invalid SOCKS regression candidate");
+        int callbacks = 0;
+        bool connected = true;
+        candidate.setState(S::Candidate::Probing);
+        candidate.connectToHost(QStringLiteral("test"), S::Candidate::Pending, &loop, [&](bool success) {
+            ++callbacks;
+            connected = success;
+            loop.quit();
+        });
+        watchdog.start(3000);
+        loop.exec();
+        check(callbacks == 1 && !connected && candidate.state() == S::Candidate::Discarded,
+              "Malformed SOCKS reply did not fail promptly");
+    }
+}
+
 static void testS5BHandshakeTimeout()
 {
     QTcpServer unresponsive;
@@ -496,5 +544,6 @@ int main(int argc, char **argv)
     testOutgoingError(client, S::Candidate::Discarded, false);
     testOutgoingError(client, S::Candidate::Activating, true);
     testCachedProxyDiscovery(client);
+    testMalformedSocksReply();
     qInfo("S5B staged payload, cached proxy discovery and proxy failure regressions passed");
 }

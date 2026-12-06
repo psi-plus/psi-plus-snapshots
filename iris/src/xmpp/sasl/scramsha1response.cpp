@@ -28,10 +28,22 @@
 #include <QtDebug>
 
 namespace XMPP {
+namespace {
+constexpr int digestSize = 20;
+
 QCA::SecureArray HMAC_SHA_1(const QCA::SecureArray &key, const QCA::SecureArray &str)
 {
-    QCA::SecureArray result = QCA::MessageAuthenticationCode("hmac(sha1)", key).process(str);
-    return result;
+    // QCA's MAC constructor already initializes the provider context.
+    if (!QCA::isSupported("hmac(sha1)"))
+        return {};
+    QCA::MessageAuthenticationCode mac("hmac(sha1)", QCA::SymmetricKey(key));
+    return mac.process(str);
+}
+}
+
+bool SCRAMSHA1Response::isSupported()
+{
+    return QCA::isSupported("sha1,hmac(sha1),pbkdf2(sha1)");
 }
 
 SCRAMSHA1Response::SCRAMSHA1Response(const QByteArray &server_first_message, const QByteArray &password_in,
@@ -42,15 +54,12 @@ SCRAMSHA1Response::SCRAMSHA1Response(const QByteArray &server_first_message, con
 
     QRegularExpression pattern("r=(.*),s=(.+),i=(\\d+)");
     auto               match = pattern.match(QString(server_first_message));
-    isValid_                 = match.hasMatch();
-    if (!isValid_) {
-        qWarning("SASL/SCRAM-SHA-1: Failed to match pattern for server-final-message.");
+    if (!match.hasMatch()) {
+        qWarning("SASL/SCRAM-SHA-1: Failed to match pattern for server-first-message.");
         return;
     }
-    QCA::PBKDF2 hi("sha1");
-    if (!hi.context()) {
-        qWarning("SASL/SCRAM-SHA-1: sha1 is not supported by qca.");
-        isValid_ = false;
+    if (!isSupported()) {
+        qWarning("SASL/SCRAM-SHA-1: Required QCA algorithms are unavailable.");
         return;
     }
 
@@ -58,35 +67,40 @@ SCRAMSHA1Response::SCRAMSHA1Response(const QByteArray &server_first_message, con
     QString salt              = match.captured(2);
     QString icount            = match.captured(3);
 
-    unsigned int dkLen;
-
-    QCA::Hash shaHash("sha1");
-    shaHash.update("", 0);
-    dkLen = shaHash.final().size();
-
-    QByteArray password;
+    bool iterationsValid = false;
+    const unsigned int iterations = icount.toUInt(&iterationsValid);
+    if (!iterationsValid || !iterations)
+        return;
 
     // SaltedPassword  := Hi(Normalize(password), salt, i)
     if (salted_password_base64.size() > 0)
         salted_password_
             = QCA::SymmetricKey(QCA::SecureArray(QCA::Base64().stringToArray(salted_password_base64.toUtf8())));
     if (salted_password_.size() == 0) {
-        if (!StringPrepCache::saslprep(pass_in, 1023, pass_out)) {
-            isValid_ = false;
+        if (!StringPrepCache::saslprep(pass_in, 1023, pass_out))
             return;
-        }
-
-        password = pass_out.toUtf8();
-        salted_password_
-            = hi.makeKey(QCA::SecureArray(password), QCA::InitializationVector(QCA::Base64().stringToArray(salt)),
-                         dkLen, icount.toULong());
+        QCA::PBKDF2 hi("sha1");
+        if (!hi.context())
+            return;
+        salted_password_ = hi.makeKey(QCA::SecureArray(pass_out.toUtf8()),
+                                      QCA::InitializationVector(QCA::Base64().stringToArray(salt)),
+                                      digestSize, iterations);
     }
+    if (salted_password_.size() != digestSize)
+        return;
 
     // ClientKey       := HMAC(SaltedPassword, "Client Key")
-    QCA::SecureArray client_key(HMAC_SHA_1(salted_password_.toByteArray(), QByteArray("Client Key")));
+    const auto client_key = HMAC_SHA_1(salted_password_, QByteArray("Client Key"));
+    if (client_key.size() != digestSize)
+        return;
 
     // StoredKey       := H(ClientKey)
-    QCA::SecureArray stored_key = QCA::Hash("sha1").process(client_key);
+    QCA::Hash shaHash("sha1");
+    if (!shaHash.context())
+        return;
+    const QCA::SecureArray stored_key = shaHash.process(client_key);
+    if (stored_key.size() != digestSize)
+        return;
 
     // assemble client-final-message-without-proof
 
@@ -105,10 +119,8 @@ SCRAMSHA1Response::SCRAMSHA1Response(const QByteArray &server_first_message, con
     // client-final-message-without-proof
     QRegularExpression extract_cfmb_pattern("(n=.+)");
     match    = extract_cfmb_pattern.match(QString(client_first_message));
-    isValid_ = match.hasMatch();
-    if (!isValid_) {
+    if (!match.hasMatch())
         return;
-    }
 
     QString client_first_message_bare = match.captured(1);
 
@@ -118,21 +130,30 @@ SCRAMSHA1Response::SCRAMSHA1Response(const QByteArray &server_first_message, con
 
     // ClientSignature := HMAC(StoredKey, AuthMessage)
     QCA::SecureArray client_signature = HMAC_SHA_1(stored_key, auth_message);
+    if (client_signature.size() != digestSize)
+        return;
 
     // ClientProof     := ClientKey XOR ClientSignature
-    QCA::SecureArray client_proof(client_key.size());
+    QCA::SecureArray client_proof(digestSize);
+    if (client_proof.size() != digestSize)
+        return;
     for (int i = 0; i < client_proof.size(); ++i) {
         client_proof[i] = client_key[i] ^ client_signature[i];
     }
 
     // ServerKey       := HMAC(SaltedPassword, "Server Key")
     QCA::SecureArray server_key = HMAC_SHA_1(salted_password_, QByteArray("Server Key"));
+    if (server_key.size() != digestSize)
+        return;
 
     // ServerSignature := HMAC(ServerKey, AuthMessage)
     server_signature_ = HMAC_SHA_1(server_key, auth_message);
+    if (server_signature_.size() != digestSize)
+        return;
 
     final_message_stream << ",p=" << QCA::Base64().arrayToString(client_proof);
     value_ = client_final_message.toUtf8();
+    isValid_ = true;
 }
 
 const QString SCRAMSHA1Response::getSaltedPassword() { return QCA::Base64().arrayToString(salted_password_); }
