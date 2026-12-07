@@ -27,6 +27,7 @@
 #include "xmpp_forwarding.h"
 #include "xmpp_ibb.h"
 #include "xmpp_reference.h"
+#include "xmpp_rtt_xml_p.h"
 #include "xmpp_xmlcommon.h"
 
 #include <QList>
@@ -714,6 +715,7 @@ public:
     bool          threadSend  = false;
     bool          pureSubject = false; // set during parsing is subject exists body doesn't
     StringMap     subject, body;
+    std::optional<Rtt::Packet> rtt;
     QString       thread;
     Stanza::Error error;
 
@@ -870,6 +872,22 @@ QString Message::body(const QString &lang) const
 //! \param lang - requested body's locale
 //! \note Returns first body if not found by locale.
 QString Message::body(const QLocale &lang) const { return body(lang.bcp47Name()); }
+
+bool Message::requiresFullContentEncryption() const { return d && d->rtt.has_value(); }
+
+std::optional<Rtt::Packet> Message::rtt() const { return d ? d->rtt : std::nullopt; }
+
+void Message::setRtt(Rtt::Event event, std::uint32_t sequence, const std::vector<Rtt::Action> &actions,
+                     const std::u32string &id)
+{
+    Rtt::Packet packet { event, sequence, actions, id };
+    if (Rtt::validOutgoingPacket(packet))
+        MessageD()->rtt = std::move(packet);
+    else
+        MessageD()->rtt.reset();
+}
+
+void Message::clearRtt() { MessageD()->rtt.reset(); }
 
 //! \brief Return xhtml body.
 //!
@@ -1440,6 +1458,9 @@ Stanza Message::toStanza(Stream *stream, Jingle::Manager *jingleManager) const
         }
     }
 
+    if (d->rtt)
+        s.appendChild(Rtt::toXml(s.doc(), *d->rtt));
+
     if (d->stylingDisabled)
         s.appendChild(s.createElement(QStringLiteral("urn:xmpp:styling:0"), QStringLiteral("unstyled")));
 
@@ -1823,7 +1844,8 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
     return fromStanza(s, useTimeZoneOffset, timeZoneOffset, nullptr);
 }
 
-bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOffset, Jingle::Manager *jingleManager)
+bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOffset, Jingle::Manager *jingleManager,
+                         bool allowSensitiveExtensions)
 {
     if (s.isNull() || s.kind() != Stanza::Message)
         return false;
@@ -1852,6 +1874,7 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
 
     d->subject.clear();
     d->body.clear();
+    d->rtt.reset();
     d->htmlElements.clear();
     d->thread = QString();
 
@@ -1881,6 +1904,9 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
                 hasBodyOrThread = true;
                 d->thread       = e.text();
             }
+        } else if (isElementNS(e, QStringLiteral("urn:xmpp:rtt:0"), QStringLiteral("rtt"))) {
+            if (allowSensitiveExtensions && !d->rtt)
+                d->rtt = Rtt::fromXml(e);
         } else if (e.tagName() == QLatin1String("event")
                    && e.namespaceURI() == QLatin1String("http://jabber.org/protocol/pubsub#event")) {
             constexpr auto pubSubEventNs = "http://jabber.org/protocol/pubsub#event";

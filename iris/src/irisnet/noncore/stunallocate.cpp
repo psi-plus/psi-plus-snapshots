@@ -1161,6 +1161,8 @@ QByteArray StunAllocate::encode(const QByteArray &datagram, const TransportAddre
         message.setClass(StunMessage::Indication);
         message.setMethod(StunTypes::Send);
         QByteArray id = d->pool->generateId();
+        if (id.size() != 12)
+            return {};
         message.setId((const quint8 *)id.data());
 
         QList<StunMessage::Attribute> list;

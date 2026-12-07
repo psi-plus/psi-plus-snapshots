@@ -26,6 +26,7 @@
 #include "xmpp_omemo.h"
 
 #include <QPointer>
+#include <QDebug>
 #include <QtCrypto>
 
 namespace XMPP { namespace Jingle {
@@ -113,6 +114,11 @@ namespace XMPP { namespace Jingle {
         if (*protocol == OmemoProtocol::Omemo2) {
             key    = QCA::Random::randomArray(32).toByteArray();
             iv     = QCA::Random::randomArray(12).toByteArray();
+            if (key.size() != 32 || iv.size() != 12) {
+                qWarning("JET-OMEMO: random source failed to generate the transport key or IV");
+                done({}, QStringLiteral("Cannot generate the JET transport secret"));
+                return;
+            }
             secret = makeSecret(document, key, iv);
         }
 

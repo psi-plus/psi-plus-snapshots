@@ -105,7 +105,7 @@ else()
 endif()
 
 set(_omemoc_c_flags "${CMAKE_C_FLAGS}")
-string(APPEND _omemoc_c_flags " -I${IRIS_OMEMO_C_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}")
+string(APPEND _omemoc_c_flags " -I\"${IRIS_OMEMO_C_INSTALL_DIR}/${CMAKE_INSTALL_INCLUDEDIR}\"")
 set(_omemoc_cmake_args
     "-DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>"
     "-DLIB_INSTALL_DIR=<INSTALL_DIR>/${CMAKE_INSTALL_LIBDIR}"

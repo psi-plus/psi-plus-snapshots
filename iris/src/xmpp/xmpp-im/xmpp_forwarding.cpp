@@ -91,8 +91,12 @@ bool Forwarding::fromXml(const QDomElement &e, Client *client)
             if (client->pushMessage()->processXmlSubscribers(child, client, true))
                 break;
             Stanza  s = Stanza::fromXml(addCorrectNS(child));
+            const auto *metadata = client->currentEncryptionMetadata(child);
+            const bool allowSensitiveExtensions = !client->currentEncryptionMetadata()
+                || (metadata && metadata->fullContentAuthenticated);
             Message msg;
-            if (msg.fromStanza(s, client->manualTimeZoneOffset(), client->timeZoneOffset(), client->jingleManager())) {
+            if (msg.fromStanza(s, client->manualTimeZoneOffset(), client->timeZoneOffset(), client->jingleManager(),
+                               allowSensitiveExtensions)) {
                 const auto eme
                     = child.elementsByTagNameNS(QLatin1String("urn:xmpp:eme:0"), QLatin1String("encryption"));
                 if (!eme.isEmpty()) {

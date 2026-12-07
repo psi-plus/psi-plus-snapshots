@@ -27,6 +27,7 @@
 #include <iris/xmpp-im/xmpp_receipts.h>
 #include <iris/xmpp-im/xmpp_reference.h>
 #include <iris/xmpp-im/xmpp_rosterx.h>
+#include <iris/xmpp-im/xmpp_rtt.h>
 #include <iris/xmpp-im/xmpp_url.h>
 
 #include <QDomElement>
@@ -140,6 +141,11 @@ public:
     StringMap     subjectMap() const;
     QString       body(const QString &lang = "") const;
     QString       body(const QLocale &lang) const;
+    // Self-contained XEP-0301 value. XML is handled only at the stanza boundary.
+    std::optional<Rtt::Packet> rtt() const;
+    void                       setRtt(Rtt::Event event, std::uint32_t sequence, const std::vector<Rtt::Action> &actions,
+                                      const std::u32string &id = {});
+    void                       clearRtt();
     QString       thread() const;
     Stanza::Error error() const;
 
@@ -345,6 +351,9 @@ public:
     DecryptionFailure decryptionFailure() const;
     void              setDecryptionFailure(DecryptionFailure failure);
 
+    // True when encrypted delivery must protect message extensions, not only the body.
+    bool requiresFullContentEncryption() const;
+
     Stanza toStanza(Stream *stream) const;
     bool   fromStanza(const Stanza &s);
     bool   fromStanza(const Stanza &s, int tzoffset);
@@ -356,7 +365,8 @@ private:
     friend class JT_PushMessage;
 
     Stanza toStanza(Stream *stream, Jingle::Manager *jingleManager) const;
-    bool   fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOffset, Jingle::Manager *jingleManager);
+    bool   fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOffset, Jingle::Manager *jingleManager,
+                      bool allowSensitiveExtensions = true);
 
     class Private;
     QExplicitlySharedDataPointer<Private> d;

@@ -900,18 +900,36 @@ int main(int argc, char **argv)
             message.setAttribute(QStringLiteral("to"), to);
             message.setAttribute(QStringLiteral("type"), QStringLiteral("chat"));
             auto body = document.createElement(QStringLiteral("body"));
-            body.appendChild(document.createTextNode(QStringLiteral("hello")));
+            const auto url = QStringLiteral("aesgcm://example.org/file#") + QString(88, QLatin1Char('a'));
+            body.appendChild(document.createTextNode(url));
             message.appendChild(body);
+            auto reference = document.createElementNS(QStringLiteral("urn:xmpp:reference:0"), QStringLiteral("reference"));
+            reference.setAttribute(QStringLiteral("uri"), url);
+            message.appendChild(reference);
             document.appendChild(message);
             EncryptionContext context;
             context.recipients = { Jid(to) };
+            context.setBodyOnlyFallback();
             std::unique_ptr<EncryptedSession> session(dave.omemo->startSession(EncryptionMethod::XmppStanza, context));
             auto                              job = wait(session->encrypt(message), dave, erin);
             check(job->success(), "the chat message was not encrypted");
+            check(!job->stanza().ownerDocument().toByteArray().contains(url.toUtf8()),
+                  "the encrypted file URL escaped into the outer stanza");
+            check(job->stanza().firstChildElement(QStringLiteral("reference")).isNull(),
+                  "the protected reference escaped into the outer stanza");
             return job->stanza().firstChildElement(QStringLiteral("encrypted")).namespaceURI();
         };
         check(send(erinJid) == OmemoEncryption::namespaceUri(),
               "a message to devices with OMEMO 2 bundles left OMEMO 2");
+
+        // No cached PEP state or full-resource caps for this legacy-only recipient.
+        Endpoint frank(QStringLiteral("frank"));
+        check(wait(frank.omemo->setUp(), frank, dave)->success(), "legacy peer setup failed");
+        const auto frankJid = frank.jid.bare();
+        pep[frankJid].remove(OmemoEncryption::devicesNode());
+        pep[frankJid].remove(OmemoEncryption::bundlesNode());
+        check(send(frankJid) == legacyNs,
+              "a cold bare-JID send did not fall back after an empty OMEMO 2 list");
 
         pep[erinJid][OmemoEncryption::devicesNode()][QStringLiteral("current")]
             = list(OmemoEncryption::namespaceUri(), QStringLiteral("devices"), { erinId, second });

@@ -197,6 +197,8 @@ bool StanzaContentEncryption::isServerProcessedElement(const QDomElement &elemen
 
     const auto ns   = element.namespaceURI();
     const auto name = localName(element);
+    if (ns == QLatin1String("urn:xmpp:carbons:2") && name == QLatin1String("private"))
+        return true;
     if (ns == QLatin1String(HintsNs))
         return true;
     if (ns == QLatin1String(EmeNs))

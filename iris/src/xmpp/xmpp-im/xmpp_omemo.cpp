@@ -17,6 +17,7 @@
 #include "xmpp_client.h"
 #include "xmpp_pubsub.h"
 #include "xmpp_sce.h"
+#include "../xmpp-core/parser.h"
 #include "xmpp_serverinfomanager.h"
 
 #include <QtCrypto>
@@ -3354,7 +3355,7 @@ public:
         }
         // A wire profile chosen explicitly (a reply, the caller's option) is kept.
         const bool legacyFallback = !groupchat && *protocolValue == OmemoProtocol::Omemo2 && !context.replyTo
-            && !context.options.contains(QLatin1String(OmemoProtocolOption))
+            && !context.options.contains(QLatin1String(OmemoProtocolOption)) && !context.requireFullContent
             && available.testFlag(OmemoProtocol::Legacy);
         encryptWith(xml, *protocolValue, legacyFallback, context, job);
         return job;
@@ -3367,6 +3368,11 @@ public:
                      const EncryptionContext &context, EncryptionJob *job)
     {
         auto d = method_->d.get();
+        if (protocol == OmemoProtocol::Legacy && context.requireFullContent) {
+            job->fail(EncryptionJob::Error::Unsupported,
+                      QStringLiteral("This stanza requires full-content encryption; body-only fallback is forbidden"));
+            return;
+        }
         if (protocol == OmemoProtocol::Legacy && localName(xml) != QLatin1String("message")) {
             job->fail(EncryptionJob::Error::Unsupported, QStringLiteral("Legacy OMEMO supports message stanzas only"));
             return;
@@ -3377,6 +3383,16 @@ public:
         inputDocument.appendChild(stanza);
         if (stanza.attribute(QStringLiteral("from")).isEmpty() && d->client->jid().isValid())
             stanza.setAttribute(QStringLiteral("from"), d->client->jid().full());
+
+        if (protocol == OmemoProtocol::Legacy && context.bodyOnlyFallback()) {
+            const auto fallback = bodyOnlyMessage(stanza);
+            if (fallback.isNull()) {
+                job->fail(EncryptionJob::Error::InvalidInput, QStringLiteral("Missing complete encrypted message body fallback"));
+                return;
+            }
+            inputDocument = fallback;
+            stanza = inputDocument.documentElement();
+        }
 
         QDomDocument preparedOuter = inputDocument;
         QByteArray   plaintext;
@@ -3427,6 +3443,27 @@ public:
                     guardedJob->fail(JobError::NoSession, QStringLiteral("The OMEMO wire profile is not ready"));
                     return;
                 }
+                // A successful empty modern device-list response (including item-not-found)
+                // is different from a network error or a list of distrusted devices.
+                // With no modern remote devices, an automatic private-message send may
+                // try the ready legacy profile. Never override explicit profile selection.
+                if (legacyFallback && d->profileState(OmemoProtocol::Legacy) == OmemoEncryption::ProfileState::Ready) {
+                    const auto ownBare = d->client->jid().bare();
+                    bool hasRemote = false;
+                    bool hasModern = false;
+                    for (const auto &owner : owners) {
+                        if (owner == ownBare)
+                            continue;
+                        hasRemote = true;
+                        hasModern |= d->knownProtocolsFor(owner).testFlag(OmemoProtocol::Omemo2);
+                    }
+                    if (hasRemote && !hasModern) {
+                        Q_UNUSED(inputDocument)
+                        encryptWith(stanza, OmemoProtocol::Legacy, false, context, guardedJob);
+                        return;
+                    }
+                }
+
                 QStringList ignored;
                 QString     targetError;
                 const auto  targets
@@ -3856,14 +3893,8 @@ public:
                 job->fail(EncryptionJob::Error::AuthenticationFailed, cryptoError);
                 return job;
             }
-            QDomDocument envelopeDocument;
-#if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
-            const bool envelopeParsed = envelopeDocument.setContent(envelopeBytes, true);
-#else
-            const auto envelopeParsed
-                = envelopeDocument.setContent(envelopeBytes, QDomDocument::ParseOption::UseNamespaceProcessing);
-#endif
-            if (!envelopeParsed) {
+            const auto envelopeDocument = Parser::parseDocument(envelopeBytes);
+            if (envelopeDocument.documentElement().isNull()) {
                 job->fail(EncryptionJob::Error::ProtocolError,
                           QStringLiteral("Decrypted OMEMO payload is not valid XML"));
                 return job;
@@ -3940,6 +3971,7 @@ public:
             }
             emit method_->trustChanged(sender.bare(), wireIdentity, d->newIdentityTrust);
         }
+        metadata.fullContentAuthenticated = protocol == OmemoProtocol::Omemo2 && !protocolOnly;
         metadata.senderKey    = wireIdentity;
         metadata.protocolOnly = protocolOnly;
         metadata.details.insert(QStringLiteral("trustLevel"),
@@ -4073,7 +4105,8 @@ QString                        OmemoEncryption::id() const { return methodId(); 
 QString                        OmemoEncryption::name() const { return QStringLiteral("OMEMO"); }
 EncryptionMethod::Capabilities OmemoEncryption::capabilities() const
 {
-    return supportedProtocols().testFlag(OmemoProtocol::Omemo2) ? XmppStanza | Groupchat : Capabilities(XmppStanza);
+    return supportedProtocols().testFlag(OmemoProtocol::Omemo2) ? XmppStanza | Groupchat | FullContent
+                                                                : Capabilities(XmppStanza);
 }
 
 EncryptionMethod::GroupchatRequirements OmemoEncryption::groupchatRequirements() const

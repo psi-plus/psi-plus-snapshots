@@ -93,13 +93,19 @@ struct Run {
     QPointer<SXE::Application> remote;
 };
 
-Run startSession(Endpoint &alice, Endpoint &bob, bool proceed, bool requireEndToEnd, bool peerRequires = false)
+Run startSession(Endpoint &alice, Endpoint &bob, bool proceed, bool requireEndToEnd, bool peerRequires = false,
+                 bool expectAuthenticationFailure = false)
 {
     Run  run;
     auto connection
         = QObject::connect(bob.client.jingleManager(), &J::Manager::incomingSession, &bob.client,
-                           [&run, peerRequires, proceed](J::Session *session) {
+                           [&run, peerRequires, proceed, expectAuthenticationFailure](J::Session *session) {
                                run.peerSession = session;
+                               // Authentication may reject the transport before the queued
+                               // incomingSession notification. Do not configure a rejected session.
+                               // Only the explicit tampering case permits this early rejection.
+                               if (expectAuthenticationFailure && session->state() >= J::State::Finishing)
+                                   return;
                                check(session->setEncryptionMethod(OmemoEncryption::methodId()),
                                      "Incoming DTLS session could not select OMEMO");
                                session->setEncryptionPolicy(peerRequires ? J::EncryptionPolicy::Required
@@ -368,9 +374,11 @@ void exercise(Endpoint &alice, Endpoint &bob, bool omemo2)
     pumpUntil(alice, bob, [] { return false; }, 200);
 
     // A tampered fingerprint is refused, never retried on an unprotected transport.
-    int replacements = 0;
-    onStanza         = [&replacements](const Endpoint &, QDomElement &stanza) {
+    int replacements = 0, tamperedAccepts = 0;
+    onStanza = [&replacements, &tamperedAccepts](const Endpoint &, QDomElement &stanza) {
         const auto jingle = stanza.firstChildElement(QStringLiteral("jingle"));
+        if (jingle.attribute(QStringLiteral("action")) == QLatin1String("session-accept"))
+            ++tamperedAccepts;
         if (jingle.attribute(QStringLiteral("action")) == QLatin1String("transport-replace"))
             ++replacements;
         if (jingle.attribute(QStringLiteral("action")) != QLatin1String("session-initiate"))
@@ -384,8 +392,10 @@ void exercise(Endpoint &alice, Endpoint &bob, bool omemo2)
             data[data.size() / 2] = char(data[data.size() / 2] ^ 0x5a);
         text.setData(QString::fromLatin1(data.toBase64()));
     };
-    run = startSession(alice, bob, true, false);
+    run = startSession(alice, bob, true, false, false, true);
     pumpUntil(alice, bob, [&run] { return !run.session || run.session->state() == J::State::Finished; }, 5000);
+    check(!run.session || run.session->state() == J::State::Finished, "tampered session did not finish");
+    check(tamperedAccepts == 0, "a tampered fingerprint was accepted");
     check(!run.peerSession || run.peerSession->state() == J::State::Finished,
           "a tampered fingerprint was allowed to start a transport");
     check(!synchronized(run.local, run.remote) && replacements == 0,

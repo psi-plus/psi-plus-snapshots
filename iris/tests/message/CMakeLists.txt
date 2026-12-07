@@ -1,4 +1,20 @@
 find_package(Qt${QT_DEFAULT_MAJOR_VERSION} REQUIRED COMPONENTS Core Xml)
+add_executable(message_rtt_test rtt.cpp)
+target_link_libraries(message_rtt_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+add_test(NAME message_rtt COMMAND message_rtt_test)
+set_tests_properties(message_rtt PROPERTIES TIMEOUT 10)
+
+add_executable(message_xmlwhitespace_test xmlwhitespace.cpp)
+target_link_libraries(message_xmlwhitespace_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+add_test(NAME message_xmlwhitespace COMMAND message_xmlwhitespace_test)
+set_tests_properties(message_xmlwhitespace PROPERTIES TIMEOUT 10)
+
+if(IRIS_ENABLE_OMEMO)
+    add_executable(message_rttomemo_test rttomemo.cpp)
+    target_link_libraries(message_rttomemo_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+    add_test(NAME message_rttomemo COMMAND message_rttomemo_test)
+    set_tests_properties(message_rttomemo PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+endif()
 
 add_executable(message_carbons_test carbons.cpp)
 target_link_libraries(message_carbons_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core
@@ -107,3 +123,8 @@ target_link_libraries(message_encryptionstream_test PRIVATE iris Qt${QT_DEFAULT_
     Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
 add_test(NAME message_encryptionstream COMMAND message_encryptionstream_test)
 set_tests_properties(message_encryptionstream PROPERTIES TIMEOUT 10)
+
+add_executable(message_rttcore_test rttcore.cpp)
+target_link_libraries(message_rttcore_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core)
+add_test(NAME message_rttcore COMMAND message_rttcore_test)
+set_tests_properties(message_rttcore PROPERTIES TIMEOUT 10)

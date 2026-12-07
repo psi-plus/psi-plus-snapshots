@@ -75,6 +75,10 @@ public:
         QExplicitlySharedDataPointer<Private> d;
     };
 
+    // Parse one complete XML document using the stream parser's DOM builder.
+    // Returns a null document for malformed or restricted XML.
+    static QDomDocument parseDocument(const QByteArray &xml);
+
     Parser();
     ~Parser();
 

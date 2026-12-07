@@ -10,6 +10,7 @@
 
 #include "xmpp_file-sharing.h"
 
+#include <QDebug>
 #include <QtCrypto>
 
 #include <algorithm>
@@ -632,6 +633,10 @@ std::optional<EncryptedPayload> encrypt(Cipher cipher, const QByteArray &plainte
     EncryptedPayload result;
     result.key = QCA::Random::randomArray(int(keySize(cipher))).toByteArray();
     result.iv  = QCA::Random::randomArray(int(ivSize(cipher))).toByteArray();
+    if (result.key.size() != keySize(cipher) || result.iv.size() != ivSize(cipher)) {
+        qWarning("File sharing: random source failed to generate the encryption key or IV");
+        return std::nullopt;
+    }
 
     if (cipher == Cipher::Aes256CbcPkcs7) {
         QCA::Cipher qcaCipher(QStringLiteral("aes256"), QCA::Cipher::CBC, QCA::Cipher::PKCS7, QCA::Encode,

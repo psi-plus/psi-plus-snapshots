@@ -235,6 +235,7 @@ public:
     QCA::SecureArray                        stunRelayTcpPass;
     QPointer<AbstractStunDisco>             stunDiscoverer;
     QString                                 localUser, localPass;
+    quint64                                 nextCandidateId = 0;
     QString                                 peerUser, peerPass;
     std::vector<Component>                  components;
     QList<IceComponent::Candidate>          localCandidates;
@@ -333,6 +334,14 @@ public:
 
         localUser = IceAgent::randomCredential(4);
         localPass = IceAgent::randomCredential(22);
+        if (localUser.size() != 4 || localPass.size() != 22) {
+            qCWarning(irisIce, "Cannot start ICE: random source failed to generate local credentials");
+            localUser.clear();
+            localPass.clear();
+            state = Stopped;
+            emit q->error(ErrorGeneric);
+            return;
+        }
 
         if (!useLocal)
             useStunBind = false;
@@ -1211,13 +1220,9 @@ private:
 
     QString generateIdForCandidate()
     {
-        QString id;
-        do {
-            id = IceAgent::randomCredential(10);
-        } while (std::find_if(localCandidates.begin(), localCandidates.end(),
-                              [&id](auto const &c) { return c.info->id == id; })
-                 != localCandidates.end());
-        return id;
+        // Candidate identifiers only need to be unique within this ICE
+        // association. Keep them independent of cryptographic entropy.
+        return QString::number(++nextCandidateId);
     }
 
     void tryReadyToSendMedia()

@@ -98,6 +98,10 @@ public:
     QByteArray  senderKey;
     bool        protocolOnly = false;
     QVariantMap details;
+    // True only for authenticated extension content, excluding server-processed hints.
+    // When false, successful decryption does not authenticate outer extensions.
+    // The protocol layer must not interpret such extensions as protected content.
+    bool fullContentAuthenticated = false;
 };
 
 /**
@@ -117,10 +121,17 @@ public:
     QList<Jid>                        recipients;
     std::optional<EncryptionMetadata> replyTo;
     QVariantMap                       options;
+    bool requireFullContent = false; // Sticky per stanza: body-only profiles/fallback are forbidden.
     // Historical replay may update cryptographic receive state, but must not
     // acknowledge old key exchanges or send ratchet heartbeat messages.
     bool isArchiveReplay() const { return options.value(QStringLiteral("archiveReplay")).toBool(); }
     void setArchiveReplay(bool enabled = true) { options.insert(QStringLiteral("archiveReplay"), enabled); }
+
+    // The caller supplied a complete body fallback. Implementations which cannot
+    // encrypt extension elements must remove them before encryption, never send
+    // them in the clear. Full-content implementations keep the original stanza.
+    bool bodyOnlyFallback() const { return options.value(QStringLiteral("bodyOnlyFallback")).toBool(); }
+    void setBodyOnlyFallback(bool enabled = true) { options.insert(QStringLiteral("bodyOnlyFallback"), enabled); }
 };
 
 /** Asynchronous result of a single encryption/decryption operation. */
@@ -191,6 +202,10 @@ public:
     // Validate session state, track jobs, and dispatch to protocol implementations.
     // Per-operation context is merged with the long-lived peer context.
     // Concurrent jobs never modify the session's base context.
+    // Low-level XML callers must specify requireFullContent for sensitive
+    // extension content. Client::sendMessageEncrypted derives typed message policy.
+    // Raw decryption results may include unauthenticated outer extensions;
+    // inspect metadata().fullContentAuthenticated before interpreting them.
     EncryptionJob *encrypt(const QDomElement &xml, const EncryptionContext &operation = {});
     EncryptionJob *decrypt(const QDomElement &xml, const EncryptionContext &operation = {});
     EncryptionJob *encrypt(const QByteArray &data);
@@ -212,6 +227,9 @@ public:
     EncryptionJob *decryptChunk(const QByteArray &chunk, bool final = false);
 
 protected:
+    // For an explicitly authorized body fallback, retain the body and public
+    // processing hints only. Returns a null document when no body is present.
+    static QDomDocument bodyOnlyMessage(const QDomElement &xml);
     virtual EncryptionJob *doEncrypt(const QDomElement &xml, const EncryptionContext &context);
     virtual EncryptionJob *doDecrypt(const QDomElement &xml, const EncryptionContext &context);
     virtual EncryptionJob *doEncrypt(const QByteArray &data);
@@ -235,12 +253,13 @@ class EncryptionMethod : public QObject {
 public:
     enum class Availability { Unknown, Available, Unavailable };
     enum Capability {
-        XmppStanza  = 0x1, /**< XML stanza/SCE style encryption. */
-        DataMessage = 0x2, /**< An independent byte message, processed at once. */
-        DataStream  = 0x4, /**< Incremental stream/keying adapter. */
-        Groupchat   = 0x8, /**< Groupchat stanza encryption; combine with XmppStanza. */
-        TextBodyOnly = 0x10, /**< Cannot protect standalone non-text message notifications. */
-        PlaintextDeliveryReceipts = 0x20 /**< Protocol explicitly permits unencrypted live delivery receipts. */
+        XmppStanza                = 0x1,  /**< XML stanza/SCE style encryption. */
+        DataMessage               = 0x2,  /**< An independent byte message, processed at once. */
+        DataStream                = 0x4,  /**< Incremental stream/keying adapter. */
+        Groupchat                 = 0x8,  /**< Groupchat stanza encryption; combine with XmppStanza. */
+        TextBodyOnly              = 0x10, /**< Cannot protect standalone non-text message notifications. */
+        PlaintextDeliveryReceipts = 0x20, /**< Protocol explicitly permits unencrypted live delivery receipts. */
+        FullContent = 0x40 /**< Honors EncryptionContext::requireFullContent without body-only fallback. */
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 

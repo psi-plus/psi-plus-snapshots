@@ -161,7 +161,7 @@ public:
     void    setRealm(const QString &realm);
     void    continueAfterParams(const TransportAddress &addr);
 
-    // for use with stun indications
+    // For use with STUN indications. Returns empty on RNG failure or exhaustion.
     QByteArray generateId() const;
 
     void setDebugLevel(DebugLevel level); // default DL_None

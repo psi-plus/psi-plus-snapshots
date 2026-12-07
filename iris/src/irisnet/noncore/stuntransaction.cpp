@@ -30,6 +30,7 @@
 #include <QMetaType>
 #include <QTime>
 #include <QTimer>
+#include <QDebug>
 #include <QtCrypto>
 
 Q_DECLARE_METATYPE(XMPP::StunTransaction::Error)
@@ -182,7 +183,10 @@ public:
 
     void tryRequest()
     {
-        emit q->createMessage(pool->d->generateId());
+        const auto transactionId = pool->d->generateId();
+        origMessage = StunMessage();
+        if (transactionId.size() == 12)
+            emit q->createMessage(transactionId);
 
         if (origMessage.isNull()) {
             // since a transaction is not cancelable nor reusable,
@@ -489,13 +493,17 @@ void StunTransaction::setFingerprintRequired(bool enabled) { d->fpRequired = ena
 //----------------------------------------------------------------------------
 QByteArray StunTransactionPoolPrivate::generateId() const
 {
-    QByteArray id;
-
-    do {
-        id = QCA::Random::randomArray(12).toByteArray();
-    } while (idToTrans.contains(id));
-
-    return id;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        const auto id = QCA::Random::randomArray(12).toByteArray();
+        if (id.size() != 12) {
+            qWarning("STUN: random source failed to generate a transaction ID");
+            return {};
+        }
+        if (!idToTrans.contains(id))
+            return id;
+    }
+    qWarning("STUN: could not generate a unique transaction ID after 32 attempts");
+    return {};
 }
 
 void StunTransactionPoolPrivate::insert(StunTransaction *trans)

@@ -117,6 +117,7 @@ public:
     void setIncomingEncryptedStanzaHandler(IncomingEncryptedStanzaHandler handler);
     // An explicitly named method uses a one-operation session; protocol owners
     // with established sessions pass them using the overload below.
+    // Raw stanza callers must supply their own content-protection requirements.
     EncryptionJob *sendEncrypted(const QDomElement &, const QString &methodId, const EncryptionContext &);
     EncryptionJob *sendEncrypted(const QDomElement &, EncryptedSession *session,
                                  const EncryptionContext &operation = {});
@@ -136,6 +137,7 @@ public:
     void           sendMessage(Message &);
     EncryptionJob *sendMessageEncrypted(Message &, const QString &methodId, const EncryptionContext &);
     EncryptionJob *sendMessageEncrypted(Message &, EncryptedSession *session);
+    EncryptionJob *sendMessageEncrypted(Message &, EncryptedSession *session, const EncryptionContext &operation);
     void           sendSubscription(const Jid &, const QString &, const QString &nick = QString());
     void           setPresence(const Status &);
 
@@ -162,6 +164,8 @@ public:
     void                      setCaps(const CapsSpec &);
     EncryptionManager        *encryptionManager() const;
     const EncryptionMetadata *currentEncryptionMetadata() const;
+    // Metadata for the actual decrypted stanza, not a forwarding wrapper.
+    const EncryptionMetadata *currentEncryptionMetadata(const QDomElement &stanza) const;
 
     void                setIdentity(const DiscoItem::Identity &);
     DiscoItem::Identity identity() const;
@@ -275,7 +279,8 @@ private:
     void cancelPendingDecryptionJobs();
     void distribute(const QDomElement &);
     bool distributeEncryptedCarbon(const QDomElement &);
-    void distributeDecrypted(const QDomElement &, const EncryptionMetadata *metadata);
+    void distributeDecrypted(const QDomElement &, const EncryptionMetadata *metadata,
+                             const QDomElement &decryptedStanza = {});
     void importRoster(const Roster &);
     void importRosterItem(const RosterItem &);
     void updateSelfPresence(const Jid &, const Status &);

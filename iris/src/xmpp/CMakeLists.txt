@@ -80,6 +80,7 @@ set(XMPP_IM_HEADERS
     xmpp-im/xmpp_httpauthrequest.h
     xmpp-im/xmpp_liveroster.h
     xmpp-im/xmpp_liverosteritem.h
+    xmpp-im/xmpp_rtt.h
     xmpp-im/xmpp_message.h
     xmpp-im/xmpp_jinglemessage.h
     xmpp-im/xmpp_muc.h
@@ -204,6 +205,8 @@ target_sources(iris PRIVATE
     xmpp-im/xmpp_moderation.cpp
     xmpp-im/xmpp_pubsub.cpp
     xmpp-im/xmpp_omemostorage.cpp
+    xmpp-im/xmpp_rtt.cpp
+    xmpp-im/xmpp_rtt_xml.cpp
     xmpp-im/xmpp_sce.cpp
     xmpp-im/xmpp_reference.cpp
     xmpp-im/xmpp_serverinfomanager.cpp

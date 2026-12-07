@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include <QtCore>
 #include <QtCrypto>
+#include <qcaprovider.h>
 #include <QtNetwork>
 // Exercise retained STUN transactions deterministically without waiting for a
 // real network timeout or adding private transport state to the public API.
@@ -253,10 +254,63 @@ static void usableConnectivityCancelsPacTimeout()
     check(!d->pacTimer, "PAC timer survived usable ICE connectivity");
 }
 
+static void entropyFailure()
+{
+    class FailedRandom : public QCA::RandomContext {
+    public:
+        explicit FailedRandom(QCA::Provider *p) : RandomContext(p) { }
+        QCA::Provider::Context *clone() const override { return new FailedRandom(provider()); }
+        QCA::SecureArray nextBytes(int) override { return {}; }
+    };
+    class FailedProvider : public QCA::Provider {
+    public:
+        int qcaVersion() const override { return QCA_VERSION; }
+        QString name() const override { return QStringLiteral("iris-test-failed-rng"); }
+        QStringList features() const override { return { QStringLiteral("random") }; }
+        Context *createContext(const QString &) override { return new FailedRandom(this); }
+    };
+
+    const auto previous = QCA::globalRandomProvider();
+    const auto name = QStringLiteral("iris-test-failed-rng");
+    check(QCA::insertProvider(new FailedProvider), "could not install RNG failure fixture");
+    QCA::setGlobalRandomProvider(name);
+    {
+        check(IceAgent::randomCredential(22).isEmpty(), "failed RNG produced an ICE password");
+        Ice176 ice;
+        int errors = 0;
+        QObject::connect(&ice, &Ice176::error, [&](Ice176::Error error) {
+            check(error == Ice176::ErrorGeneric, "wrong ICE entropy failure");
+            ++errors;
+        });
+        ice.start(Ice176::Initiator);
+        check(ice.isStopped() && errors == 1 && ice.localUfrag().isEmpty() && ice.localPassword().isEmpty(),
+              "ICE started with invalid credentials");
+
+        auto pool = StunTransactionPool::Ptr::create(StunTransaction::Tcp);
+        check(pool->generateId().isEmpty(), "failed RNG produced a STUN transaction ID");
+        int writes = 0, requests = 0, failures = 0;
+        StunTransaction transaction;
+        QObject::connect(pool.data(), &StunTransactionPool::outgoingMessage,
+                         [&](const QByteArray &, const TransportAddress &) { ++writes; });
+        QObject::connect(&transaction, &StunTransaction::createMessage, [&](const QByteArray &) { ++requests; });
+        QObject::connect(&transaction, &StunTransaction::error, [&](StunTransaction::Error error) {
+            check(error == StunTransaction::ErrorGeneric, "wrong STUN entropy failure");
+            ++failures;
+        });
+        transaction.start(pool.data());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        check(writes == 0 && requests == 0 && failures == 1, "STUN used an invalid transaction ID");
+    }
+    QCA::setGlobalRandomProvider(previous);
+    check(QCA::unloadProvider(name), "could not remove RNG failure fixture");
+    check(IceAgent::randomCredential(22).size() == 22, "ICE RNG did not recover");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
+    entropyFailure();
     stoppedCallbacks();
     discardedPairRetiresBinding();
     replacementRetiresOldBinding();

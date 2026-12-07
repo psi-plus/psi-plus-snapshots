@@ -159,6 +159,7 @@ public:
     Client::IncomingEncryptedStanzaHandler incomingEncryptedStanzaHandler;
     QSet<EncryptionJob *>                  pendingIncomingDecryptionJobs;
     const EncryptionMetadata              *currentEncryptionMetadata = nullptr;
+    QDomElement                            currentDecryptedStanza;
     JT_PushMessage                        *pushMessage               = nullptr;
 };
 
@@ -783,9 +784,9 @@ bool Client::distributeEncryptedCarbon(const QDomElement &x)
             return;
         }
 
-        const auto decrypted = document.importNode(job->stanza(), true);
+        const auto decrypted = document.importNode(job->stanza(), true).toElement();
         encryptedForwarded.parentNode().replaceChild(decrypted, encryptedForwarded);
-        distributeDecrypted(carbon, &job->metadata());
+        distributeDecrypted(carbon, &job->metadata(), decrypted);
         job->deleteLater();
     };
     if (job->isFinished()) {
@@ -798,7 +799,8 @@ bool Client::distributeEncryptedCarbon(const QDomElement &x)
     return true;
 }
 
-void Client::distributeDecrypted(const QDomElement &x, const EncryptionMetadata *metadata)
+void Client::distributeDecrypted(const QDomElement &x, const EncryptionMetadata *metadata,
+                                 const QDomElement &decryptedStanza)
 {
     // Encryption backends may consume protocol-management stanzas (for example
     // OMEMO empty key-exchange/heartbeat messages) without exposing them as
@@ -806,9 +808,12 @@ void Client::distributeDecrypted(const QDomElement &x, const EncryptionMetadata 
     if (metadata && metadata->protocolOnly)
         return;
 
-    const auto previousMetadata  = d->currentEncryptionMetadata;
+    const auto previousMetadata = d->currentEncryptionMetadata;
+    const auto previousStanza   = d->currentDecryptedStanza;
     d->currentEncryptionMetadata = metadata;
-    const bool handled           = rootTask()->take(x);
+    d->currentDecryptedStanza = metadata ? (decryptedStanza.isNull() ? x : decryptedStanza) : QDomElement();
+    const bool handled = rootTask()->take(x);
+    d->currentDecryptedStanza = previousStanza;
     d->currentEncryptionMetadata = previousMetadata;
 
     if (!handled && (x.attribute("type") == "get" || x.attribute("type") == "set")) {
@@ -1265,6 +1270,7 @@ EncryptionJob *Client::sendMessageEncrypted(Message &m, const QString &methodId,
         m.setId(genUniqueId());
     Stanza            stanza  = m.toStanza(&stream());
     EncryptionContext context = inputContext;
+    context.requireFullContent |= m.requiresFullContentEncryption();
     if (context.recipients.isEmpty() && !m.to().isEmpty())
         context.recipients.append(m.to());
     m.setWasEncrypted(true);
@@ -1273,6 +1279,11 @@ EncryptionJob *Client::sendMessageEncrypted(Message &m, const QString &methodId,
 }
 
 EncryptionJob *Client::sendMessageEncrypted(Message &m, EncryptedSession *session)
+{
+    return sendMessageEncrypted(m, session, {});
+}
+
+EncryptionJob *Client::sendMessageEncrypted(Message &m, EncryptedSession *session, const EncryptionContext &operation)
 {
     if (!hasStream()) {
         auto job = new EncryptionJob(d->encryptionManager);
@@ -1289,7 +1300,9 @@ EncryptionJob *Client::sendMessageEncrypted(Message &m, EncryptedSession *sessio
     Stanza stanza = m.toStanza(&stream());
     m.setWasEncrypted(true);
     m.setEncryptionProtocol(session->methodId());
-    return sendEncrypted(stanza.element(), session);
+    EncryptionContext context = operation;
+    context.requireFullContent |= m.requiresFullContentEncryption();
+    return sendEncrypted(stanza.element(), session, context);
 }
 
 void Client::sendSubscription(const Jid &jid, const QString &type, const QString &nick)
@@ -1467,6 +1480,11 @@ void Client::setCaps(const CapsSpec &s)
 EncryptionManager *Client::encryptionManager() const { return d->encryptionManager; }
 
 const EncryptionMetadata *Client::currentEncryptionMetadata() const { return d->currentEncryptionMetadata; }
+
+const EncryptionMetadata *Client::currentEncryptionMetadata(const QDomElement &stanza) const
+{
+    return !stanza.isNull() && stanza == d->currentDecryptedStanza ? d->currentEncryptionMetadata : nullptr;
+}
 
 DiscoItem::Identity Client::identity() const { return d->identity; }
 

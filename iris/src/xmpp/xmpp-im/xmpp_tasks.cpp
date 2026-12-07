@@ -999,8 +999,12 @@ bool JT_PushMessage::take(const QDomElement &e)
         return false;
     }
 
+    const auto *metadata = client()->currentEncryptionMetadata(e1);
+    const bool allowSensitiveExtensions = !client()->currentEncryptionMetadata()
+        || (metadata && metadata->fullContentAuthenticated);
     Message m;
-    if (!m.fromStanza(s, client()->manualTimeZoneOffset(), client()->timeZoneOffset(), client()->jingleManager())) {
+    if (!m.fromStanza(s, client()->manualTimeZoneOffset(), client()->timeZoneOffset(), client()->jingleManager(),
+                      allowSensitiveExtensions)) {
         // printf("bad message\n");
         return false;
     }

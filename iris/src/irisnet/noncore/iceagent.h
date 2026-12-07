@@ -20,6 +20,7 @@ public:
                        const QHostAddress         &stunServAddr     = QHostAddress(),
                        QAbstractSocket::SocketType stunRequestProto = QAbstractSocket::UnknownSocketType);
 
+    // Returns an empty string if the random source cannot supply the requested bytes.
     static QString randomCredential(int len);
 
 private:
