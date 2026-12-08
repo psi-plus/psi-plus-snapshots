@@ -45,8 +45,8 @@ public:
         QDomDocument       plaintext;
         EncryptionMetadata metadata;
     };
-    // Called only after OMEMO encryption succeeds, before writing the stanza.
-    void       rememberEncryptedEcho(const QDomElement &original, const QString &methodId, const QString &fingerprint);
+    // Called after successful encryption, before writing the stanza.
+    void       rememberEncryptedEcho(const QDomElement &original, const EncryptionMetadata &metadata);
     EchoResult resolveEncryptedEcho(const QDomElement &stanza, const QString &methodId);
     QDomDocument archivedEcho(const QDomElement &stanza, const QString &archiveId) const;
     void         clear();
@@ -71,9 +71,11 @@ private:
     struct Echo {
         QDomDocument plaintext;
         Jid          occupant;
+        QString      methodId;
         QString      fingerprint;
         QString      archiveId;
         bool         currentVisit = true;
+        bool         archiveAllowed = false;
     };
 
     Room          *findRoom(const Jid &room);

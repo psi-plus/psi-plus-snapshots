@@ -79,6 +79,64 @@ void injectCarbon(Endpoint &recipient, const QDomDocument &encrypted, const QStr
     recipient.stream.inject(parsed.documentElement());
 }
 
+// Empty Legacy ciphertext is still an authenticated body, not key transport.
+void exerciseLegacyEmptyBodies()
+{
+    Endpoint alice(QStringLiteral("alice")), bob(QStringLiteral("bob"));
+    for (auto *endpoint : { &alice, &bob })
+        check(wait(endpoint->omemo->setUp(), alice, bob)->success(), "Legacy OMEMO setup failed");
+
+    const auto profile = QStringLiteral("legacy");
+    const auto ns      = OmemoEncryption::legacyNamespaceUri();
+    for (auto [sender, recipient] : { std::pair<Endpoint *, Endpoint *> { &alice, &bob }, { &bob, &alice } }) {
+        int received = 0;
+        QObject observer;
+        QObject::connect(&recipient->client, &Client::messageReceived, &observer, [&](const Message &message) {
+            check(message.wasEncrypted() && !message.body().isNull() && message.body().isEmpty(),
+                  "Legacy empty body was not restored as explicit, authenticated content");
+            const auto *metadata = recipient->client.currentEncryptionMetadata();
+            check(metadata && !metadata->protocolOnly && !metadata->fullContentAuthenticated,
+                  "Legacy empty body has incorrect authentication metadata");
+            ++received;
+        });
+        for (bool whitespace : { false, true }) {
+            auto wire = encrypt(*sender, *recipient, profile,
+                                whitespace ? QStringLiteral("legacy-whitespace") : QStringLiteral("legacy-empty"),
+                                QStringLiteral(""));
+            const auto payloads = wire.elementsByTagNameNS(ns, QStringLiteral("payload"));
+            check(payloads.size() == 1 && payloads.at(0).toElement().text().isEmpty(),
+                  "Legacy empty body must retain its empty ciphertext element");
+            if (whitespace)
+                payloads.at(0).appendChild(wire.createTextNode(QStringLiteral(" \t\n")));
+            recipient->stream.inject(wire.documentElement());
+            pump(alice, bob);
+            check(received == (whitespace ? 2 : 1), "Legacy empty body was not delivered");
+        }
+
+        // Remove the ciphertext from a nonempty body but retain its original
+        // authentication tag. Empty payloads must still reach GCM verification.
+        auto tampered = encrypt(*sender, *recipient, profile, QStringLiteral("legacy-tampered"),
+                                QStringLiteral("authenticated text"));
+        auto payload = tampered.elementsByTagNameNS(ns, QStringLiteral("payload")).at(0).toElement();
+        check(!payload.isNull() && !payload.text().isEmpty(), "Missing nonempty Legacy ciphertext");
+        while (!payload.firstChild().isNull())
+            payload.removeChild(payload.firstChild());
+
+        EncryptionContext context;
+        context.recipients = { sender->jid.bare() };
+        auto *session = recipient->client.encryptionManager()->startSession(
+            OmemoEncryption::methodId(), EncryptionMethod::XmppStanza, context);
+        check(session != nullptr, "Cannot create Legacy receiver session");
+        auto *job = wait(session->decrypt(tampered.documentElement(), context), alice, bob);
+        check(!job->success() && job->error() == EncryptionJob::Error::AuthenticationFailed,
+              "Legacy empty ciphertext bypassed GCM authentication");
+        session->close();
+    }
+    pep.clear();
+    pepItemOrder.clear();
+    pepNodeOptions.clear();
+}
+
 void exercise(const QString &profile)
 {
     Endpoint alice(QStringLiteral("alice"));
@@ -375,6 +433,7 @@ int main(int argc, char **argv)
         exerciseSentCarbon(QStringLiteral("omemo2"));
     }
     if (supported.testFlag(OmemoProtocol::Legacy)) {
+        exerciseLegacyEmptyBodies();
         exercise(QStringLiteral("legacy"));
         exerciseSentCarbon(QStringLiteral("legacy"));
     }

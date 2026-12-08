@@ -288,8 +288,9 @@ client->replyEncrypted(reply, metadata);
 ```
 
 Successful message encryption and direct message decryption provide
-`omemoCiphertextFingerprint` in their encryption metadata.
-`OmemoEncryption::ciphertextFingerprint()` computes
+the generic `EncryptionMetadata::ciphertextFingerprint` field.
+`EncryptionMethod::stanzaFingerprint()` (also available as the OMEMO-specific
+static helper `OmemoEncryption::ciphertextFingerprint()`) computes
 the same value from an archived encrypted element even if the outer stanza ID
 or addresses differ. The application can use the value to find its existing
 plaintext within the same conversation before attempting archive decryption.

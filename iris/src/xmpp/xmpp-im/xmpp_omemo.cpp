@@ -323,11 +323,17 @@ namespace {
         return true;
     }
 
-    QByteArray base64Element(const QDomElement &element, bool *ok = nullptr)
+    QByteArray base64Element(const QDomElement &element, bool *ok = nullptr, bool allowEmpty = false)
     {
         const QByteArray encoded = element.text().trimmed().toLatin1();
+        if (encoded.isEmpty()) {
+            const bool valid = allowEmpty && !element.isNull() && element.firstChildElement().isNull();
+            if (ok)
+                *ok = valid;
+            return valid ? QByteArrayLiteral("") : QByteArray();
+        }
         const QByteArray decoded = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
-        const bool       valid   = !encoded.isEmpty() && !decoded.isNull();
+        const bool       valid   = !decoded.isNull();
         if (ok)
             *ok = valid;
         return valid ? decoded : QByteArray();
@@ -3688,8 +3694,7 @@ public:
                         }
                         metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
                         if (localName(outer) == QLatin1String("message"))
-                            metadata.details.insert(QStringLiteral("omemoCiphertextFingerprint"),
-                                                    OmemoEncryption::ciphertextFingerprint(outer));
+                            metadata.ciphertextFingerprint = OmemoEncryption::ciphertextFingerprint(outer);
                         if (!omittedRecipients.isEmpty())
                             metadata.details.insert(QStringLiteral("uncoveredRecipients"), omittedRecipients);
                         guardedJob->complete(outer, metadata);
@@ -3777,8 +3782,10 @@ public:
         const auto encryptedKey = base64Element(ourKey, &keyOk);
         QByteArray payload;
         bool       payloadOk = true;
+        // Legacy AES-GCM can have zero ciphertext bytes; its authentication tag
+        // travels with the encrypted key. An absent payload is still key transport.
         if (!payloadElement.isNull())
-            payload = base64Element(payloadElement, &payloadOk);
+            payload = base64Element(payloadElement, &payloadOk, protocol == OmemoProtocol::Legacy);
         if (!keyOk || !payloadOk) {
             job->fail(EncryptionJob::Error::ProtocolError, QStringLiteral("OMEMO stanza contains invalid base64"));
             return job;
@@ -3979,8 +3986,7 @@ public:
         metadata.details.insert(QStringLiteral("empty"), protocolOnly);
         metadata.details.insert(QStringLiteral("ratchetCounter"), messageCounter);
         if (localName(xml) == QLatin1String("message") && !isMuc)
-            metadata.details.insert(QStringLiteral("omemoCiphertextFingerprint"),
-                                    OmemoEncryption::ciphertextFingerprint(xml));
+            metadata.ciphertextFingerprint = OmemoEncryption::ciphertextFingerprint(xml);
         job->complete(restoredStanza, metadata);
 
         if (protocol == OmemoProtocol::Omemo2) {
@@ -4034,6 +4040,11 @@ QString OmemoEncryption::ciphertextFingerprint(const QDomElement &message)
     if (!appendCiphertextElement(data, encrypted->element, 0))
         return {};
     return QString::fromLatin1(QCryptographicHash::hash(serialized, QCryptographicHash::Sha256).toHex());
+}
+
+QString OmemoEncryption::stanzaFingerprint(const QDomElement &stanza) const
+{
+    return ciphertextFingerprint(stanza);
 }
 
 OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, EncryptionTrustStorage *trustStorage,
@@ -4164,6 +4175,11 @@ bool OmemoEncryption::isProtocolOnlyStanza(const QDomElement &stanza) const
             return false;
     }
     return true;
+}
+
+bool OmemoEncryption::fullContentAvailable(const Jid &peer) const
+{
+    return (protocolsFor(peer) & readyProtocols()).testFlag(OmemoProtocol::Omemo2);
 }
 
 EncryptionMethod::Availability OmemoEncryption::availability(const Jid &peer) const

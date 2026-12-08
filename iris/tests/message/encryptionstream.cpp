@@ -127,7 +127,10 @@ public:
             presences.append(stanza.toString());
         if (stanza.element().tagName() == QStringLiteral("iq"))
             iqs.append(stanza.toString());
+        if (stanza.element().tagName() == QStringLiteral("message"))
+            ++messages;
     }
+    int messages = 0;
     QStringList presences, iqs;
     bool   stanzaAvailable() const override { return !incoming.isEmpty(); }
     Stanza read() override { return incoming.takeFirst(); }
@@ -148,8 +151,14 @@ public:
     QList<Operation> pending;
     QString          id() const override { return QStringLiteral("test-deferred-incoming"); }
     QString          name() const override { return id(); }
-    Capabilities     capabilities() const override { return XmppStanza; }
+    Capabilities     capabilities() const override { return XmppStanza | Groupchat; }
     Features         features() const override { return {}; }
+    QString stanzaFingerprint(const QDomElement &stanza) const override
+    {
+        if (!canDecrypt(stanza))
+            return {};
+        return stanza.firstChildElement(QStringLiteral("encrypted")).attribute(QStringLiteral("digest"));
+    }
     bool             canDecrypt(const QDomElement &stanza) const override
     {
         return stanza.firstChildElement(QStringLiteral("encrypted")).namespaceURI()
@@ -161,6 +170,22 @@ public:
         Session(DeferredMethod *method, const EncryptionContext &base) :
             EncryptedSession(method->id(), base), method(method)
         {
+        }
+        EncryptionJob *doEncrypt(const QDomElement &stanza, const EncryptionContext &) override
+        {
+            QDomDocument doc;
+            auto outer = doc.importNode(stanza, false).toElement();
+            doc.appendChild(outer);
+            auto payload = doc.createElementNS(QStringLiteral("urn:psi:test:deferred-incoming"),
+                                               QStringLiteral("encrypted"));
+            payload.setAttribute(QStringLiteral("digest"), QStringLiteral("fixture-digest"));
+            outer.appendChild(payload);
+            EncryptionMetadata metadata;
+            metadata.methodId = method->id();
+            metadata.ciphertextFingerprint = method->stanzaFingerprint(outer);
+            auto *job = new EncryptionJob(this);
+            job->complete(outer, metadata);
+            return job;
         }
         EncryptionJob *doDecrypt(const QDomElement &stanza, const EncryptionContext &) override
         {
@@ -323,6 +348,26 @@ static void exercisePendingIncomingCancellation()
               "Deferred archive failure lost its envelope or exposed unauthenticated content");
     }
 
+    // Reconcile an encrypted echo from a provider other than OMEMO.
+    Message outgoing(room);
+    outgoing.setType(Message::Type::Groupchat);
+    outgoing.setId(QStringLiteral("generic-echo"));
+    outgoing.setBody(QStringLiteral("generic protected content"));
+    auto *echoJob = client.sendMessageEncrypted(outgoing, method.id(), {});
+    check(echoJob->success(), "Could not encrypt generic MUC echo");
+    QDomDocument echoDoc;
+    auto echo = echoDoc.importNode(echoJob->stanza(), true).toElement();
+    echoDoc.appendChild(echo);
+    echo.setAttribute(QStringLiteral("from"), room.bare() + QStringLiteral("/Bob"));
+    stream.inject(echo);
+    check(delivered == 5 && method.pending.size() == 4, "Generic MUC echo did not bypass decryption");
+    stream.inject(echo);
+    check(delivered == 5 && method.pending.size() == 4, "Generic MUC echo was delivered twice");
+    check(client.archivedGroupchatEcho(echo).documentElement().firstChildElement(QStringLiteral("body")).text()
+              == outgoing.body(),
+          "Generic MUC archive did not restore the matching ciphertext");
+    echoJob->deleteLater();
+
     injectHistory(QStringLiteral("obsolete"), QStringLiteral("Alice"), QStringLiteral("2026-01-01T00:00:03Z"));
     inject(QStringLiteral("obsolete-direct"));
     check(method.pending.size() == 6 && method.pending.at(4).job && method.pending.at(5).job,
@@ -331,7 +376,7 @@ static void exercisePendingIncomingCancellation()
     QPointer<EncryptionJob> obsoleteDirect  = method.pending.at(5).job;
     client.close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    check(obsoleteArchive.isNull() && obsoleteDirect.isNull() && delivered == 4 && failed.size() == 2
+    check(obsoleteArchive.isNull() && obsoleteDirect.isNull() && delivered == 5 && failed.size() == 2
               && diagnostics.size() == 2,
           "Disconnect did not cancel pending direct and archive decryption jobs");
 }
@@ -344,6 +389,24 @@ static EncryptionJob *await(EncryptionJob *job)
         loop.exec();
     }
     return job;
+}
+
+static void exerciseOutgoingStreamChange()
+{
+    TestConnector connector;
+    TestStream stream(&connector);
+    Client client;
+    client.connectToStream(&stream, Jid(QStringLiteral("bob@example.test/device")));
+    Message message(Jid(QStringLiteral("alice@example.test/desktop")));
+    message.setBody(QStringLiteral("test"));
+    const auto stanza = message.toStanza(&stream);
+    check(client.sendStanza(stanza.element()) && stream.messages == 1,
+          "Valid stanza was not written");
+    const auto hook = QObject::connect(&client, &Client::stanzaElementOutgoing, &client,
+                                       [&](QDomElement &) { client.close(); });
+    check(!client.sendStanza(stanza.element()) && stream.messages == 1,
+          "Stanza reached a closed stream after an outgoing hook");
+    QObject::disconnect(hook);
 }
 
 static void exerciseCapsAnnouncements()
@@ -480,6 +543,7 @@ int main(int argc, char **argv)
 {
     QCoreApplication  app(argc, argv);
     exerciseCapsAnnouncements();
+    exerciseOutgoingStreamChange();
     EncryptionManager manager;
     StreamMethod      method;
     check(manager.registerMethod(&method), "Cannot register stream method");
@@ -503,7 +567,10 @@ int main(int argc, char **argv)
     // The host owns peer sessions: different resources may use different
     // sessions, and Iris never resolves or caches them by JID.
     {
+        TestConnector connector;
+        TestStream stream(&connector);
         Client       client;
+        client.connectToStream(&stream, Jid(QStringLiteral("bob@example.test/device")));
         StreamMethod registeredMethod;
         check(client.encryptionManager()->registerMethod(&registeredMethod),
               "Could not register a peer-specific method");
@@ -542,6 +609,22 @@ int main(int argc, char **argv)
 
         // Explicit session calls reuse that session. Selecting only a method
         // creates a separate one-shot session and never consults host state.
+        Message draft(peerA);
+        draft.setRtt(Rtt::Event::New, 1, { { Rtt::Kind::Insert, U"private", {}, 1 } });
+        const auto beforeRtt = session->stanzaCalls;
+        const auto draftStanza = draft.toStanza(&stream);
+        EncryptionContext fullContent;
+        fullContent.requireFullContent = true;
+        check(!await(sessionA->encrypt(draftStanza.element(), fullContent))->success()
+                  && session->stanzaCalls == beforeRtt,
+              "Full-content RTT reached a body-only session");
+        check(!await(client.sendMessageEncrypted(draft, sessionA))->success()
+                  && session->stanzaCalls == beforeRtt && stream.messages == 0,
+              "Message convenience API lost the full-content requirement");
+        registeredMethod.fullContent = true;
+        check(await(sessionA->encrypt(draftStanza.element(), fullContent))->success()
+                  && session->lastContext.requireFullContent && stream.messages == 0,
+              "Explicit encryption lost full-content policy or unexpectedly sent the message");
         const int previousCalls = session->stanzaCalls;
         check(await(client.sendEncrypted(testStanza, sessionA))->success() && session->stanzaCalls == previousCalls + 1,
               "Explicitly bound outgoing encryption did not reuse its session");

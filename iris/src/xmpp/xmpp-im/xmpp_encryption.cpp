@@ -300,7 +300,14 @@ EncryptionMethod::~EncryptionMethod() = default;
 
 EncryptionMethod::Availability EncryptionMethod::availability(const Jid &) const { return Availability::Available; }
 
+bool EncryptionMethod::fullContentAvailable(const Jid &peer) const
+{
+    return capabilities().testFlag(FullContent) && availability(peer) == Availability::Available;
+}
+
 bool EncryptionMethod::isProtocolOnlyStanza(const QDomElement &) const { return false; }
+
+QString EncryptionMethod::stanzaFingerprint(const QDomElement &) const { return {}; }
 
 QString EncryptionMethod::checkMessageSend(const Jid &) const { return {}; }
 

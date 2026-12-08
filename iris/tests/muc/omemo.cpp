@@ -337,12 +337,18 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     alice.stream.inject(unknownId);
     pump(alice, bob);
     check(ownMessages == 0, "Unknown message ID consumed our pending echo");
+    // A matching stanza ID is insufficient if the ciphertext has changed.
+    QDomDocument tampered;
+    auto changed = tampered.importNode(stanza, true).toElement();
+    tampered.appendChild(changed);
+    auto payload = changed.firstChildElement(QStringLiteral("encrypted")).firstChildElement(QStringLiteral("payload"));
+    check(!payload.isNull(), "Missing encrypted payload");
+    payload.appendChild(tampered.createTextNode(QStringLiteral("changed")));
+    alice.stream.inject(changed);
+    pump(alice, bob);
+    check(ownMessages == 0, "Changed ciphertext consumed our pending echo");
     const int failuresBeforeEcho = decryptionFailures;
 
-    // Reconcile the locally generated plaintext without comparing ciphertext.
-    auto payload = stanza.firstChildElement(QStringLiteral("encrypted")).firstChildElement(QStringLiteral("payload"));
-    check(!payload.isNull(), "Missing encrypted payload");
-    payload.appendChild(echoed.createTextNode(QStringLiteral("changed")));
     alice.stream.inject(stanza);
     check(ownMessages == 1 && receivedBody == QStringLiteral("A protected groupchat message") && wasEncrypted
               && receivedArchiveId == QStringLiteral("room-archive-id") && decryptionFailures == failuresBeforeEcho,
@@ -373,8 +379,8 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
           "MAM did not restore the confirmed OMEMO MUC self echo without a forwarded stanza ID");
     check(alice.client.archivedGroupchatEcho(replay, QStringLiteral("different-room-id")).isNull(),
           "An unrelated archive result reused a confirmed OMEMO MUC self echo");
-    stanza.removeChild(archiveId);
-    check(alice.client.archivedGroupchatEcho(stanza, QStringLiteral("room-archive-id")).isNull(),
+    changed.removeChild(changed.firstChildElement(QStringLiteral("stanza-id")));
+    check(alice.client.archivedGroupchatEcho(changed, QStringLiteral("room-archive-id")).isNull(),
           "Changed ciphertext reused a confirmed OMEMO MUC self echo");
     onStanza = {};
     qInfo("OMEMO 2 MUC self echo reconciliation passed");

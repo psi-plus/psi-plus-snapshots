@@ -62,6 +62,7 @@ class Roster;
 class RosterItem;
 class S5BManager;
 class ServerInfoManager;
+class Stanza;
 class Stream;
 class Task;
 class TcpPortReserver;
@@ -105,6 +106,8 @@ public:
 
     void send(const QDomElement &);
     void send(const QString &);
+    // Synchronous dispatch; returns false if no stanza was written.
+    bool sendStanza(const QDomElement &);
     // Iris owns protocol-scoped sessions. Applications own their conversation
     // sessions and decrypt incoming stanzas through this callback.
     // On groupchat archive replay the historical sender JID may be absent:
@@ -118,6 +121,7 @@ public:
     // An explicitly named method uses a one-operation session; protocol owners
     // with established sessions pass them using the overload below.
     // Raw stanza callers must supply their own content-protection requirements.
+    // The returned job reports encryption, not transport delivery.
     EncryptionJob *sendEncrypted(const QDomElement &, const QString &methodId, const EncryptionContext &);
     EncryptionJob *sendEncrypted(const QDomElement &, EncryptedSession *session,
                                  const EncryptionContext &operation = {});
@@ -207,7 +211,7 @@ public:
     void    groupChatLeave(const QString &host, const QString &room, const QString &statusStr = QString());
     void    groupChatLeaveAll(const QString &statusStr = QString());
     QString groupChatNick(const QString &host, const QString &room) const;
-    // Restore a confirmed own OMEMO echo from authenticated room history.
+    // Restore a confirmed own encrypted echo from authenticated room history.
     QDomDocument archivedGroupchatEcho(const QDomElement &stanza, const QString &archiveId = {}) const;
 
 signals:
@@ -268,6 +272,7 @@ private slots:
     void parseUnhandledStreamFeatures();
 
 private:
+    Stanza prepareOutgoingStanza(const QDomElement &, Stream *);
     void scheduleCapsUpdate();
     void refreshCaps() const;
     CapsSpec capsForPresence(bool directed);

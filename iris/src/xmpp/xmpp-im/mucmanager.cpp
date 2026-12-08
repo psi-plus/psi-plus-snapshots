@@ -2,9 +2,6 @@
 #include "mucmanager.h"
 
 #include "xmpp_client.h"
-#ifdef IRIS_ENABLE_OMEMO
-#include "xmpp_omemo.h"
-#endif
 #include "xmpp_tasks.h"
 #include "xmpp_xmlcommon.h"
 
@@ -324,9 +321,10 @@ Jid MucManager::realJid(const Jid &occupant) const
 
 QString MucManager::echoKey(const Jid &room, const QString &id) { return room.bare() + QLatin1Char('\n') + id; }
 
-void MucManager::rememberEncryptedEcho(const QDomElement &original, const QString &methodId, const QString &fingerprint)
+void MucManager::rememberEncryptedEcho(const QDomElement &original, const EncryptionMetadata &metadata)
 {
-    if (methodId != QLatin1String("omemo") || original.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
+    if (metadata.methodId.isEmpty() || metadata.ciphertextFingerprint.isEmpty()
+        || original.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
         return;
     const Jid     room(original.attribute(QStringLiteral("to")));
     const QString id   = original.attribute(QStringLiteral("id"));
@@ -338,8 +336,10 @@ void MucManager::rememberEncryptedEcho(const QDomElement &original, const QStrin
     Echo echo;
     echo.plaintext.appendChild(echo.plaintext.importNode(original, true));
     echo.occupant = item->jid;
-    if (childElementsByTagNameNS(original, QStringLiteral("urn:xmpp:hints"), QStringLiteral("no-store")).isEmpty())
-        echo.fingerprint = fingerprint;
+    echo.methodId = metadata.methodId;
+    echo.fingerprint = metadata.ciphertextFingerprint;
+    echo.archiveAllowed = childElementsByTagNameNS(original, QStringLiteral("urn:xmpp:hints"),
+                                                  QStringLiteral("no-store")).isEmpty();
     const QString key = echoKey(room, id);
     pendingEchoes_.insert(key, echo);
     pendingOrder_.removeAll(key);
@@ -353,7 +353,7 @@ void MucManager::rememberEncryptedEcho(const QDomElement &original, const QStrin
 MucManager::EchoResult MucManager::resolveEncryptedEcho(const QDomElement &stanza, const QString &methodId)
 {
     EchoResult result;
-    if (methodId != QLatin1String("omemo") || stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
+    if (stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
         return result;
 
     const Jid   occupant(stanza.attribute(QStringLiteral("from")));
@@ -370,22 +370,30 @@ MucManager::EchoResult MucManager::resolveEncryptedEcho(const QDomElement &stanz
     const QString key       = echoKey(occupant, id);
     auto          pending   = pendingEchoes_.find(key);
     const auto    completed = completedEchoes_.constFind(key);
-    if (completed != completedEchoes_.cend() && completed->currentVisit) {
+    if (pending == pendingEchoes_.end() && completed == completedEchoes_.cend())
+        return result;
+    const auto *method = client_->encryptionManager()->method(methodId);
+    const auto fingerprint = method ? method->stanzaFingerprint(stanza) : QString();
+    if (fingerprint.isEmpty())
+        return result;
+    if (completed != completedEchoes_.cend() && completed->currentVisit
+        && completed->methodId == methodId && completed->fingerprint == fingerprint) {
         result.disposition = EchoDisposition::Duplicate;
         return result;
     }
-    if (pending == pendingEchoes_.end())
+    if (pending == pendingEchoes_.end() || pending->methodId != methodId || pending->fingerprint != fingerprint)
         return result;
 
     result.plaintext         = restoreEcho(pending->plaintext, stanza, occupant, false);
     result.metadata.methodId = methodId;
     result.metadata.sender   = client_->jid().bare();
+    result.metadata.ciphertextFingerprint = fingerprint;
     result.metadata.details.insert(QStringLiteral("localMucEcho"), true);
     result.disposition = EchoDisposition::Delivered;
 
     auto echo      = pending.value();
     echo.archiveId = roomStanzaId(stanza, occupant);
-    if (echo.fingerprint.isEmpty())
+    if (!echo.archiveAllowed)
         echo.plaintext = QDomDocument();
     pendingOrder_.removeAll(key);
     pendingEchoes_.erase(pending);
@@ -399,7 +407,6 @@ MucManager::EchoResult MucManager::resolveEncryptedEcho(const QDomElement &stanz
 
 QDomDocument MucManager::archivedEcho(const QDomElement &stanza, const QString &archiveId) const
 {
-#ifdef IRIS_ENABLE_OMEMO
     if (completedEchoes_.isEmpty() || stanza.attribute(QStringLiteral("type")) != QLatin1String("groupchat"))
         return {};
     const Jid occupant(stanza.attribute(QStringLiteral("from")));
@@ -419,11 +426,13 @@ QDomDocument MucManager::archivedEcho(const QDomElement &stanza, const QString &
         if (!sender.isEmpty() && !Jid(sender).compare(client_->jid(), false))
             return {};
     }
-    const auto fingerprint = OmemoEncryption::ciphertextFingerprint(stanza);
+    const auto *method = client_->encryptionManager()->methodForStanza(stanza);
+    const auto fingerprint = method ? method->stanzaFingerprint(stanza) : QString();
     if (fingerprint.isEmpty())
         return {};
     for (const auto &echo : completedEchoes_) {
-        if (!echo.occupant.compare(occupant) || echo.fingerprint != fingerprint
+        if (!echo.archiveAllowed || echo.methodId != method->id() || !echo.occupant.compare(occupant)
+            || echo.fingerprint != fingerprint || echo.plaintext.isNull()
             || (!uid.isEmpty() && !echo.archiveId.isEmpty() && uid != echo.archiveId))
             continue;
         auto restored = restoreEcho(echo.plaintext, stanza, occupant, true);
@@ -435,10 +444,6 @@ QDomDocument MucManager::archivedEcho(const QDomElement &stanza, const QString &
         }
         return restored;
     }
-#else
-    Q_UNUSED(stanza);
-    Q_UNUSED(archiveId);
-#endif
     return {};
 }
 

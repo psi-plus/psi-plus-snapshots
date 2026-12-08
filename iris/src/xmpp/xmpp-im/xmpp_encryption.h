@@ -102,6 +102,9 @@ public:
     // When false, successful decryption does not authenticate outer extensions.
     // The protocol layer must not interpret such extensions as protected content.
     bool fullContentAuthenticated = false;
+    // Identity of authenticated ciphertext, independent of its stanza envelope.
+    // Scoped to methodId; empty when the provider does not support fingerprinting.
+    QString ciphertextFingerprint;
 };
 
 /**
@@ -281,11 +284,18 @@ public:
     virtual bool              canDecrypt(const QDomElement &stanza) const                       = 0;
     // Concrete methods decide peer support; absent discovery must not be mistaken for rejection.
     virtual Availability availability(const Jid &peer) const;
+    // Whether this peer can currently receive full-content encryption.
+    virtual bool fullContentAvailable(const Jid &peer) const;
 
     // True only when the wire format rules out user content. This is a
     // read-only classification, independent of key availability or authentication.
     // Unknown or ambiguous packets must return false.
     virtual bool isProtocolOnlyStanza(const QDomElement &stanza) const;
+
+    // Read-only identity of the complete encrypted payload, including its key
+    // material. Ignore mutable outer routing attributes. Empty if unsupported
+    // or malformed; computing a fingerprint does not authenticate a stanza.
+    virtual QString stanzaFingerprint(const QDomElement &stanza) const;
 
     // Synchronous, read-only preflight for an outgoing private message.
     // An empty result permits attempting encryption, not necessarily sending:
