@@ -3316,7 +3316,7 @@ void PsiAccount::client_messageReceived(const Message &m)
     if (_m.decryptionFailure() != Message::DecryptionFailure::None)
         _m.setBody(HistoryMessageExtras::decryptionFailureText(_m.decryptionFailure()));
     Message                      dm = _m.displayMessage();
-    const AccountIncomingMessage incoming(_m, d->client->currentEncryptionMetadata());
+    AccountIncomingMessage incoming(_m, d->client->currentEncryptionMetadata());
 
     // check if it's a server message without a from, and set the from appropriately
     if (dm.from().isEmpty()) {
@@ -3355,6 +3355,12 @@ void PsiAccount::client_messageReceived(const Message &m)
         processIncomingMessage(incoming);
         return;
     }
+
+    // Deliver the live component of a mixed stanza or final body immediately
+    // through the existing transient route. Ordinary payloads still go through
+    // the storage privacy check and cannot replay a stale RTT action later.
+    if (auto live = incoming.takeTransientRtt())
+        processIncomingMessage(*live);
 
     // if the sender is already in the queue, then queue this message also
     for (const auto &mi : std::as_const(d->messageQueue)) {
@@ -5723,8 +5729,14 @@ void PsiAccount::sendEncryptedMessage(const Message &message, bool log, const QS
     bool transient = false;
     Message                          sent = message;
     XMPP::EncryptionContext operation;
-    if (MessageFileShares::requiresEncryption(sent))
-        operation.setBodyOnlyFallback();
+    if (MessageFileShares::requiresEncryption(sent)) {
+        // An SFS-only message has no key in the body. Never silently drop its
+        // encrypted source when selecting a body-only encryption provider.
+        if (!sent.fileSharings().isEmpty() && !AesGcmUrl::parse(QUrl(sent.body().trimmed())))
+            operation.requireFullContent = true;
+        else
+            operation.setBodyOnlyFallback();
+    }
     if (!session && allowTransientSession)
         session = outgoingEncryptionSession(methodId, d->encryptionController->capabilityJid(sent.to()), transient);
     if (!session || session->methodId() != methodId || session->isClosing()) {
@@ -6086,8 +6098,9 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
         bool           selfMessage = m.forwarded().type() == Forwarding::ForwardedCarbonsSent;
         auto rtt = incoming ? incoming->rttDelivery() : RttDelivery::None;
         if (rtt != RttDelivery::None
-            && (dm.from().resource().isEmpty() || dm.from().bare() == jid().bare()
-                || findGCContact(dm.from()) || groupchats().contains(dm.from().bare())))
+            && (!isConnected() || !loggedIn() || dm.from().resource().isEmpty()
+                || dm.from().bare() == jid().bare() || findGCContact(dm.from())
+                || groupchats().contains(dm.from().bare())))
             rtt = RttDelivery::None;
         if (transient && rtt == RttDelivery::None)
             return;
