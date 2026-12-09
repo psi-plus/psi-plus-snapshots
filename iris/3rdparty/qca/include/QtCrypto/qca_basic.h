@@ -55,16 +55,27 @@ namespace QCA {
 
    Source of random numbers.
 
-   QCA provides a built in source of random numbers, which
-   can be accessed through this class. You can also use
-   an alternative random number source, by implementing
-   another provider.
+   The built-in default provider obtains cryptographic random bytes from
+   a native operating-system source. The implementation and availability
+   of this source depend on the target platform and build configuration;
+   successful requests also depend on the running operating system.
+   If the source is unavailable or fails, the default provider returns
+   failure rather than substituting a non-cryptographic generator.
+   Other providers may supply their own random number source; its security
+   and availability depend on that provider's implementation.
+
+   \sa haveSecureRandom()
 
    The normal use of this class is expected to be through the
    static members - randomChar(), randomInt() and randomArray().
 
    \ingroup UserAPI
- */
+   \note A positive-size array request returns an empty array on failure.
+   Legacy scalar methods return zero on failure, which is indistinguishable
+   from a valid random value. Use the checked try methods when failure must
+   be detected, especially for cryptographic operations. The library does
+   not terminate the process or retry indefinitely on provider failure.
+*/
 class QCA_EXPORT Random : public Algorithm
 {
 public:
@@ -98,6 +109,7 @@ public:
        This method isn't normally required - you should use
        the static randomChar() method instead.
 
+       \warning Returns zero on failure. Use tryNextByte() to detect failure.
        \sa randomChar
     */
     uchar nextByte();
@@ -110,7 +122,8 @@ public:
 
        \param size the number of bytes to provide
 
-       \sa randomArray
+       \return Exactly size bytes on success, or an empty array on failure.
+       \sa randomArray, tryNextBytes
     */
     SecureArray nextBytes(int size);
 
@@ -124,6 +137,8 @@ myRandomChar = QCA::Random::randomChar();
        \endcode
 
        If you need a number of bytes, perhaps randomArray() may be of use.
+
+       \warning Returns zero on failure. Use tryRandomChar() to detect failure.
     */
     static uchar randomChar();
 
@@ -135,6 +150,8 @@ myRandomChar = QCA::Random::randomChar();
        \code
 myRandomInt = QCA::Random::randomInt();
        \endcode
+
+       \warning Returns zero on failure. Use tryRandomInt() to detect failure.
     */
     static int randomInt();
 
@@ -147,8 +164,41 @@ SecureArray arry = QCA::Random::randomArray(30);
        \endcode
 
        \param size the number of bytes to provide
+       \return Exactly size bytes on success, or an empty array on failure.
     */
     static SecureArray randomArray(int size);
+
+    /**
+       Generate a byte using this provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] bool tryNextByte(uchar &out);
+
+    /**
+       Generate exactly size bytes using this provider.
+       Zero size succeeds with an empty array; negative size fails.
+       \return true on success; false on failure, with out cleared.
+    */
+    [[nodiscard]] bool tryNextBytes(int size, SecureArray &out);
+
+    /**
+       Generate a byte using the global provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] static bool tryRandomChar(uchar &out);
+
+    /**
+       Generate an integer using the global provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] static bool tryRandomInt(int &out);
+
+    /**
+       Generate exactly size bytes using the global provider.
+       Zero size succeeds with an empty array; negative size fails.
+       \return true on success; false on failure, with out cleared.
+    */
+    [[nodiscard]] static bool tryRandomArray(int size, SecureArray &out);
 
 private:
     class Private;
@@ -207,6 +257,9 @@ else
    For more information on hashing algorithms, see \ref hashing.
 
    \ingroup UserAPI
+   \note If the requested algorithm has no provider context, computation returns an
+   empty result. Check availability before use and do not treat an empty digest
+   as a successful hash.
 */
 class QCA_EXPORT Hash : public Algorithm, public BufferedComputation
 {
@@ -616,6 +669,11 @@ private:
    or "aes256-cbc").
 
    \ingroup UserAPI
+   \note Without a provider context, blockSize() returns zero, tag() is empty and
+   keyLength() describes an empty range (minimum greater than maximum).
+   An unconfigured or unsupported cipher has ok() == false. Failed update()
+   or final() calls return no output and remain failed until setup() or clear().
+   Previously returned streaming output cannot be revoked.
 */
 
 class QCA_EXPORT Cipher : public Algorithm, public Filter
@@ -687,7 +745,12 @@ public:
        encryption, Decode for decryption)
        \param key the SymmetricKey array that is the key
        \param iv the InitializationVector to use (not used for ECB mode)
-       \param tag the AuthTag to use (only for GCM and CCM modes)
+       \param tag the AuthTag to use (only for GCM and CCM modes).
+       The supplied tag must not be empty. Encryption without a tag
+       argument uses a 16-byte tag; decryption requires the expected tag.
+       GCM accepts 4, 8, or 12-16 bytes, and CCM accepts even lengths from
+       4 to 16 bytes. Use the protocol's fixed tag length (preferably
+       16 bytes), not a length selected by untrusted input.
        \param provider the name of the Provider to use
 
        \note Padding only applies to CBC and ECB modes.  CFB and OFB
@@ -780,6 +843,17 @@ public:
        (according to the Direction that was set in the constructor or in
        setup() ) and returned.
 
+       \warning For authenticated decryption (GCM/CCM), data returned by
+       update() can be unauthenticated until final() succeeds. Do not expose
+       or act on it before checking ok() after final(). For bounded inputs,
+       process() returns an empty result on failure instead of returning
+       partial output. Different providers may delay some or all output
+       until final(). For large GCM streams, write provisional plaintext
+       to a private staging destination and commit it only after successful
+       final(); do not require the whole stream to be buffered in memory.
+       CCM requires a single non-empty update containing the entire message
+       (or process()); some providers do not support incremental CCM.
+
        \param a the array of data to encrypt / decrypt
     */
     MemoryRegion update(const MemoryRegion &a) override;
@@ -822,7 +896,12 @@ public:
        encryption, Decode for decryption)
        \param key the SymmetricKey array that is the key
        \param iv the InitializationVector to use (not used for ECB Mode)
-       \param tag the AuthTag to use (only for GCM and CCM modes)
+       \param tag the AuthTag to use (only for GCM and CCM modes).
+       The supplied tag must not be empty. Encryption without a tag
+       argument uses a 16-byte tag; decryption requires the expected tag.
+       GCM accepts 4, 8, or 12-16 bytes, and CCM accepts even lengths from
+       4 to 16 bytes. Use the protocol's fixed tag length (preferably
+       16 bytes), not a length selected by untrusted input.
 
        \note You should not leave iv empty for any Mode except ECB.
     */
@@ -863,6 +942,9 @@ private:
    "HMAC: Keyed-Hashing for Message Authentication"
 
    \ingroup UserAPI
+   \note If no provider context is available, computation returns an empty result
+   and keyLength() describes an empty range (minimum greater than maximum).
+   Check availability and the expected MAC length before accepting a result.
 */
 class QCA_EXPORT MessageAuthenticationCode : public Algorithm, public BufferedComputation
 {
@@ -989,6 +1071,8 @@ private:
 
    \ingroup UserAPI
 
+   \note If no provider context is available, makeKey() returns an empty key and
+   the timed overload sets the iteration count to zero when supplied.
 */
 class QCA_EXPORT KeyDerivationFunction : public Algorithm
 {
@@ -1136,6 +1220,7 @@ public:
    as specified in RFC5869.
 
    \ingroup UserAPI
+   \note If no provider context is available, makeKey() returns an empty key.
 */
 class QCA_EXPORT HKDF : public Algorithm
 {

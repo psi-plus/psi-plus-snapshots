@@ -25,6 +25,7 @@
 
 #include <QTest>
 #include <QtCrypto>
+#include <qcaprovider.h>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -35,27 +36,13 @@ class KeyStore : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void initTestCase();
-    void cleanupTestCase();
     void nullKeystore();
-
-private:
-    QCA::Initializer *m_init;
+    void softstoreDiscovery();
 };
-
-void KeyStore::initTestCase()
-{
-    m_init = new QCA::Initializer;
-}
-
-void KeyStore::cleanupTestCase()
-{
-    QCA::unloadAllPlugins();
-    delete m_init;
-}
 
 void KeyStore::nullKeystore()
 {
+    QCA::Initializer init;
     QCA::KeyStoreManager manager;
     if (QCA::isSupported("keystore")) {
         QCA::KeyStore nullStore(QStringLiteral("null store"), &manager);
@@ -70,6 +57,37 @@ void KeyStore::nullKeystore()
         QCOMPARE(nullStore.holdsIdentities(), false);
         QCOMPARE(nullStore.holdsPGPPublicKeys(), false);
     }
+}
+
+void KeyStore::softstoreDiscovery()
+{
+#ifndef QCA_TEST_SOFTSTORE
+    QSKIP("The softstore provider was not built");
+#else
+    const auto name = QStringLiteral("qca-softstore");
+    // Each cycle has a new Global and ProviderManager. Enumerate before
+    // requesting the logger or initializing the keystore provider.
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        QCA::Initializer init;
+        const auto features = QCA::supportedFeatures();
+        QVERIFY(features.contains(QStringLiteral("keystorelist")));
+
+        QCA::Provider *softstore = nullptr;
+        for (auto *provider : QCA::providers()) {
+            if (provider->name() == name) {
+                softstore = provider;
+                break;
+            }
+        }
+        QVERIFY2(softstore, "The built softstore provider was not discovered");
+        const auto ownFeatures = softstore->features();
+        QVERIFY(ownFeatures.contains(QStringLiteral("keystorelist")));
+        QVERIFY(!softstore->defaultConfig().isEmpty());
+        QCOMPARE(QCA::supportedFeatures(), features);
+        QCOMPARE(QCA::findProvider(name), softstore);
+        QCA::unloadAllPlugins();
+    }
+#endif
 }
 
 QTEST_MAIN(KeyStore)

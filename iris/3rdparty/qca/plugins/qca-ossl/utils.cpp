@@ -40,7 +40,7 @@ int passphrase_cb(char *buf, int size, int rwflag, void *u)
     return 0;
 }
 
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
+#if OPENSSL_VERSION_NUMBER < 0x30000000L && !defined(OPENSSL_IS_BORINGSSL)
 
 #ifndef RSA_F_RSA_OSSL_PRIVATE_DECRYPT
 #define RSA_F_RSA_OSSL_PRIVATE_DECRYPT RSA_F_RSA_EAY_PRIVATE_DECRYPT
@@ -130,11 +130,11 @@ static RSA *createFromExistingLegacy(const RSAPrivateKey &key)
     return r;
 }
 
-#endif // OPENSSL_VERSION_NUMBER < 0x30000000L
+#endif
 
 EVP_PKEY *createPkeyFromExisting(const RSAPrivateKey &key)
 {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L || defined(OPENSSL_IS_BORINGSSL)
     if (key.isNull() || !key.canExport())
         return nullptr;
 
@@ -143,6 +143,15 @@ EVP_PKEY *createPkeyFromExisting(const RSAPrivateKey &key)
         return nullptr;
 
     const unsigned char *data     = reinterpret_cast<const unsigned char *>(der.constData());
+#ifdef OPENSSL_IS_BORINGSSL
+    const auto *end  = data + der.size();
+    EVP_PKEY   *pkey = d2i_AutoPrivateKey(nullptr, &data, der.size());
+    if (!pkey || EVP_PKEY_id(pkey) != EVP_PKEY_RSA || data != end) {
+        EVP_PKEY_free(pkey);
+        return nullptr;
+    }
+    return pkey;
+#else
     size_t               dataSize = static_cast<size_t>(der.size());
 
     EVP_PKEY *pkey = nullptr;
@@ -170,6 +179,7 @@ EVP_PKEY *createPkeyFromExisting(const RSAPrivateKey &key)
     }
 
     return pkey;
+#endif
 #else
     EVP_PKEY *pkey = EVP_PKEY_new();
     if (!pkey)
@@ -239,7 +249,7 @@ Validity convert_verify_error(int err)
     case X509_V_ERR_ERROR_IN_CRL_NEXT_UPDATE_FIELD:
         rc = ErrorExpired;
         break;
-#ifndef LIBRESSL_VERSION_NUMBER
+#if defined(X509_V_ERR_EE_KEY_TOO_SMALL) && defined(X509_V_ERR_CA_KEY_TOO_SMALL) && defined(X509_V_ERR_CA_MD_TOO_WEAK)
     case X509_V_ERR_EE_KEY_TOO_SMALL:
     case X509_V_ERR_CA_KEY_TOO_SMALL:
     case X509_V_ERR_CA_MD_TOO_WEAK:
@@ -257,26 +267,30 @@ Validity convert_verify_error(int err)
     return rc;
 }
 
-static void try_add_name_item(X509_NAME **name, int nid, const QString &val)
+static bool try_add_name_item(X509_NAME *name, int nid, const QString &val)
 {
     if (val.isEmpty())
-        return;
+        return true;
     const QByteArray buf = val.toLatin1();
-    if (!(*name))
-        *name = X509_NAME_new();
-    X509_NAME_add_entry_by_NID(*name, nid, MBSTRING_ASC, (const unsigned char *)buf.data(), buf.size(), -1, 0);
+    return X509_NAME_add_entry_by_NID(name, nid, MBSTRING_ASC,
+                                     reinterpret_cast<const unsigned char *>(buf.constData()), buf.size(), -1, 0) == 1;
 }
 
 X509_NAME *new_cert_name(const CertificateInfo &info)
 {
-    X509_NAME *name = nullptr;
+    X509_NAME *name = X509_NAME_new();
+    if (!name)
+        return nullptr;
     // FIXME support multiple items of each type
-    try_add_name_item(&name, NID_commonName, info.value(CommonName));
-    try_add_name_item(&name, NID_countryName, info.value(Country));
-    try_add_name_item(&name, NID_localityName, info.value(Locality));
-    try_add_name_item(&name, NID_stateOrProvinceName, info.value(State));
-    try_add_name_item(&name, NID_organizationName, info.value(Organization));
-    try_add_name_item(&name, NID_organizationalUnitName, info.value(OrganizationalUnit));
+    if (!try_add_name_item(name, NID_commonName, info.value(CommonName)) ||
+        !try_add_name_item(name, NID_countryName, info.value(Country)) ||
+        !try_add_name_item(name, NID_localityName, info.value(Locality)) ||
+        !try_add_name_item(name, NID_stateOrProvinceName, info.value(State)) ||
+        !try_add_name_item(name, NID_organizationName, info.value(Organization)) ||
+        !try_add_name_item(name, NID_organizationalUnitName, info.value(OrganizationalUnit))) {
+        X509_NAME_free(name);
+        return nullptr;
+    }
     return name;
 }
 

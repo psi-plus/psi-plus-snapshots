@@ -61,6 +61,7 @@ static gcry_error_t gcry_hkdf(int         algo,
     if (!salt) {
         alloc = gcry_calloc_secure(hash_len, 1);
         if (!alloc) {
+            gcry_free(buffer);
             return GPG_ERR_ENOMEM;
         }
         salt   = (const char *)alloc;

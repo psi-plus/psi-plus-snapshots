@@ -36,6 +36,8 @@ class CipherUnitTest : public QObject
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
+    void unsupportedContext();
+    void invalidCipherSetup();
     void aes128_data();
     void aes128();
     void aes128_cbc_data();

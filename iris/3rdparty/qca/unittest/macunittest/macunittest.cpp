@@ -26,6 +26,10 @@
 #include <QTest>
 #include <QtCrypto>
 
+#ifdef QCA_TEST_OPENSSL_PROPERTY_FAILURE
+#include <openssl/evp.h>
+#endif
+
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
 #endif
@@ -37,6 +41,10 @@ class MACUnitTest : public QObject
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
+    void unsupportedContext();
+#ifdef QCA_TEST_OPENSSL_PROPERTY_FAILURE
+    void nativeFailure();
+#endif
     void HMACMD5();
     void HMACSHA1();
     void HMACSHA256();
@@ -91,6 +99,63 @@ void MACUnitTest::cleanupTestCase()
 {
     delete m_init;
 }
+
+#ifdef QCA_TEST_OPENSSL_PROPERTY_FAILURE
+void MACUnitTest::nativeFailure()
+{
+    if (!qEnvironmentVariableIsSet("QCA_TEST_NATIVE_FAILURE"))
+        QSKIP("Run in the isolated OpenSSLNativeFailure process");
+
+    const QString provider = QStringLiteral("qca-ossl");
+    QVERIFY(QCA::isSupported(QStringList {QStringLiteral("sha256"), QStringLiteral("hmac(sha256)"),
+                                          QStringLiteral("pbkdf1(sha1)"), QStringLiteral("pbkdf2(sha256)"),
+                                          QStringLiteral("hkdf(sha256)")}, provider));
+    const QCA::SecureArray data("test data");
+    const QCA::SymmetricKey key(QCA::SecureArray("test key"));
+    const QCA::InitializationVector salt(QCA::SecureArray("12345678"));
+    const QCA::InitializationVector info(QCA::SecureArray("test info"));
+    QCA::Hash hash(QStringLiteral("sha256"), provider);
+    QCA::MessageAuthenticationCode mac(QStringLiteral("hmac(sha256)"), key, provider);
+    QCA::PBKDF1 pbkdf1(QStringLiteral("sha1"), provider);
+    QCA::PBKDF2 pbkdf2(QStringLiteral("sha256"), provider);
+    QCA::HKDF hkdf(QStringLiteral("sha256"), provider);
+    const auto hashExpected = hash.process(data).toByteArray();
+    const auto macExpected = mac.process(data).toByteArray();
+    const auto pbkdf1Expected = pbkdf1.makeKey(key, salt, 16, 2u);
+    const auto pbkdf2Expected = pbkdf2.makeKey(key, salt, 32, 2u);
+    const auto hkdfExpected = hkdf.makeKey(key, salt, info, 32);
+    QCOMPARE(hashExpected.size(), 32);
+    QCOMPARE(macExpected.size(), 32);
+    QCOMPARE(pbkdf1Expected.size(), 16);
+    QCOMPARE(pbkdf2Expected.size(), 32);
+    QCOMPARE(hkdfExpected.size(), 32);
+
+    struct ResetProperties {
+        ~ResetProperties() { EVP_set_default_properties(nullptr, nullptr); }
+    } reset;
+    QVERIFY(EVP_set_default_properties(nullptr, "provider=qca_nonexistent") == 1);
+    QVERIFY(hash.process(data).isEmpty());
+    QVERIFY(mac.process(data).isEmpty());
+    QVERIFY(pbkdf1.makeKey(key, salt, 16, 2u).isEmpty());
+    QVERIFY(pbkdf2.makeKey(key, salt, 32, 2u).isEmpty());
+    QVERIFY(hkdf.makeKey(key, salt, info, 32).isEmpty());
+    QCA::MessageAuthenticationCode lateMac(QStringLiteral("hmac(sha256)"), key, provider);
+    QVERIFY(lateMac.context());
+    QVERIFY(lateMac.process(data).isEmpty());
+    QCA::MessageAuthenticationCode copy(lateMac);
+    copy.context(); // Force a provider-context clone even in the failed state.
+    QVERIFY(copy.process(data).isEmpty());
+
+    QVERIFY(EVP_set_default_properties(nullptr, nullptr) == 1);
+    QCOMPARE(hash.process(data).toByteArray(), hashExpected);
+    QCOMPARE(mac.process(data).toByteArray(), macExpected);
+    QCOMPARE(lateMac.process(data).toByteArray(), macExpected);
+    QCOMPARE(copy.process(data).toByteArray(), macExpected);
+    QCOMPARE(pbkdf1.makeKey(key, salt, 16, 2u).toByteArray(), pbkdf1Expected.toByteArray());
+    QCOMPARE(pbkdf2.makeKey(key, salt, 32, 2u).toByteArray(), pbkdf2Expected.toByteArray());
+    QCOMPARE(hkdf.makeKey(key, salt, info, 32).toByteArray(), hkdfExpected.toByteArray());
+}
+#endif
 
 void MACUnitTest::HMACMD5()
 {
@@ -193,6 +258,10 @@ void MACUnitTest::HMACSHA256()
             hmac1.setup(key1);
             QCA::SecureArray data1("what do ya want for nothing?");
             hmac1.update(data1);
+            QCA::MessageAuthenticationCode partial(hmac1);
+            partial.context(); // Detach after update, preserving the keyed hash state.
+            QCOMPARE(QCA::arrayToHex(partial.final().toByteArray()),
+                     QStringLiteral("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
             QCOMPARE(QCA::arrayToHex(hmac1.final().toByteArray()),
                      QStringLiteral("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 
@@ -671,6 +740,23 @@ void MACUnitTest::HMACRMD160()
                      QStringLiteral("69ea60798d71616cce5fd0871e23754cd75d5a0a"));
         }
     }
+}
+
+void MACUnitTest::unsupportedContext()
+{
+    const QString missing = QStringLiteral("hmac(qca-test-unsupported)");
+    QVERIFY(!QCA::isSupported("hmac(qca-test-unsupported)"));
+    QCA::MessageAuthenticationCode mac(missing, QCA::SymmetricKey(QCA::SecureArray(16)));
+    QVERIFY(!mac.context());
+    QVERIFY(!mac.validKeyLength(0));
+    QVERIFY(!mac.validKeyLength(16));
+    QVERIFY(mac.keyLength().minimum() > mac.keyLength().maximum());
+    QCA::MessageAuthenticationCode copy(mac);
+    copy.setup(QCA::SymmetricKey(QCA::SecureArray(16)));
+    copy.update(QByteArray("data"));
+    QVERIFY(copy.final().isEmpty());
+    QVERIFY(copy.final().isEmpty());
+    QVERIFY(mac.process(QByteArray("data")).isEmpty());
 }
 
 QTEST_MAIN(MACUnitTest)

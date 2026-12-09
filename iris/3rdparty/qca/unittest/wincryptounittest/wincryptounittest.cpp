@@ -421,11 +421,18 @@ void WinCryptoTest::gcmEmptyAndInvalidParameters()
         auto bad = cipher(QCA::Decode, QCA::AuthTag(tag), nonce);
         QVERIFY(bad.process(QCA::SecureArray()).isEmpty());
         QVERIFY(!bad.ok());
-        for (int size : {0, 17}) {
+        for (int size : {0, 3, 17}) {
             auto invalid = cipher(QCA::Encode, QCA::AuthTag(size), nonce);
             QVERIFY(invalid.process(QCA::SecureArray("secret")).isEmpty());
             QVERIFY(!invalid.ok());
         }
+        const auto key = QCA::SymmetricKey(QCA::SecureArray(16, 'k'));
+        const auto iv = QCA::InitializationVector(QCA::SecureArray(nonce, 'i'));
+        QCA::Cipher defaultTag(QStringLiteral("aes128"), QCA::Cipher::GCM, QCA::Cipher::NoPadding,
+                               QCA::Encode, key, iv, ProviderName);
+        QVERIFY(defaultTag.process(QCA::SecureArray("secret")).size() == 6);
+        QVERIFY(defaultTag.ok());
+        QCOMPARE(defaultTag.tag().size(), 16);
     }
 }
 

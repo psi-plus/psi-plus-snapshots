@@ -397,8 +397,8 @@ SecureArray protectPrivateRSA(const SecureArray &der,
     if (der.isEmpty() || der.size() > MaxDER || !protectionAlgorithm(algorithm, &p))
         return {};
     Random random(provider);
-    p.salt         = random.nextBytes(16);
-    p.iv           = random.nextBytes(p.blockSize());
+    if (!random.tryNextBytes(16, p.salt) || !random.tryNextBytes(p.blockSize(), p.iv))
+        return {};
     const auto key = derive(passphrase, p, provider);
     if (key.isEmpty())
         return {};

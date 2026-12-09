@@ -31,6 +31,11 @@
 #endif
 
 #include <openssl/opensslv.h>
+#ifdef OPENSSL_VERSION_MAJOR
+#include <openssl/evp.h>
+#include <openssl/provider.h>
+#include <memory>
+#endif
 
 class CMSut : public QObject
 {
@@ -39,6 +44,7 @@ class CMSut : public QObject
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
+    void defaultProviderLifetime();
     void xcrypt_data();
     void xcrypt();
     void signverify_data();
@@ -60,6 +66,26 @@ void CMSut::initTestCase()
 void CMSut::cleanupTestCase()
 {
     delete m_init;
+}
+
+void CMSut::defaultProviderLifetime()
+{
+#ifdef OPENSSL_VERSION_MAJOR
+    if (EVP_default_properties_is_fips_enabled(nullptr))
+        QSKIP("Default provider is not expected under FIPS properties");
+    std::unique_ptr<OSSL_PROVIDER, decltype(&OSSL_PROVIDER_unload)> external(
+        OSSL_PROVIDER_load(nullptr, "default"), OSSL_PROVIDER_unload);
+    QVERIFY(external);
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("sha256", provider))
+        QSKIP("qca-ossl unavailable");
+    external.reset();
+    QCA::Hash hash(QStringLiteral("sha256"), provider);
+    QCOMPARE(hash.hashToString(QByteArray("abc")),
+             QStringLiteral("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+#else
+    QSKIP("Requires the OpenSSL 3 provider API");
+#endif
 }
 
 void CMSut::xcrypt_data()

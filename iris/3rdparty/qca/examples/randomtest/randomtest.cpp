@@ -24,12 +24,46 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 
 #include <iostream>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
 #endif
+
+static int benchmark(const QString &provider)
+{
+    if (!QCA::isSupported("random", provider)) {
+        qWarning() << "Requested random provider is not available:" << provider;
+        return 1;
+    }
+    QCA::Random rng(provider);
+    if (!rng.provider() || rng.provider()->name() != provider) {
+        qWarning() << "Could not select requested random provider:" << provider;
+        return 1;
+    }
+    QCA::SecureArray bytes;
+    for (int size : {1, 4, 16, 32, 256, 4096, 65536}) {
+        const int iterations = qBound(128, (4 * 1024 * 1024) / size, 100000);
+        if (!rng.tryNextBytes(size, bytes)) {
+            qWarning() << "Random source unavailable:" << provider;
+            return 1;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < iterations; ++i) {
+            if (!rng.tryNextBytes(size, bytes)) {
+                qWarning() << "Random request failed:" << provider << size;
+                return 1;
+            }
+        }
+        const double ns = double(timer.nsecsElapsed()) / iterations;
+        qInfo().nospace() << provider << " bytes=" << size << " iterations=" << iterations
+                          << " ns/request=" << ns << " MiB/s=" << (size * 1e9 / ns / (1024 * 1024));
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -38,6 +72,10 @@ int main(int argc, char **argv)
     QCA::Initializer init;
 
     QCoreApplication app(argc, argv);
+
+    const auto arguments = app.arguments();
+    if (arguments.value(1) == QLatin1String("--benchmark"))
+        return benchmark(arguments.value(2, QStringLiteral("default")));
 
     qDebug() << "This example generates random numbers";
 

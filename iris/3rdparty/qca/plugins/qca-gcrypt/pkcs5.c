@@ -148,7 +148,7 @@ static gcry_error_t gcry_pbkdf2(int          PRF,
     if (rc != GPG_ERR_NO_ERROR)
         return rc;
 
-    U = (char *)gcry_malloc(hLen);
+    U = (char *)gcry_malloc_secure(hLen);
     if (!U) {
         rc = GPG_ERR_ENOMEM;
         goto done;
@@ -157,14 +157,14 @@ static gcry_error_t gcry_pbkdf2(int          PRF,
     for (i = 1; i <= l; i++) {
         memset(DK + (i - 1) * hLen, 0, i == l ? r : hLen);
 
-        for (u = 1; u <= c; u++) {
+        for (u = 0; u < c; ++u) {
             gcry_md_reset(prf);
 
             rc = gcry_md_setkey(prf, P, Plen);
             if (rc != GPG_ERR_NO_ERROR) {
                 goto done;
             }
-            if (u == 1) {
+            if (u == 0) {
                 char tmp[4];
                 gcry_md_write(prf, S, Slen);
                 tmp[0] = (i & 0xff000000) >> 24;

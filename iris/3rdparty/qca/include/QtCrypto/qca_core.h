@@ -194,7 +194,11 @@ QCA_EXPORT void init(MemoryMode m, int prealloc, ProviderDiscovery discovery);
 
    This routine cleans up %QCA, including memory allocations
    This call is not normally required, because it is cleaner
-   to use an Initializer
+   to use an Initializer.
+
+   The last deinitialization requires all QCA objects to have been destroyed
+   and all threads using QCA to have stopped accessing it. It must not run
+   concurrently with provider operations.
 */
 QCA_EXPORT void deinit();
 
@@ -213,10 +217,17 @@ QCA_EXPORT bool haveSecureMemory();
 /**
    Test if secure random is available
 
-   Secure random is considered available if the global random
-   provider is not the default provider.
+   For the default provider, the result depends on the target platform
+   and the native operating-system random backend available at build time.
+   A true result indicates backend availability in the build, not that
+   the running operating system can satisfy a particular request.
+   For non-default providers, the historical provider-selection check
+   is retained; this function does not assess their cryptographic strength.
+   Use Random::tryRandomArray() or the other checked methods to detect
+   runtime failures. The default provider never falls back to a
+   non-cryptographic generator.
 
-  \return true if secure random is available
+  \return true if a secure random source is configured
 */
 QCA_EXPORT bool haveSecureRandom();
 
@@ -330,6 +341,9 @@ QCA_EXPORT bool insertProvider(Provider *p, int priority = 0);
    \return true if the provider is unloaded, and false if the provider
    cannot be found
 
+   The caller must ensure that no live context uses the provider and that
+   no other thread is accessing or enumerating providers during unloading.
+
    \sa insertProvider for adding providers
 */
 QCA_EXPORT bool unloadProvider(const QString &name);
@@ -424,7 +438,10 @@ QCA_EXPORT QStringList pluginPaths();
 QCA_EXPORT void scanForPlugins();
 
 /**
-   Unload the current plugins
+   Unload the current plugins.
+
+   The caller must ensure that no live context uses those plugins and that
+   no other thread is accessing or enumerating providers during unloading.
 */
 QCA_EXPORT void unloadAllPlugins();
 
@@ -1311,6 +1328,9 @@ public:
 
        This is intended to be used as a random session key.
 
+       \warning On random generator failure the key is empty. Verify its size
+       before use, or generate bytes with Random::tryRandomArray().
+
        \param size the number of bytes for the key
     */
     SymmetricKey(int size);
@@ -1354,6 +1374,9 @@ public:
 
     /**
        Construct an initialization vector of the specified size
+
+       \warning On random generator failure the vector is empty. Verify its size
+       before use, or generate bytes with Random::tryRandomArray().
 
        \param size the length of the initialization vector, in bytes
     */

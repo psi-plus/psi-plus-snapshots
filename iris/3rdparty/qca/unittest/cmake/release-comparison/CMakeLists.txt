@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.19)
+project(qca_release_comparison LANGUAGES CXX)
+find_package(Qca3-qt6 CONFIG REQUIRED)
+add_executable(release-comparison main.cpp)
+target_link_libraries(release-comparison PRIVATE Qca3::Qca)

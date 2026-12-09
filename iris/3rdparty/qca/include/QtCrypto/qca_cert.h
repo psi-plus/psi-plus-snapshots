@@ -2044,6 +2044,13 @@ public:
     /**
        import a CertificateCollection from a text file
 
+       Recognized certificate and CRL PEM blocks are imported independently.
+       If any such block is malformed or cannot be decoded, the returned
+       collection retains successfully imported entries and result is ErrorDecode.
+       File I/O failures report ErrorFile. Comments, unrelated text and other
+       PEM object types are ignored; a file with no recognized entries may
+       produce an empty collection with ConvertGood.
+
        \param fileName the name (and path, if required) to read the
        certificate collection from
        \param result a pointer to a ConvertResult, which if not-null will

@@ -8,31 +8,41 @@ if(NOT PKG_CONFIG_FOUND)
   return()
 endif()
 
-pkg_check_modules(BOTAN IMPORTED_TARGET botan-2)
-if(NOT BOTAN_FOUND)
-  pkg_check_modules(BOTAN IMPORTED_TARGET botan-3)
-  if(BOTAN_FOUND)
-    set(CMAKE_CXX_STANDARD 20)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_CXX_EXTENSIONS OFF)
+# Prefer the supported major release; Botan 2 is end-of-life and retained
+# only as a transition fallback for distributions without Botan 3.
+pkg_check_modules(BOTAN3 QUIET IMPORTED_TARGET botan-3)
+if(BOTAN3_FOUND)
+  set(BOTAN_TARGET PkgConfig::BOTAN3)
+else()
+  pkg_check_modules(BOTAN2 QUIET IMPORTED_TARGET botan-2)
+  if(BOTAN2_FOUND)
+    set(BOTAN_TARGET PkgConfig::BOTAN2)
+    message(DEPRECATION "Botan 2 is end-of-life; qca-botan support for it is deprecated. Install Botan 3.")
   endif()
 endif()
 
-if(WITH_botan_PLUGIN STREQUAL "yes" AND NOT BOTAN_FOUND)
-  message(FATAL_ERROR "botan requested and not found")
+if(WITH_botan_PLUGIN STREQUAL "yes" AND NOT BOTAN_TARGET)
+  message(FATAL_ERROR "Botan 3 or legacy Botan 2 requested but not found")
 endif()
 
-if(BOTAN_FOUND)
+if(BOTAN_TARGET)
   enable_plugin("botan")
 
   set(QCA_BOTAN_SOURCES qca-botan.cpp)
   add_library(qca-botan ${PLUGIN_TYPE} ${QCA_BOTAN_SOURCES})
 
+  if(BOTAN3_FOUND)
+    set_target_properties(qca-botan PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF)
+  endif()
+
   if(APPLE AND ${PLUGIN_TYPE} STREQUAL "MODULE")
     set_property(TARGET qca-botan  PROPERTY SUFFIX ".dylib")
   endif()
 
-  target_link_libraries(qca-botan Qt${QT_MAJOR_VERSION}::Core ${QCA_LIB_NAME} PkgConfig::BOTAN)
+  target_link_libraries(qca-botan Qt${QT_MAJOR_VERSION}::Core ${QCA_LIB_NAME} ${BOTAN_TARGET})
 
   if(NOT DEVELOPER_MODE)
     install(TARGETS qca-botan

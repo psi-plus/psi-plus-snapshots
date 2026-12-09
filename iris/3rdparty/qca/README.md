@@ -16,9 +16,42 @@ QCA3 retains QCA2's provider-based Qt/C++ API for cryptographic primitives, keys
 - **Independent ABI and deployment.** Distinct library, header, tool and provider paths and incompatible-plugin rejection before loading allow QCA3 to coexist with QCA2. Ready-to-use SDK archives and selected Linux DEB packages simplify deployment.
 - **Reliability and security maintenance.** Fixes for key-store initialization deadlocks, TLS/DTLS state handling, protected-memory allocation and provider resource lifetime. Continued OpenSSL compatibility work, including OpenSSL 4.x, cross-platform CI and interoperability regression tests.
 
-Current development (not yet in the v3.3.0 release): provider-independent Argon2id password-based key derivation, including a portable fallback; native finite-field DH in the Windows provider; and full Linux ASan/LSan/UBSan and TSan test suites with fixes for detected defects.
+QCA3 also provides provider-independent Argon2id password-based key derivation, including a portable fallback; native finite-field DH in the Windows provider; and Linux ASan/LSan/UBSan and TSan test coverage. See the [changelog](CHANGELOG.md) for release-specific changes.
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
+
+## Platforms — one Qt crypto API, from desktop to mobile
+
+QCA3 brings a common C++ cryptographic API to a broad range of operating systems, with native cryptographic backends where available. Build from source or use the published packages and SDKs.
+
+| Platform | Architecture / Qt | Availability |
+| --- | --- | --- |
+| Linux | x86-64, Qt 5 / Qt 6 | Source builds and CI, including `qca-ossl` with LibreSSL 4.4 on Qt 6; selected Debian and Ubuntu packages |
+| Windows | x86-64, Qt 5 / Qt 6 | SDKs and CI; native CNG, Crypt32 and Schannel providers, including OpenSSL-free configurations |
+| macOS | Intel and Apple Silicon, Qt 6 | SDKs for both architectures; Intel CI |
+| Android | ARM64, x86 and x86-64, Qt 6 | SDKs; Android emulator testing and native platform cryptography |
+| FreeBSD 14.5 | x86-64, Qt 6 | Source builds and CTest in CI with OpenSSL |
+| OpenBSD 8.0 | x86-64, Qt 6 | Source builds and CTest in CI with base-system LibreSSL and packaged OpenSSL 3.5 |
+| Haiku R1 Beta 6 | x86-64, Qt 6 | Source builds and CTest in CI with OpenSSL |
+
+[Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [LibreSSL on Linux](https://github.com/psi-im/qca/actions/workflows/libressl.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
+
+The matrix describes tested or targeted configurations, not exclusive architecture or operating-system requirements. BSD and Haiku are currently source-build targets, not published SDKs. Provider availability and supported cryptographic operations vary by platform.
+
+With LibreSSL 4.4, `qca-ossl` supports client SNI and servers with a certificate
+configured before starting the handshake. Server-side certificate selection
+through `TLS::hostNameReceived()` requires a backend with a pausable ClientHello
+callback. TLS 1.3 cipher constraints require the backend's cipher-suite setter.
+Certificate validation follows LibreSSL's validity encoding rules, including
+the use of UTCTime for dates before 2050. Native DSA private key storage is
+managed and wiped by LibreSSL and is outside QCA's protected allocator.
+Use one SSL implementation per process when shared libraries expose
+unversioned symbols. The provider refuses to load if its libcrypto version
+query resolves to a different ABI family.
+
+On Linux, [qca-ossl can also be built with BoringSSL](plugins/qca-ossl/README)
+as an opt-in loadable module with private static linkage.
+[BoringSSL on Linux CI](https://github.com/psi-im/qca/actions/workflows/boringssl.yml)
 
 ## QCA 3 vs QCA 2
 
@@ -65,7 +98,7 @@ ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
-See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options.
+See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options. The optional Botan provider prefers Botan 3; Botan 2 is deprecated and retained only as a transition fallback.
 
 ## License and history
 

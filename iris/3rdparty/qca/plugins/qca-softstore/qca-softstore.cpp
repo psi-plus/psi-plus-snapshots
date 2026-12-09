@@ -17,6 +17,7 @@
  *
  */
 
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QHash>
 #include <QtCrypto>
@@ -68,7 +69,7 @@ private:
     PrivateKey     _privkey;
     PrivateKey     _privkeySign;
     PublicKey      _pubkey;
-    QDateTime      dueTime;
+    QDeadlineTimer dueTime;
 
 public:
     static inline QString typeToString(PKey::Type t)
@@ -108,6 +109,7 @@ public:
         _serialized         = from._serialized;
         _pubkey             = from._pubkey;
         _privkey            = from._privkey;
+        dueTime             = from.dueTime;
 
         QCA_logTextMessage(QStringLiteral("softstorePKeyBase::softstorePKeyBaseC - return"), Logger::Debug);
     }
@@ -151,6 +153,10 @@ public:
 
         if (_has_privateKeyRole) {
             _has_privateKeyRole = false;
+            _privkey = PrivateKey();
+            _privkeySign = PrivateKey();
+            _entry.keyReference.clear();
+            _serialized.clear();
         }
 
         QCA_logTextMessage(QStringLiteral("softstorePKeyBase::convertToPublic - return"), Logger::Debug);
@@ -182,6 +188,7 @@ public:
 
     void startSign(SignatureAlgorithm alg, SignatureFormat format) override
     {
+        _privkeySign = PrivateKey();
         if (_ensureAccess()) {
             /*
              * We must use one object thought
@@ -253,12 +260,14 @@ public:
 
     bool _ensureAccess()
     {
+        if (!_has_privateKeyRole)
+            return false;
         bool ret = false;
 
         QCA_logTextMessage(QStringLiteral("softstorePKeyBase::_ensureAccess - entry"), Logger::Debug);
 
         if (_entry.unlockTimeout != -1) {
-            if (dueTime >= QDateTime::currentDateTime()) {
+            if (dueTime.hasExpired()) {
                 QCA_logTextMessage(QStringLiteral("softstorePKeyBase::_ensureAccess - dueTime reached, clearing"),
                                    Logger::Debug);
                 _privkey = PrivateKey();
@@ -277,6 +286,8 @@ public:
                                Logger::Debug);
 
             // too lazy to create scope
+            if (!s_keyStoreList)
+                return false;
             context = reinterpret_cast<KeyStoreListContext *>(s_keyStoreList)->entryPassive(_serialized);
             if (context != nullptr) {
                 storeId   = context->storeId();
@@ -285,6 +296,7 @@ public:
             }
 
             while (!ret) {
+                cresult = ErrorDecode;
                 SecureArray passphrase;
 
                 switch (_entry.keyReferenceType) {
@@ -359,11 +371,15 @@ public:
                     }
                 } break;
                 }
+                ret = ret && !_privkey.isNull();
+                // Only a genuine passphrase error can justify another prompt.
+                // An invalid unencrypted key must never spin forever.
+                if (!ret && (_entry.noPassphrase || cresult != ErrorPassphrase))
+                    break;
             }
 
-            if (_entry.unlockTimeout != -1) {
-                dueTime = QDateTime::currentDateTime().addSecs(_entry.unlockTimeout);
-            }
+            if (ret && _entry.unlockTimeout != -1)
+                dueTime.setRemainingTime(qint64(qMax(0, _entry.unlockTimeout)) * 1000);
 
         cleanup1:;
         }
@@ -663,9 +679,7 @@ public:
     {
         KeyStoreEntryContext *entry = nullptr;
 
-        QCA_logTextMessage(QString::asprintf("softstoreKeyStoreListContext::entryPassive - entry serialized='%s'",
-                                             myPrintable(serialized)),
-                           Logger::Debug);
+        QCA_logTextMessage(QStringLiteral("softstoreKeyStoreListContext::entryPassive - entry"), Logger::Debug);
 
         if (serialized.startsWith(QLatin1String("qca-softstore/"))) {
             SoftStoreEntry sentry;
@@ -900,10 +914,8 @@ private:
 
         serialized.append(list.join(QStringLiteral("/")));
 
-        QCA_logTextMessage(
-            QString::asprintf("softstoreKeyStoreListContext::_serializeSoftStoreEntry - return serialized='%s'",
-                              myPrintable(serialized)),
-            Logger::Debug);
+        QCA_logTextMessage(QStringLiteral("softstoreKeyStoreListContext::_serializeSoftStoreEntry - return"),
+                           Logger::Debug);
 
         return serialized;
     }
@@ -912,10 +924,8 @@ private:
     {
         bool ret = false;
 
-        QCA_logTextMessage(
-            QString::asprintf("softstoreKeyStoreListContext::_deserializeSoftStoreEntry - entry from='%s'",
-                              myPrintable(serialized)),
-            Logger::Debug);
+        QCA_logTextMessage(QStringLiteral("softstoreKeyStoreListContext::_deserializeSoftStoreEntry - entry"),
+                           Logger::Debug);
 
         entry = SoftStoreEntry();
 
@@ -1068,8 +1078,6 @@ public:
 
     QStringList features() const override
     {
-        QCA_logTextMessage(QStringLiteral("softstoreProvider::features - entry/return"), Logger::Debug);
-
         QStringList list;
         list += QStringLiteral("pkey");
         list += QStringLiteral("keystorelist");
@@ -1100,8 +1108,6 @@ public:
     QVariantMap defaultConfig() const override
     {
         QVariantMap mytemplate;
-
-        QCA_logTextMessage(QStringLiteral("softstoreProvider::defaultConfig - entry/return"), Logger::Debug);
 
         mytemplate[QStringLiteral("formtype")] = QStringLiteral("http://affinix.com/qca/forms/qca-softstore#1.0");
         for (int i = 0; i < _CONFIG_MAX_ENTRIES; i++) {

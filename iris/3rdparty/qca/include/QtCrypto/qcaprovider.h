@@ -250,6 +250,11 @@ public:
        \param key the symmetric key to use for the cipher
        \param iv the initialization vector to use for the cipher (not used in ECB mode)
        \param tag the AuthTag to use (only for GCM and CCM modes)
+
+       \note Cipher validates the provider-independent AEAD tag and nonce
+       length policy before calling setup(). Providers must still reject
+       missing required buffers, ensure native buffer sizes are safe,
+       and handle native errors and provider-specific constraints.
     */
     virtual void setup(Direction dir, const SymmetricKey &key, const InitializationVector &iv, const AuthTag &tag) = 0;
 

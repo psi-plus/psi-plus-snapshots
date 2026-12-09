@@ -76,10 +76,10 @@ public:
     QString                toPEM() const override;
     ConvertResult          fromDER(const QByteArray &a) override;
     ConvertResult          fromPEM(const QString &s) override;
-    void                   fromX509(X509_CRL *x);
+    bool                   fromX509(X509_CRL *x);
     const CRLContextProps *props() const override;
     bool                   compare(const CRLContext *other) const override;
-    void                   make_props();
+    bool                   make_props();
 };
 
 // TODO: support read/write of multiple info values with the same name
@@ -100,7 +100,7 @@ public:
     QString       toPEM() const override;
     ConvertResult fromDER(const QByteArray &a) override;
     ConvertResult fromPEM(const QString &s) override;
-    void          fromX509(X509 *x);
+    bool          fromX509(X509 *x);
     bool          createSelfSigned(const CertificateOptions &opts, const PKeyContext &priv) override;
 
     const CertContextProps *props() const override;
@@ -120,7 +120,7 @@ public:
                             const QList<CRLContext *>  &crls,
                             UsageMode                   u,
                             ValidateFlags               vf) const override;
-    void     make_props();
+    bool     make_props();
 };
 
 // Thanks to Pascal Patry
@@ -168,7 +168,7 @@ public:
     PKeyContext            *subjectPublicKey() const override;
     QString                 toSPKAC() const override;
     ConvertResult           fromSPKAC(const QString &s) override;
-    void                    make_props();
+    bool                    make_props();
 };
 
 }

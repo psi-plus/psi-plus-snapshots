@@ -21,6 +21,8 @@
  */
 
 #include "certcontext.h"
+
+#include <QtAlgorithms>
 #include "dhkey.h"
 #include "dsakey.h"
 #include "dtlscontext.h"
@@ -33,13 +35,13 @@
 
 #include <QDebug>
 #include <QElapsedTimer>
-#include <QRandomGenerator>
 #include <QtCrypto>
 #include <QtPlugin>
 
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -47,7 +49,9 @@
 #include <memory>
 #include <cstdint>
 
+#include <openssl/crypto.h>
 #include <openssl/err.h>
+#include <openssl/opensslconf.h>
 #include <openssl/opensslv.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
@@ -62,7 +66,10 @@
 #include <openssl/params.h>
 #endif
 
-#ifndef LIBRESSL_VERSION_NUMBER
+#if defined(OPENSSL_IS_BORINGSSL)
+#include <openssl/hkdf.h>
+#include <sys/random.h>
+#elif !defined(LIBRESSL_VERSION_NUMBER)
 #include <openssl/kdf.h>
 #endif
 
@@ -179,18 +186,18 @@ class opensslHashContext : public HashContext
 public:
     opensslHashContext(const EVP_MD *algorithm, Provider *p, const QString &type)
         : HashContext(p, type)
+        , m_algorithm(algorithm)
+        , m_context(EVP_MD_CTX_new())
     {
-        m_algorithm = algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
+        clear();
     }
 
     opensslHashContext(const opensslHashContext &other)
         : HashContext(other)
+        , m_algorithm(other.m_algorithm)
+        , m_context(EVP_MD_CTX_new())
     {
-        m_algorithm = other.m_algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_MD_CTX_copy_ex(m_context, other.m_context);
+        m_ready = other.m_ready && m_context && EVP_MD_CTX_copy_ex(m_context, other.m_context) == 1;
     }
 
     ~opensslHashContext() override
@@ -200,21 +207,31 @@ public:
 
     void clear() override
     {
-        EVP_MD_CTX_free(m_context);
-        m_context = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
+        if (!m_context)
+            m_context = EVP_MD_CTX_new();
+        m_ready = m_context && m_algorithm && EVP_DigestInit_ex(m_context, m_algorithm, nullptr) == 1;
     }
 
     void update(const MemoryRegion &a) override
     {
-        EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
+        if (m_ready && a.size() != 0)
+            m_ready = EVP_DigestUpdate(m_context, a.constData(), a.size()) == 1;
     }
 
     MemoryRegion final() override
     {
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-        return a;
+        if (!m_ready)
+            return {};
+        m_ready = false;
+        const int size = EVP_MD_size(m_algorithm);
+        if (size <= 0)
+            return {};
+        SecureArray  result(size);
+        unsigned int actual = 0;
+        if (EVP_DigestFinal_ex(m_context, reinterpret_cast<unsigned char *>(result.data()), &actual) != 1 ||
+            actual != static_cast<unsigned int>(size))
+            return {};
+        return result;
     }
 
     Provider::Context *clone() const override
@@ -222,9 +239,10 @@ public:
         return new opensslHashContext(*this);
     }
 
-protected:
+private:
     const EVP_MD *m_algorithm;
     EVP_MD_CTX   *m_context;
+    bool          m_ready = false;
 };
 
 class opensslPbkdf1Context : public KDFContext
@@ -233,24 +251,8 @@ class opensslPbkdf1Context : public KDFContext
 public:
     opensslPbkdf1Context(const EVP_MD *algorithm, Provider *p, const QString &type)
         : KDFContext(p, type)
+        , m_algorithm(algorithm)
     {
-        Q_ASSERT(s_legacyProviderAvailable);
-        m_algorithm = algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
-    }
-
-    opensslPbkdf1Context(const opensslPbkdf1Context &other)
-        : KDFContext(other)
-    {
-        m_algorithm = other.m_algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_MD_CTX_copy(m_context, other.m_context);
-    }
-
-    ~opensslPbkdf1Context() override
-    {
-        EVP_MD_CTX_free(m_context);
     }
 
     Provider::Context *clone() const override
@@ -263,48 +265,9 @@ public:
                          unsigned int                keyLength,
                          unsigned int                iterationCount) override
     {
-        /* from RFC2898:
-           Steps:
-
-           1. If dkLen > 16 for MD2 and MD5, or dkLen > 20 for SHA-1, output
-           "derived key too long" and stop.
-        */
-        if (keyLength > (unsigned int)EVP_MD_size(m_algorithm)) {
-            std::cout << "derived key too long" << std::endl;
-            return SymmetricKey();
-        }
-
-        /*
-          2. Apply the underlying hash function Hash for c iterations to the
-          concatenation of the password P and the salt S, then extract
-          the first dkLen octets to produce a derived key DK:
-
-          T_1 = Hash (P || S) ,
-          T_2 = Hash (T_1) ,
-          ...
-          T_c = Hash (T_{c-1}) ,
-          DK = Tc<0..dkLen-1>
-        */
-        // calculate T_1
-        EVP_DigestUpdate(m_context, (unsigned char *)secret.data(), secret.size());
-        EVP_DigestUpdate(m_context, (unsigned char *)salt.data(), salt.size());
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-
-        // calculate T_2 up to T_c
-        for (unsigned int i = 2; i <= iterationCount; ++i) {
-            EVP_DigestInit(m_context, m_algorithm);
-            EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
-            EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-        }
-
-        // shrink a to become DK, of the required length
-        a.resize(keyLength);
-
-        /*
-          3. Output the derived key DK.
-        */
-        return a;
+        if (!iterationCount)
+            return {};
+        return derive(secret, salt, keyLength, iterationCount, 0, nullptr);
     }
 
     SymmetricKey makeKey(const SecureArray          &secret,
@@ -313,62 +276,54 @@ public:
                          int                         msecInterval,
                          unsigned int               *iterationCount) override
     {
-        Q_ASSERT(iterationCount != nullptr);
-        QElapsedTimer timer;
-
-        /* from RFC2898:
-           Steps:
-
-           1. If dkLen > 16 for MD2 and MD5, or dkLen > 20 for SHA-1, output
-           "derived key too long" and stop.
-        */
-        if (keyLength > (unsigned int)EVP_MD_size(m_algorithm)) {
-            std::cout << "derived key too long" << std::endl;
-            return SymmetricKey();
-        }
-
-        /*
-          2. Apply the underlying hash function Hash for M milliseconds
-          to the concatenation of the password P and the salt S, incrementing c,
-          then extract the first dkLen octets to produce a derived key DK:
-
-          time from M to 0
-          T_1 = Hash (P || S) ,
-          T_2 = Hash (T_1) ,
-          ...
-          T_c = Hash (T_{c-1}) ,
-          when time = 0: stop,
-          DK = Tc<0..dkLen-1>
-        */
-        // calculate T_1
-        EVP_DigestUpdate(m_context, (unsigned char *)secret.data(), secret.size());
-        EVP_DigestUpdate(m_context, (unsigned char *)salt.data(), salt.size());
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-
-        // calculate T_2 up to T_c
-        *iterationCount = 2 - 1; // <- Have to remove 1, unless it computes one
-        timer.start();           // ^  time more than the base function
-                                 // ^  with the same iterationCount
-        while (timer.elapsed() < msecInterval) {
-            EVP_DigestInit(m_context, m_algorithm);
-            EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
-            EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-            ++(*iterationCount);
-        }
-
-        // shrink a to become DK, of the required length
-        a.resize(keyLength);
-
-        /*
-          3. Output the derived key DK.
-        */
-        return a;
+        if (!iterationCount)
+            return {};
+        *iterationCount = 0;
+        return derive(secret, salt, keyLength, std::numeric_limits<unsigned int>::max(), msecInterval, iterationCount);
     }
 
-protected:
+private:
+    SymmetricKey derive(const SecureArray &secret, const InitializationVector &salt, unsigned int keyLength,
+                        unsigned int limit, int msecInterval, unsigned int *measuredCount) const
+    {
+        const int size = m_algorithm ? EVP_MD_size(m_algorithm) : 0;
+        if (size <= 0 || !keyLength || keyLength > static_cast<unsigned int>(size))
+            return {};
+
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx)
+            return {};
+        SecureArray  digest(size);
+        unsigned int actual = 0;
+        const auto finish = [&] {
+            return EVP_DigestFinal_ex(ctx.get(), reinterpret_cast<unsigned char *>(digest.data()), &actual) == 1 &&
+                actual == static_cast<unsigned int>(size);
+        };
+
+        if (EVP_DigestInit_ex(ctx.get(), m_algorithm, nullptr) != 1 ||
+            (!secret.isEmpty() && EVP_DigestUpdate(ctx.get(), secret.constData(), secret.size()) != 1) ||
+            (!salt.isEmpty() && EVP_DigestUpdate(ctx.get(), salt.constData(), salt.size()) != 1) ||
+            !finish())
+            return {};
+
+        QElapsedTimer timer;
+        if (measuredCount)
+            timer.start();
+        unsigned int count = 1;
+        while (count < limit && (!measuredCount || timer.elapsed() < msecInterval)) {
+            if (EVP_DigestInit_ex(ctx.get(), m_algorithm, nullptr) != 1 ||
+                EVP_DigestUpdate(ctx.get(), digest.constData(), digest.size()) != 1 || !finish())
+                return {};
+            ++count;
+        }
+
+        if (measuredCount)
+            *measuredCount = count;
+        digest.resize(static_cast<int>(keyLength));
+        return digest;
+    }
+
     const EVP_MD *m_algorithm;
-    EVP_MD_CTX   *m_context;
 };
 
 class opensslPbkdf2Context : public KDFContext
@@ -395,9 +350,11 @@ public:
             iterationCount > unsigned(std::numeric_limits<int>::max()))
             return SymmetricKey();
         SecureArray out(static_cast<int>(keyLength));
-        if (PKCS5_PBKDF2_HMAC(secret.constData(),
+        // Some providers interpret a null password as reusing an existing
+        // HMAC key, not as an empty password.
+        if (PKCS5_PBKDF2_HMAC(secret.isEmpty() ? "" : secret.constData(),
                               secret.size(),
-                              reinterpret_cast<const unsigned char *>(salt.constData()),
+                              reinterpret_cast<const unsigned char *>(salt.isEmpty() ? "" : salt.constData()),
                               salt.size(),
                               int(iterationCount),
                               m_algorithm,
@@ -460,52 +417,35 @@ public:
                          const InitializationVector &info,
                          unsigned int                keyLength) override
     {
-        SecureArray out(keyLength);
-#ifdef EVP_PKEY_HKDF
-        EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
-        EVP_PKEY_derive_init(pctx);
-        EVP_PKEY_CTX_set_hkdf_md(pctx, EVP_sha256());
-        EVP_PKEY_CTX_set1_hkdf_salt(pctx, (const unsigned char *)salt.data(), int(salt.size()));
-        EVP_PKEY_CTX_set1_hkdf_key(pctx, (const unsigned char *)secret.data(), int(secret.size()));
-        EVP_PKEY_CTX_add1_hkdf_info(pctx, (const unsigned char *)info.data(), int(info.size()));
-        size_t outlen = out.size();
-        EVP_PKEY_derive(pctx, reinterpret_cast<unsigned char *>(out.data()), &outlen);
-        EVP_PKEY_CTX_free(pctx);
+        if (keyLength == 0 || keyLength > 255 * SHA256_DIGEST_LENGTH)
+            return {};
+        SecureArray out(static_cast<int>(keyLength));
+#ifdef OPENSSL_IS_BORINGSSL
+        if (::HKDF(reinterpret_cast<unsigned char *>(out.data()),
+                   out.size(),
+                   EVP_sha256(),
+                   reinterpret_cast<const unsigned char *>(secret.constData()),
+                   secret.size(),
+                   reinterpret_cast<const unsigned char *>(salt.constData()),
+                   salt.size(),
+                   reinterpret_cast<const unsigned char *>(info.constData()),
+                   info.size()) != 1)
+            return {};
 #else
-        unsigned char  prk[EVP_MAX_MD_SIZE];
-        unsigned char *ret;
-        unsigned int   prk_len;
-        HMAC(EVP_sha256(),
-             salt.data(),
-             salt.size(),
-             reinterpret_cast<const unsigned char *>(secret.data()),
-             secret.size(),
-             prk,
-             &prk_len);
-        HMAC_CTX      hmac;
-        unsigned char prev[EVP_MAX_MD_SIZE];
-        size_t        done_len = 0;
-        size_t        dig_len  = EVP_MD_size(EVP_sha256());
-        size_t        n        = out.size() / dig_len;
-        if (out.size() % dig_len)
-            ++n;
-        HMAC_CTX_init(&hmac);
-        HMAC_Init_ex(&hmac, prk, prk_len, EVP_sha256(), nullptr);
-        for (unsigned int i = 1; i <= n; ++i) {
-            const unsigned char ctr = i;
-            if (i > 1) {
-                HMAC_Init_ex(&hmac, nullptr, 0, nullptr, nullptr);
-                HMAC_Update(&hmac, prev, dig_len);
-            }
-            HMAC_Update(&hmac, reinterpret_cast<const unsigned char *>(info.data()), info.size());
-            HMAC_Update(&hmac, &ctr, 1);
-            HMAC_Final(&hmac, prev, nullptr);
-            size_t copy_len = (done_len + dig_len > out.size()) ? out.size() - done_len : dig_len;
-            memcpy(reinterpret_cast<unsigned char *>(out.data()) + done_len, prev, copy_len);
-            done_len += copy_len;
-        }
-        HMAC_CTX_cleanup(&hmac);
-        OPENSSL_cleanse(prk, sizeof prk);
+        std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(
+            EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr), EVP_PKEY_CTX_free);
+        const auto *keyData = reinterpret_cast<const unsigned char *>(secret.isEmpty() ? "" : secret.constData());
+        const auto *saltData = reinterpret_cast<const unsigned char *>(salt.isEmpty() ? "" : salt.constData());
+        size_t outlen = static_cast<size_t>(out.size());
+        if (!ctx || EVP_PKEY_derive_init(ctx.get()) != 1 ||
+            EVP_PKEY_CTX_set_hkdf_md(ctx.get(), EVP_sha256()) != 1 ||
+            EVP_PKEY_CTX_set1_hkdf_salt(ctx.get(), saltData, salt.size()) != 1 ||
+            EVP_PKEY_CTX_set1_hkdf_key(ctx.get(), keyData, secret.size()) != 1 ||
+            (!info.isEmpty() && EVP_PKEY_CTX_add1_hkdf_info(
+                ctx.get(), reinterpret_cast<const unsigned char *>(info.constData()), info.size()) != 1) ||
+            EVP_PKEY_derive(ctx.get(), reinterpret_cast<unsigned char *>(out.data()), &outlen) != 1 ||
+            outlen != static_cast<size_t>(out.size()))
+            return {};
 #endif
         return out;
     }
@@ -645,7 +585,19 @@ public:
     {
         m_initialized = false;
 
-        if (!m_context || !m_algorithm)
+        if (!m_algorithm)
+            return;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+        if (!m_mac)
+            m_mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+        if (!m_context && m_mac)
+            m_context = EVP_MAC_CTX_new(m_mac);
+#else
+        if (!m_context)
+            m_context = HMAC_CTX_new();
+#endif
+        if (!m_context)
             return;
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
@@ -673,7 +625,8 @@ public:
             return;
         }
 #else
-        if (HMAC_Init_ex(m_context, key.data(), static_cast<int>(key.size()), m_algorithm, nullptr) != 1) {
+        if (HMAC_Init_ex(m_context, key.isEmpty() ? "" : key.constData(), static_cast<int>(key.size()),
+                         m_algorithm, nullptr) != 1) {
             HMAC_CTX_reset(m_context);
             return;
         }
@@ -730,11 +683,9 @@ public:
 
         size_t actualSize = 0;
 
-        if (EVP_MAC_final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize, maximumSize) == 1) {
-            result.resize(static_cast<int>(actualSize));
-        } else {
-            result = SecureArray();
-        }
+        if (EVP_MAC_final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize, maximumSize) != 1
+            || actualSize != maximumSize)
+            result.clear();
 
         // EVP_MAC_CTX has no equivalent of HMAC_CTX_reset().
         // Recreate it so the next setup() starts with a clean context.
@@ -747,11 +698,9 @@ public:
 
             unsigned int actualSize = 0;
 
-            if (HMAC_Final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize) == 1) {
-                result.resize(static_cast<int>(actualSize));
-            } else {
-                result = SecureArray();
-            }
+            if (HMAC_Final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize) != 1
+                || actualSize != static_cast<unsigned int>(maximumSize))
+                result.clear();
         }
 
         HMAC_CTX_reset(m_context);
@@ -1112,14 +1061,25 @@ public:
         if (xcerts) {
             for (int n = 0; n < sk_X509_num(xcerts); ++n) {
                 MyCertContext *cc = new MyCertContext(provider());
-                cc->fromX509(sk_X509_value(xcerts, n));
+                if (!cc->fromX509(sk_X509_value(xcerts, n))) {
+                    delete cc;
+                    qDeleteAll(_certs);
+                    PKCS7_free(p7);
+                    return ErrorDecode;
+                }
                 _certs += cc;
             }
         }
         if (xcrls) {
             for (int n = 0; n < sk_X509_CRL_num(xcrls); ++n) {
                 MyCRLContext *cc = new MyCRLContext(provider());
-                cc->fromX509(sk_X509_CRL_value(xcrls, n));
+                if (!cc->fromX509(sk_X509_CRL_value(xcrls, n))) {
+                    delete cc;
+                    qDeleteAll(_certs);
+                    qDeleteAll(_crls);
+                    PKCS7_free(p7);
+                    return ErrorDecode;
+                }
                 _crls += cc;
             }
         }
@@ -1204,8 +1164,9 @@ public:
         }
         PKCS12_free(p12);
 
-        // require private key
-        if (!pkey) {
+        // A key bundle requires both the private key and its certificate.
+        if (!pkey || !cert) {
+            EVP_PKEY_free(pkey);
             if (cert)
                 X509_free(cert);
             if (ca)
@@ -1230,21 +1191,32 @@ public:
             return ErrorDecode;
         }
         pk->setKey(k);
-        *priv = pk;
-
         QList<CertContext *> certs;
         if (cert) {
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(cert);
-            certs.append(cc);
+            const bool parsed = cc->fromX509(cert);
             X509_free(cert);
+            if (!parsed) {
+                delete cc;
+                delete pk;
+                if (ca)
+                    sk_X509_pop_free(ca, X509_free);
+                return ErrorDecode;
+            }
+            certs.append(cc);
         }
         if (ca) {
             // TODO: reorder in chain-order?
             // TODO: throw out certs that don't fit the chain?
             for (int n = 0; n < sk_X509_num(ca); ++n) {
                 MyCertContext *cc = new MyCertContext(provider());
-                cc->fromX509(sk_X509_value(ca, n));
+                if (!cc->fromX509(sk_X509_value(ca, n))) {
+                    delete cc;
+                    delete pk;
+                    qDeleteAll(certs);
+                    sk_X509_pop_free(ca, X509_free);
+                    return ErrorDecode;
+                }
                 certs.append(cc);
             }
             sk_X509_pop_free(ca, X509_free);
@@ -1265,11 +1237,13 @@ public:
         }
         ch.clear();
 
+        *priv = pk;
         *chain = certs;
         return ConvertGood;
     }
 };
 
+#ifdef HAVE_OPENSSL_PKCS7_ENCRYPT
 class CMSContext : public SMSContext
 {
     Q_OBJECT
@@ -1671,7 +1645,12 @@ public:
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
-                    cc->fromX509(sk_X509_value(xs, n));
+                    if (!cc->fromX509(sk_X509_value(xs, n))) {
+                        delete cc;
+                        sk_X509_free(xs);
+                        QMetaObject::invokeMethod(this, "updated", Qt::QueuedConnection);
+                        return;
+                    }
                     Certificate cert;
                     cert.change(cc);
                     // printf("signer: [%s]\n", qPrintable(cert.commonName()));
@@ -1686,7 +1665,11 @@ public:
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
-                    cc->fromX509(sk_X509_value(xs, n));
+                    if (!cc->fromX509(sk_X509_value(xs, n))) {
+                        delete cc;
+                        QMetaObject::invokeMethod(this, "updated", Qt::QueuedConnection);
+                        return;
+                    }
                     Certificate cert;
                     cert.change(cc);
                     others.append(cert);
@@ -1890,6 +1873,7 @@ MessageContext *CMSContext::createMessage()
 {
     return new MyMessageContext(this, provider());
 }
+#endif
 
 class opensslCipherContext : public CipherContext
 {
@@ -1900,7 +1884,6 @@ public:
     {
         m_cryptoAlgorithm = algorithm;
         m_context         = EVP_CIPHER_CTX_new();
-        EVP_CIPHER_CTX_reset(m_context);
         m_pad  = pad;
         m_type = type;
     }
@@ -1910,16 +1893,16 @@ public:
     {
         m_cryptoAlgorithm = other.m_cryptoAlgorithm;
         m_context         = EVP_CIPHER_CTX_new();
-        EVP_CIPHER_CTX_copy(m_context, other.m_context);
         m_direction = other.m_direction;
         m_pad       = other.m_pad;
         m_type      = other.m_type;
         m_tag       = other.m_tag;
+        m_ccmUpdated = other.m_ccmUpdated;
+        m_ready           = other.m_ready && m_context && EVP_CIPHER_CTX_copy(m_context, other.m_context) == 1;
     }
 
     ~opensslCipherContext() override
     {
-        EVP_CIPHER_CTX_reset(m_context);
         EVP_CIPHER_CTX_free(m_context);
     }
 
@@ -1927,31 +1910,60 @@ public:
     {
         m_tag       = tag;
         m_direction = dir;
-        if ((m_cryptoAlgorithm == EVP_des_ede3()) && (key.size() == 16)) {
-            // this is really a two key version of triple DES.
-            m_cryptoAlgorithm = EVP_des_ede();
+        m_ready     = false;
+        m_ccmUpdated = false;
+        if (!m_context)
+            m_context = EVP_CIPHER_CTX_new();
+        if (!m_context || EVP_CIPHER_CTX_reset(m_context) != 1 || key.isEmpty() || (dir != Encode && dir != Decode))
+            return;
+
+        const EVP_CIPHER *algorithm = m_cryptoAlgorithm;
+        if (key.size() == 16) {
+            if (algorithm == EVP_des_ede3())
+                algorithm = EVP_des_ede();
+            else if (algorithm == EVP_des_ede3_cbc())
+                algorithm = EVP_des_ede_cbc();
         }
-        if (Encode == m_direction) {
-            EVP_EncryptInit_ex(m_context, m_cryptoAlgorithm, nullptr, nullptr, nullptr);
-            EVP_CIPHER_CTX_set_key_length(m_context, key.size());
-            if (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm"))) {
-                int parameter = m_type.endsWith(QLatin1String("gcm")) ? EVP_CTRL_GCM_SET_IVLEN : EVP_CTRL_CCM_SET_IVLEN;
-                EVP_CIPHER_CTX_ctrl(m_context, parameter, iv.size(), nullptr);
-            }
-            EVP_EncryptInit_ex(
-                m_context, nullptr, nullptr, (const unsigned char *)(key.data()), (const unsigned char *)(iv.data()));
+        const bool encrypt = dir == Encode;
+        if (EVP_CipherInit_ex(m_context, algorithm, nullptr, nullptr, nullptr, encrypt) != 1 ||
+            EVP_CIPHER_CTX_set_key_length(m_context, key.size()) != 1)
+            return;
+
+        const auto *ivData = reinterpret_cast<const unsigned char *>(iv.constData());
+        if (m_type.endsWith(QLatin1String("gcm")) || isCCM()) {
+            // Cipher::clear() enforces the portable AEAD parameter policy.
+            // Reject missing buffers even for direct context use: a null
+            // IV can mean "leave IV unchanged", and a missing tag must
+            // never turn AEAD into unauthenticated encryption.
+            // Leave native length validation to EVP.
+            if (tag.isEmpty() || iv.isEmpty() ||
+                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_IVLEN, iv.size(), nullptr) != 1)
+                return;
+            // CCM authenticates during the data update, so configure its
+            // tag before initializing the key/nonce, not at finalization.
+            if (isCCM() &&
+                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, tag.size(),
+                                    encrypt ? nullptr : m_tag.data()) != 1)
+                return;
         } else {
-            EVP_DecryptInit_ex(m_context, m_cryptoAlgorithm, nullptr, nullptr, nullptr);
-            EVP_CIPHER_CTX_set_key_length(m_context, key.size());
-            if (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm"))) {
-                int parameter = m_type.endsWith(QLatin1String("gcm")) ? EVP_CTRL_GCM_SET_IVLEN : EVP_CTRL_CCM_SET_IVLEN;
-                EVP_CIPHER_CTX_ctrl(m_context, parameter, iv.size(), nullptr);
-            }
-            EVP_DecryptInit_ex(
-                m_context, nullptr, nullptr, (const unsigned char *)(key.data()), (const unsigned char *)(iv.data()));
+            // EVP_CipherInit_ex receives a pointer, not the buffer size.
+            // Check the fixed-length IV before handing it to the native API.
+            const int ivLength = EVP_CIPHER_CTX_iv_length(m_context);
+            if (ivLength < 0 || (ivLength > 0 && iv.size() != ivLength))
+                return;
+            if (ivLength == 0)
+                ivData = nullptr;
         }
 
-        EVP_CIPHER_CTX_set_padding(m_context, m_pad);
+        m_ready = EVP_CipherInit_ex(m_context,
+                                    nullptr,
+                                    nullptr,
+                                    reinterpret_cast<const unsigned char *>(key.constData()),
+                                    ivData,
+                                    encrypt) == 1 &&
+            EVP_CIPHER_CTX_set_padding(m_context, m_pad) == 1;
+        if (!m_ready)
+            EVP_CIPHER_CTX_reset(m_context);
     }
 
     Provider::Context *clone() const override
@@ -1961,7 +1973,7 @@ public:
 
     int blockSize() const override
     {
-        return EVP_CIPHER_CTX_block_size(m_context);
+        return EVP_CIPHER_block_size(m_cryptoAlgorithm);
     }
 
     AuthTag tag() const override
@@ -1971,59 +1983,88 @@ public:
 
     bool update(const SecureArray &in, SecureArray *out) override
     {
+        // EVP's length and output-size parameters are int-sized.
+        if (!m_ready || in.size() > std::numeric_limits<int>::max() - blockSize())
+            return false;
+
         // This works around a problem in OpenSSL, where it asserts if
         // there is nothing to encrypt.
         if (0 == in.size())
             return true;
+        if (isCCM())
+            return ccmUpdate(in, out);
 
         out->resize(in.size() + blockSize());
         int resultLength;
-        if (Encode == m_direction) {
-            if (0 ==
-                EVP_EncryptUpdate(
-                    m_context, (unsigned char *)out->data(), &resultLength, (unsigned char *)in.data(), in.size())) {
-                return false;
-            }
-        } else {
-            if (0 ==
-                EVP_DecryptUpdate(
-                    m_context, (unsigned char *)out->data(), &resultLength, (unsigned char *)in.data(), in.size())) {
-                return false;
-            }
-        }
+        if (EVP_CipherUpdate(m_context, reinterpret_cast<unsigned char *>(out->data()), &resultLength,
+                             reinterpret_cast<const unsigned char *>(in.constData()), in.size()) != 1)
+            return false;
         out->resize(resultLength);
         return true;
     }
 
     bool final(SecureArray *out) override
     {
+        if (!m_ready)
+            return false;
+        // Even an empty CCM message must be authenticated. A non-null
+        // input/output pointer distinguishes this operation from the
+        // separate length announcement.
+        if (isCCM() && !m_ccmUpdated && !ccmUpdate(SecureArray(), out))
+            return false;
+
+        const bool gcm = m_type.endsWith(QLatin1String("gcm"));
+        // GCM verifies its expected tag in EVP_CipherFinal_ex. CCM has
+        // already authenticated its data in ccmUpdate().
+        if (m_direction == Decode && gcm &&
+            EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, m_tag.size(), m_tag.data()) != 1)
+            return false;
+
         out->resize(blockSize());
         int resultLength;
-        if (Encode == m_direction) {
-            if (0 == EVP_EncryptFinal_ex(m_context, (unsigned char *)out->data(), &resultLength)) {
-                return false;
-            }
-            if (m_tag.size() && (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm")))) {
-                int parameter = m_type.endsWith(QLatin1String("gcm")) ? EVP_CTRL_GCM_GET_TAG : EVP_CTRL_CCM_GET_TAG;
-                if (0 == EVP_CIPHER_CTX_ctrl(m_context, parameter, m_tag.size(), (unsigned char *)m_tag.data())) {
-                    return false;
-                }
-            }
-        } else {
-            if (m_tag.size() && (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm")))) {
-                int parameter = m_type.endsWith(QLatin1String("gcm")) ? EVP_CTRL_GCM_SET_TAG : EVP_CTRL_CCM_SET_TAG;
-                if (0 == EVP_CIPHER_CTX_ctrl(m_context, parameter, m_tag.size(), m_tag.data())) {
-                    return false;
-                }
-            }
-            if (0 == EVP_DecryptFinal_ex(m_context, (unsigned char *)out->data(), &resultLength)) {
-                return false;
-            }
-        }
+        if (EVP_CipherFinal_ex(m_context, reinterpret_cast<unsigned char *>(out->data()), &resultLength) != 1)
+            return false;
+
+        // setup() requires a nonempty tag for AEAD. Never skip this call
+        // based on its length; EVP validates the requested output size.
+        if (m_direction == Encode && (gcm || isCCM()) &&
+            EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_GET_TAG, m_tag.size(), m_tag.data()) != 1)
+            return false;
         out->resize(resultLength);
         return true;
     }
 
+private:
+    bool isCCM() const
+    {
+        return m_type.endsWith(QLatin1String("ccm"));
+    }
+
+    bool ccmUpdate(const SecureArray &in, SecureArray *out)
+    {
+        if (m_ccmUpdated) {
+            m_ready = false;
+            out->clear();
+            return false;
+        }
+        m_ccmUpdated = true;
+        const int size = in.size();
+        unsigned char dummy = 0;
+        int written = 0;
+        out->resize(size);
+        const auto *input = size ? reinterpret_cast<const unsigned char *>(in.constData()) : &dummy;
+        auto *output = size ? reinterpret_cast<unsigned char *>(out->data()) : &dummy;
+        // The CCM message length must precede its single data update.
+        if (EVP_CipherUpdate(m_context, nullptr, &written, nullptr, size) != 1 ||
+            EVP_CipherUpdate(m_context, output, &written, input, size) != 1 || written != size) {
+            m_ready = false;
+            out->clear();
+            return false;
+        }
+        return true;
+    }
+
+public:
     // Change cipher names
     KeyLength keyLength() const override
     {
@@ -2052,10 +2093,12 @@ public:
 protected:
     EVP_CIPHER_CTX   *m_context;
     const EVP_CIPHER *m_cryptoAlgorithm;
-    Direction         m_direction;
+    Direction         m_direction = Encode;
     int               m_pad;
     QString           m_type;
     AuthTag           m_tag;
+    bool              m_ready = false;
+    bool              m_ccmUpdated = false;
 };
 
 static QStringList all_hash_types()
@@ -2094,7 +2137,9 @@ static QStringList all_hash_types()
     list += QStringLiteral("blake2b_512");
 #endif
     if (s_legacyProviderAvailable) {
+#ifndef OPENSSL_NO_RMD160
         list += QStringLiteral("ripemd160");
+#endif
 #ifdef HAVE_OPENSSL_MD2
         list += QStringLiteral("md2");
 #endif
@@ -2111,7 +2156,9 @@ static QStringList all_cipher_types()
 {
     QStringList list;
     list += QStringLiteral("aes128-ecb");
+#ifdef HAVE_OPENSSL_AES_CFB
     list += QStringLiteral("aes128-cfb");
+#endif
     list += QStringLiteral("aes128-cbc");
     list += QStringLiteral("aes128-cbc-pkcs7");
     list += QStringLiteral("aes128-ofb");
@@ -2125,7 +2172,9 @@ static QStringList all_cipher_types()
     list += QStringLiteral("aes128-ccm");
 #endif
     list += QStringLiteral("aes192-ecb");
+#ifdef HAVE_OPENSSL_AES_CFB
     list += QStringLiteral("aes192-cfb");
+#endif
     list += QStringLiteral("aes192-cbc");
     list += QStringLiteral("aes192-cbc-pkcs7");
     list += QStringLiteral("aes192-ofb");
@@ -2141,7 +2190,9 @@ static QStringList all_cipher_types()
     list += QStringLiteral("aes256-ecb");
     list += QStringLiteral("aes256-cbc");
     list += QStringLiteral("aes256-cbc-pkcs7");
+#ifdef HAVE_OPENSSL_AES_CFB
     list += QStringLiteral("aes256-cfb");
+#endif
     list += QStringLiteral("aes256-ofb");
 #ifdef HAVE_OPENSSL_AES_CTR
     list += QStringLiteral("aes256-ctr");
@@ -2155,17 +2206,23 @@ static QStringList all_cipher_types()
     list += QStringLiteral("tripledes-ecb");
     list += QStringLiteral("tripledes-cbc");
     if (s_legacyProviderAvailable) {
+#ifndef OPENSSL_NO_BF
         list += QStringLiteral("blowfish-ecb");
         list += QStringLiteral("blowfish-cbc-pkcs7");
         list += QStringLiteral("blowfish-cbc");
         list += QStringLiteral("blowfish-cfb");
         list += QStringLiteral("blowfish-ofb");
+#endif
         list += QStringLiteral("des-ecb");
         list += QStringLiteral("des-ecb-pkcs7");
         list += QStringLiteral("des-cbc");
         list += QStringLiteral("des-cbc-pkcs7");
+#ifdef HAVE_OPENSSL_DES_CFB
         list += QStringLiteral("des-cfb");
+#endif
+#ifdef HAVE_OPENSSL_DES_OFB
         list += QStringLiteral("des-ofb");
+#endif
 #ifndef OPENSSL_NO_CAST
         list += QStringLiteral("cast5-ecb");
         list += QStringLiteral("cast5-cbc");
@@ -2194,9 +2251,11 @@ static QStringList all_mac_types()
 #ifdef SHA512_DIGEST_LENGTH
     list += QStringLiteral("hmac(sha512)");
 #endif
+#ifndef OPENSSL_NO_RMD160
     if (s_legacyProviderAvailable) {
         list += QStringLiteral("hmac(ripemd160)");
     }
+#endif
     return list;
 }
 
@@ -2246,14 +2305,29 @@ public:
 
     QCA::SecureArray nextBytes(int size) override
     {
+        if (size <= 0)
+            return {};
         QCA::SecureArray buf(size);
-        int              r;
-        // FIXME: loop while we don't have enough random bytes.
-        while (true) {
-            r = RAND_bytes((unsigned char *)(buf.data()), size);
-            if (r == 1)
-                break; // success
+#ifdef OPENSSL_IS_BORINGSSL
+        // RAND_bytes aborts on entropy failure in BoringSSL. Use the Linux
+        // kernel CSPRNG directly so QCA's checked Random API can report failure.
+        auto  *position  = buf.data();
+        size_t remaining = size_t(size);
+        int interruptions = 0;
+        while (remaining != 0) {
+            const auto received = getrandom(position, remaining, GRND_NONBLOCK);
+            if (received < 0 && errno == EINTR && ++interruptions <= 8)
+                continue;
+            if (received <= 0 || size_t(received) > remaining)
+                return {};
+            interruptions = 0;
+            position += received;
+            remaining -= size_t(received);
         }
+#else
+        if (RAND_bytes(reinterpret_cast<unsigned char *>(buf.data()), size) != 1)
+            buf.clear();
+#endif
         return buf;
     }
 };
@@ -2267,7 +2341,8 @@ class opensslProvider : public Provider
 public:
     bool openssl_initted;
 #ifdef OPENSSL_VERSION_MAJOR
-    OSSL_PROVIDER *legacyProvider = nullptr;
+    OSSL_PROVIDER *defaultProvider = nullptr;
+    OSSL_PROVIDER *legacyProvider  = nullptr;
 #endif
 
     opensslProvider()
@@ -2275,7 +2350,15 @@ public:
         openssl_initted = false;
 // OPENSSL_VERSION_MAJOR is only defined in openssl3
 #ifdef OPENSSL_VERSION_MAJOR
-        /* Load the legacy providers into the default (NULL) library context */
+        // Keep our own reference: another library may unload its default provider.
+        // Activate any implicit fallback first, preserving its independent
+        // lifetime. Explicitly loading default with fallbacks still pending
+        // can create a duplicate provider and double-free it at cleanup
+        // (OpenSSL #32079). Do not change the application's property query.
+        if (!EVP_default_properties_is_fips_enabled(nullptr)) {
+            OSSL_PROVIDER_available(nullptr, "default");
+            defaultProvider = OSSL_PROVIDER_try_load(nullptr, "default", 0);
+        }
         legacyProvider = OSSL_PROVIDER_try_load(nullptr, "legacy", 1);
         s_legacyProviderAvailable = legacyProvider != nullptr;
 #else
@@ -2285,15 +2368,8 @@ public:
 
     void init() override
     {
-        // seed the RNG if it's not seeded yet
-        if (RAND_status() == 0) {
-            char buf[128];
-            auto rg = QRandomGenerator::securelySeeded();
-            for (char &n : buf)
-                n = static_cast<char>(rg.bounded(256));
-            RAND_seed(buf, 128);
-        }
-
+        // Let the native library acquire its own entropy. Never credit
+        // non-cryptographic PRNG output as fresh entropy after a seed failure.
         openssl_initted = true;
     }
 
@@ -2304,6 +2380,8 @@ public:
         // shut down the process-wide OpenSSL library.
         if (legacyProvider)
             OSSL_PROVIDER_unload(legacyProvider);
+        if (defaultProvider)
+            OSSL_PROVIDER_unload(defaultProvider);
 #endif
     }
 
@@ -2366,8 +2444,10 @@ public:
 #endif
         list += QStringLiteral("dlgroup");
         list += QStringLiteral("rsa");
+#ifndef OPENSSL_IS_BORINGSSL
         list += QStringLiteral("dsa");
         list += QStringLiteral("dsa-raw");
+#endif
         list += QStringLiteral("dh");
         list += QStringLiteral("cert");
         list += QStringLiteral("csr");
@@ -2377,7 +2457,9 @@ public:
         list += QStringLiteral("dtls");
         if (!supportedOsslSRTPProfiles().isEmpty())
             list += QStringLiteral("dtls-srtp");
+#ifdef HAVE_OPENSSL_PKCS7_ENCRYPT
         list += QStringLiteral("cms");
+#endif
         list += QStringLiteral("ca");
 
         return list;
@@ -2485,8 +2567,10 @@ public:
 #endif
         else if (type == QLatin1String("aes128-ecb"))
             return new opensslCipherContext(EVP_aes_128_ecb(), 0, this, type);
+#ifdef HAVE_OPENSSL_AES_CFB
         else if (type == QLatin1String("aes128-cfb"))
             return new opensslCipherContext(EVP_aes_128_cfb(), 0, this, type);
+#endif
         else if (type == QLatin1String("aes128-cbc"))
             return new opensslCipherContext(EVP_aes_128_cbc(), 0, this, type);
         else if (type == QLatin1String("aes128-cbc-pkcs7"))
@@ -2507,8 +2591,10 @@ public:
 #endif
         else if (type == QLatin1String("aes192-ecb"))
             return new opensslCipherContext(EVP_aes_192_ecb(), 0, this, type);
+#ifdef HAVE_OPENSSL_AES_CFB
         else if (type == QLatin1String("aes192-cfb"))
             return new opensslCipherContext(EVP_aes_192_cfb(), 0, this, type);
+#endif
         else if (type == QLatin1String("aes192-cbc"))
             return new opensslCipherContext(EVP_aes_192_cbc(), 0, this, type);
         else if (type == QLatin1String("aes192-cbc-pkcs7"))
@@ -2529,8 +2615,10 @@ public:
 #endif
         else if (type == QLatin1String("aes256-ecb"))
             return new opensslCipherContext(EVP_aes_256_ecb(), 0, this, type);
+#ifdef HAVE_OPENSSL_AES_CFB
         else if (type == QLatin1String("aes256-cfb"))
             return new opensslCipherContext(EVP_aes_256_cfb(), 0, this, type);
+#endif
         else if (type == QLatin1String("aes256-cbc"))
             return new opensslCipherContext(EVP_aes_256_cbc(), 0, this, type);
         else if (type == QLatin1String("aes256-cbc-pkcs7"))
@@ -2555,8 +2643,10 @@ public:
             return new MyDLGroup(this);
         else if (type == QLatin1String("rsa"))
             return new RSAKey(this);
+#ifndef OPENSSL_IS_BORINGSSL
         else if (type == QLatin1String("dsa"))
             return new DSAKey(this);
+#endif
 #ifdef EVP_PKEY_ED25519
         else if (type == QLatin1String("ed25519"))
             return new Ed25519Key(this, nullptr, false);
@@ -2575,8 +2665,10 @@ public:
             return new OsslTLSContext(this);
         else if (type == QLatin1String("dtls"))
             return new OsslDTLSContext(this);
+#ifdef HAVE_OPENSSL_PKCS7_ENCRYPT
         else if (type == QLatin1String("cms"))
             return new CMSContext(this);
+#endif
         else if (type == QLatin1String("ca"))
             return new MyCAContext(this);
         else if (type == QLatin1String("tripledes-ecb"))
@@ -2587,6 +2679,7 @@ public:
             return new MyPKCS12Context(this);
 
         else if (s_legacyProviderAvailable) {
+#ifndef OPENSSL_NO_BF
             if (type == QLatin1String("blowfish-ecb"))
                 return new opensslCipherContext(EVP_bf_ecb(), 0, this, type);
             else if (type == QLatin1String("blowfish-cfb"))
@@ -2597,7 +2690,8 @@ public:
                 return new opensslCipherContext(EVP_bf_cbc(), 0, this, type);
             else if (type == QLatin1String("blowfish-cbc-pkcs7"))
                 return new opensslCipherContext(EVP_bf_cbc(), 1, this, type);
-            else if (type == QLatin1String("des-ecb"))
+#endif
+            if (type == QLatin1String("des-ecb"))
                 return new opensslCipherContext(EVP_des_ecb(), 0, this, type);
             else if (type == QLatin1String("des-ecb-pkcs7"))
                 return new opensslCipherContext(EVP_des_ecb(), 1, this, type);
@@ -2605,10 +2699,14 @@ public:
                 return new opensslCipherContext(EVP_des_cbc(), 0, this, type);
             else if (type == QLatin1String("des-cbc-pkcs7"))
                 return new opensslCipherContext(EVP_des_cbc(), 1, this, type);
+#ifdef HAVE_OPENSSL_DES_CFB
             else if (type == QLatin1String("des-cfb"))
                 return new opensslCipherContext(EVP_des_cfb(), 0, this, type);
+#endif
+#ifdef HAVE_OPENSSL_DES_OFB
             else if (type == QLatin1String("des-ofb"))
                 return new opensslCipherContext(EVP_des_ofb(), 0, this, type);
+#endif
 #ifndef OPENSSL_NO_CAST
             else if (type == QLatin1String("cast5-ecb"))
                 return new opensslCipherContext(EVP_cast5_ecb(), 0, this, type);
@@ -2621,10 +2719,12 @@ public:
             else if (type == QLatin1String("cast5-ofb"))
                 return new opensslCipherContext(EVP_cast5_ofb(), 0, this, type);
 #endif
+#ifndef OPENSSL_NO_RMD160
             else if (type == QLatin1String("hmac(ripemd160)"))
                 return new opensslHMACContext(EVP_ripemd160(), this, type);
             else if (type == QLatin1String("ripemd160"))
                 return new opensslHashContext(EVP_ripemd160(), this, type);
+#endif
 #ifdef HAVE_OPENSSL_MD2
             else if (type == QLatin1String("md2"))
                 return new opensslHashContext(EVP_md2(), this, type);
@@ -2645,6 +2745,23 @@ public:
     }
 };
 
+namespace {
+
+Provider *createOsslProvider()
+{
+    // Shared-library symbol interposition can bind libcrypto calls to an
+    // incompatible library already loaded in the process. LibreSSL uses
+    // OpenSSL's otherwise unused 2.x version number for compatibility.
+    constexpr unsigned long majorVersionMask = 0xf0000000L;
+    if ((OpenSSL_version_num() & majorVersionMask) != (OPENSSL_VERSION_NUMBER & majorVersionMask)) {
+        qWarning("qca-ossl: runtime libcrypto ABI does not match the provider build");
+        return nullptr;
+    }
+    return new opensslProvider;
+}
+
+} // namespace
+
 class qca_ossl : public QObject, public QCAPlugin
 {
     Q_OBJECT
@@ -2655,7 +2772,7 @@ class qca_ossl : public QObject, public QCAPlugin
 public:
     Provider *createProvider() override
     {
-        return new opensslProvider;
+        return createOsslProvider();
     }
 };
 
@@ -2665,7 +2782,7 @@ public:
 // does not carry a second .qtmetadata section into the consumer.
 extern "C" Q_DECL_EXPORT QCA::Provider *qca_ossl_create_provider()
 {
-    return new opensslProvider;
+    return createOsslProvider();
 }
 
 #include "qca-ossl.moc"

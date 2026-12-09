@@ -22,7 +22,23 @@
 #include "qca_core.h"
 
 #include <QMutex>
-#include <QRandomGenerator>
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(Q_OS_DARWIN)
+#include <Security/SecRandom.h>
+#elif defined(QCA_HAVE_GETRANDOM)
+#include <sys/random.h>
+#elif defined(QCA_HAVE_GETRANDOM_SYSCALL)
+#include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(QCA_HAVE_GETENTROPY)
+#include <unistd.h>
+#elif defined(Q_OS_HAIKU)
+#include <QFile>
+#endif
+
+#include <cerrno>
 
 #include "qca_cert.h"
 #include "qca_textfilter.h"
@@ -93,6 +109,75 @@ public:
 //----------------------------------------------------------------------------
 // DefaultRandomContext
 //----------------------------------------------------------------------------
+// The default provider never substitutes a userspace PRNG on entropy failure.
+bool default_random_is_secure()
+{
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN) || defined(QCA_HAVE_GETRANDOM) \
+    || defined(QCA_HAVE_GETRANDOM_SYSCALL) || defined(QCA_HAVE_GETENTROPY) || defined(Q_OS_HAIKU)
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool system_random(char *data, int size)
+{
+#if defined(Q_OS_WIN)
+    return BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(data), ULONG(size),
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(Q_OS_DARWIN)
+    return SecRandomCopyBytes(kSecRandomDefault, size_t(size),
+                              reinterpret_cast<uint8_t *>(data)) == errSecSuccess;
+#elif defined(QCA_HAVE_GETRANDOM) || defined(QCA_HAVE_GETRANDOM_SYSCALL)
+    // Do not read uninitialized kernel entropy or wait indefinitely during early boot.
+    int interruptions = 0;
+    while (size > 0) {
+#if defined(QCA_HAVE_GETRANDOM)
+        const auto received = getrandom(data, size_t(size), GRND_NONBLOCK);
+#else
+        // Older Android libc does not expose getrandom; the Linux syscall does.
+        constexpr unsigned int nonBlocking = 0x0001; // Linux UAPI GRND_NONBLOCK
+        const auto received = syscall(SYS_getrandom, data, size_t(size), nonBlocking);
+#endif
+        if (received < 0 && errno == EINTR && ++interruptions <= 8)
+            continue;
+        if (received <= 0 || received > size)
+            return false;
+        interruptions = 0;
+        data += received;
+        size -= int(received);
+    }
+    return true;
+#elif defined(QCA_HAVE_GETENTROPY)
+    // BSD getentropy accepts at most 256 bytes per call.
+    while (size > 0) {
+        const int chunk = qMin(size, 256);
+        if (getentropy(data, size_t(chunk)) != 0)
+            return false;
+        data += chunk;
+        size -= chunk;
+    }
+    return true;
+#elif defined(Q_OS_HAIKU)
+    // Haiku exposes its kernel random source via /dev/urandom.
+    QFile source(QStringLiteral("/dev/urandom"));
+    if (!source.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+        return false;
+    while (size > 0) {
+        const auto received = source.read(data, size);
+        if (received <= 0 || received > size)
+            return false;
+        data += received;
+        size -= int(received);
+    }
+    return true;
+#else
+    Q_UNUSED(data);
+    Q_UNUSED(size);
+    return false;
+#endif
+}
+
 class DefaultRandomContext : public RandomContext
 {
     Q_OBJECT
@@ -109,9 +194,11 @@ public:
 
     SecureArray nextBytes(int size) override
     {
+        if (size <= 0)
+            return {};
         SecureArray buf(size);
-        for (int n = 0; n < (int)buf.size(); ++n)
-            buf[n] = (char)QRandomGenerator::global()->generate();
+        if (!system_random(buf.data(), size))
+            return {};
         return buf;
     }
 };

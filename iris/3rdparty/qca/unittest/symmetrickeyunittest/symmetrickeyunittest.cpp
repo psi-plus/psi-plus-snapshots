@@ -25,6 +25,39 @@
 
 #include <QTest>
 #include <QtCrypto>
+#include <qcaprovider.h>
+
+#ifdef QCA_TEST_GETRANDOM
+#include <QScopedValueRollback>
+
+#include <cerrno>
+#include <sys/random.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static thread_local int randomReadsBeforeFailure = -1;
+static thread_local int randomFailureErrno = EAGAIN;
+static thread_local int randomInterruptions = 0;
+
+extern "C" Q_DECL_EXPORT ssize_t getrandom(void *buffer, size_t length, unsigned int flags)
+{
+    // Affect only this test thread and requests made by the QCA provider.
+    if (flags == GRND_NONBLOCK && randomInterruptions > 0) {
+        --randomInterruptions;
+        errno = EINTR;
+        return -1;
+    }
+    if (randomReadsBeforeFailure >= 0 && flags == GRND_NONBLOCK) {
+        if (randomReadsBeforeFailure == 0) {
+            errno = randomFailureErrno;
+            return -1;
+        }
+        --randomReadsBeforeFailure;
+        length = qMin(length, size_t(8));
+    }
+    return syscall(SYS_getrandom, buffer, length, flags);
+}
+#endif
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -38,6 +71,12 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
     void test1();
+    void randomFailure();
+    void defaultRandom();
+    void providerRandom();
+#ifdef QCA_TEST_GETRANDOM
+    void systemRandomFailure();
+#endif
     void weakKey_data();
     void weakKey();
 
@@ -111,6 +150,175 @@ void SymmetricKeyUnitTest::weakKey()
     QCA::SymmetricKey key(QCA::hexToArray(QString::fromLatin1(keyText)));
     QCOMPARE(key.isWeakDESKey(), isWeak);
 }
+
+void SymmetricKeyUnitTest::randomFailure()
+{
+    class WrongSizeContext : public QCA::RandomContext
+    {
+    public:
+        WrongSizeContext(QCA::Provider *provider, int delta) : RandomContext(provider), delta(delta) {}
+        QCA::Provider::Context *clone() const override { return new WrongSizeContext(provider(), delta); }
+        QCA::SecureArray nextBytes(int size) override { return QCA::SecureArray(size + delta); }
+    private:
+        int delta;
+    };
+
+    class WrongSizeProvider : public QCA::Provider
+    {
+    public:
+        int qcaVersion() const override { return QCA_VERSION; }
+        QString name() const override { return QStringLiteral("test-random-failure"); }
+        QStringList features() const override { return {QStringLiteral("random")}; }
+        Context *createContext(const QString &) override { return new WrongSizeContext(this, -1); }
+    };
+
+    QCA::Random rng;
+    QCA::SecureArray bytes;
+    uchar byte = 42;
+    QVERIFY(rng.tryNextBytes(16, bytes));
+    QCOMPARE(bytes.size(), 16);
+    QVERIFY(rng.tryNextBytes(0, bytes));
+    QVERIFY(bytes.isEmpty());
+    QVERIFY(!rng.tryNextBytes(-1, bytes));
+    for (int delta : {-1, 0, 1}) {
+        rng.change(delta == 0 ? nullptr : new WrongSizeContext(QCA::defaultProvider(), delta));
+        bytes = QCA::SecureArray(16);
+        QVERIFY(!rng.tryNextBytes(16, bytes));
+        QVERIFY(bytes.isEmpty());
+        QVERIFY(rng.nextBytes(16).isEmpty());
+        byte = 42;
+        QVERIFY(!rng.tryNextByte(byte));
+        QCOMPARE(byte, uchar(0));
+        QCOMPARE(rng.nextByte(), uchar(0));
+    }
+
+    const auto original = QCA::globalRandomProvider();
+    const auto provider = QStringLiteral("test-random-failure");
+    QVERIFY(QCA::insertProvider(new WrongSizeProvider));
+    struct RestoreProvider {
+        QString name;
+        QString test;
+        ~RestoreProvider()
+        {
+            QCA::setGlobalRandomProvider(name);
+            QCA::unloadProvider(test);
+        }
+    } restore {original, provider};
+    QCA::setGlobalRandomProvider(provider);
+    QCOMPARE(QCA::globalRandomProvider(), provider);
+    bytes = QCA::SecureArray(16);
+    QVERIFY(!QCA::Random::tryRandomArray(16, bytes));
+    QVERIFY(bytes.isEmpty());
+    QVERIFY(QCA::Random::randomArray(16).isEmpty());
+    byte = 42;
+    QVERIFY(!QCA::Random::tryRandomChar(byte));
+    QCOMPARE(byte, uchar(0));
+    QCOMPARE(QCA::Random::randomChar(), uchar(0));
+    int number = 42;
+    QVERIFY(!QCA::Random::tryRandomInt(number));
+    QCOMPARE(number, 0);
+    QCOMPARE(QCA::Random::randomInt(), 0);
+    QVERIFY(QCA::SymmetricKey(16).isEmpty());
+    QVERIFY(QCA::InitializationVector(16).isEmpty());
+}
+
+void SymmetricKeyUnitTest::defaultRandom()
+{
+    const auto original = QCA::globalRandomProvider();
+    struct RestoreProvider {
+        QString name;
+        ~RestoreProvider() { QCA::setGlobalRandomProvider(name); }
+    } restore {original};
+    QCA::setGlobalRandomProvider(QStringLiteral("default"));
+    QCOMPARE(QCA::globalRandomProvider(), QStringLiteral("default"));
+
+    QCA::SecureArray bytes;
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN) || defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD) \
+    || defined(Q_OS_OPENBSD) || defined(Q_OS_HAIKU)
+    QVERIFY(QCA::haveSecureRandom());
+#endif
+    if (!QCA::haveSecureRandom()) {
+        QVERIFY(!QCA::Random::tryRandomArray(32, bytes));
+        QVERIFY(bytes.isEmpty());
+        return;
+    }
+    for (int size : {1, 32, 257, 65536}) {
+        QVERIFY(QCA::Random::tryRandomArray(size, bytes));
+        QCOMPARE(bytes.size(), size);
+    }
+}
+
+void SymmetricKeyUnitTest::providerRandom()
+{
+    for (const auto *provider : QCA::providers()) {
+        if (!provider->features().contains(QStringLiteral("random")))
+            continue;
+        QCA::Random rng(provider->name());
+        QVERIFY(rng.provider());
+        QCOMPARE(rng.provider()->name(), provider->name());
+        QCA::SecureArray bytes;
+        for (int size : {1, 16, 32, 257, 65536}) {
+            QVERIFY2(rng.tryNextBytes(size, bytes), qPrintable(provider->name()));
+            QCOMPARE(bytes.size(), size);
+        }
+        QVERIFY(rng.tryNextBytes(0, bytes));
+        QVERIFY(bytes.isEmpty());
+        QVERIFY(!rng.tryNextBytes(-1, bytes));
+        QVERIFY(bytes.isEmpty());
+
+        // Detaching an RNG must not duplicate the stream of random bytes.
+        QCA::Random copy(rng);
+        copy.context();
+        QCA::SecureArray original, detached;
+        QVERIFY(rng.tryNextBytes(32, original));
+        QVERIFY(copy.tryNextBytes(32, detached));
+        QCOMPARE(original.size(), 32);
+        QCOMPARE(detached.size(), 32);
+        QVERIFY(original != detached);
+        QVERIFY(rng.tryNextBytes(32, bytes));
+        QVERIFY(original != bytes);
+    }
+}
+
+#ifdef QCA_TEST_GETRANDOM
+void SymmetricKeyUnitTest::systemRandomFailure()
+{
+    QStringList providers {QStringLiteral("default")};
+#ifdef QCA_TEST_BORINGSSL
+    providers << QStringLiteral("qca-ossl");
+#endif
+    for (const auto &provider : providers) {
+        QVERIFY(QCA::isSupported("random", provider));
+        QCA::Random rng(provider);
+
+        for (const int error : {EAGAIN, ENOSYS, EPERM}) {
+            QScopedValueRollback<int> injectError(randomFailureErrno, error);
+            for (const int readsBeforeFailure : {0, 1}) {
+                QScopedValueRollback<int> injectFailure(randomReadsBeforeFailure, readsBeforeFailure);
+                QCA::SecureArray          bytes(32, 'x');
+                QVERIFY(!rng.tryNextBytes(32, bytes));
+                QVERIFY(bytes.isEmpty());
+            }
+        }
+
+        QCA::SecureArray bytes;
+        {
+            QScopedValueRollback<int> interrupt(randomInterruptions, 2);
+            QVERIFY(rng.tryNextBytes(32, bytes));
+            QCOMPARE(bytes.size(), 32);
+            QCOMPARE(randomInterruptions, 0);
+        }
+        {
+            QScopedValueRollback<int> interrupt(randomInterruptions, 100);
+            QVERIFY(!rng.tryNextBytes(32, bytes));
+            QVERIFY(bytes.isEmpty());
+            QVERIFY(randomInterruptions > 0);
+        }
+        QVERIFY(rng.tryNextBytes(32, bytes));
+        QCOMPARE(bytes.size(), 32);
+    }
+}
+#endif
 
 QTEST_MAIN(SymmetricKeyUnitTest)
 

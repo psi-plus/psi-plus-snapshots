@@ -25,6 +25,7 @@
 
 #include <gcrypt.h>
 #include <iostream>
+#include <limits>
 #include <qstringlist.h>
 
 namespace gcryptQCAPlugin {
@@ -441,8 +442,12 @@ public:
                               unsigned int                     keyLength,
                               unsigned int                     iterationCount) override
     {
-        QCA::SymmetricKey result(keyLength);
-        gcry_error_t      retval = gcry_pbkdf2(m_algorithm,
+        if (!iterationCount || !keyLength || keyLength > unsigned(std::numeric_limits<int>::max()))
+            return {};
+        // A sized SymmetricKey generates random bytes. KDF output needs
+        // protected storage, not entropy.
+        QCA::SecureArray result(int(keyLength), 0);
+        gcry_error_t retval = gcry_pbkdf2(m_algorithm,
                                           secret.data(),
                                           secret.size(),
                                           salt.data(),
@@ -464,20 +469,28 @@ public:
                               int                              msecInterval,
                               unsigned int                    *iterationCount) override
     {
-        Q_ASSERT(iterationCount != nullptr);
-        QCA::SymmetricKey result(keyLength);
-        QElapsedTimer     timer;
-
+        if (!iterationCount)
+            return {};
         *iterationCount = 0;
+        if (msecInterval <= 0 || !keyLength || keyLength > unsigned(std::numeric_limits<int>::max()))
+            return {};
+        QCA::SecureArray result(int(keyLength), 0);
+        QElapsedTimer timer;
         timer.start();
 
-        while (timer.elapsed() < msecInterval) {
-            gcry_pbkdf2(
-                m_algorithm, secret.data(), secret.size(), salt.data(), salt.size(), 1, keyLength, result.data());
+        do {
+            if (gcry_pbkdf2(m_algorithm, secret.data(), secret.size(), salt.data(), salt.size(),
+                            1, keyLength, result.data()) != GPG_ERR_NO_ERROR) {
+                *iterationCount = 0;
+                return {};
+            }
             ++(*iterationCount);
-        }
+        } while (timer.elapsed() < msecInterval && *iterationCount < std::numeric_limits<unsigned int>::max());
 
-        return makeKey(secret, salt, keyLength, *iterationCount);
+        const auto key = makeKey(secret, salt, keyLength, *iterationCount);
+        if (key.isEmpty())
+            *iterationCount = 0;
+        return key;
     }
 
 protected:
@@ -504,8 +517,11 @@ public:
                               const QCA::InitializationVector &info,
                               unsigned int                     keyLength) override
     {
-        QCA::SymmetricKey result(keyLength);
-        gcry_error_t      retval = gcry_hkdf(m_algorithm,
+        const unsigned int hashLength = gcry_md_get_algo_dlen(m_algorithm);
+        if (!keyLength || keyLength > 255 * hashLength)
+            return {};
+        QCA::SecureArray result(int(keyLength), 0);
+        gcry_error_t retval = gcry_hkdf(m_algorithm,
                                         secret.data(),
                                         secret.size(),
                                         salt.data(),

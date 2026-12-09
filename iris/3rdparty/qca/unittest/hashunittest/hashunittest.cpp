@@ -38,6 +38,7 @@ class HashUnitTest : public QObject
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
+    void unsupportedContext();
     void rawDataUpdate();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     void byteArrayViewUpdate();
@@ -562,6 +563,15 @@ void HashUnitTest::sha256test()
 
             QCOMPARE(hash.hashToString(input), expectedHash);
             QCOMPARE(copy.hashToString(input), expectedHash);
+            hash.clear();
+            const int split = input.size() / 2;
+            hash.update(input.left(split));
+            QCA::Hash partial(hash);
+            partial.context(); // Detach after processing a prefix.
+            hash.update(input.mid(split));
+            partial.update(input.mid(split));
+            QCOMPARE(QCA::arrayToHex(hash.final().toByteArray()), expectedHash);
+            QCOMPARE(QCA::arrayToHex(partial.final().toByteArray()), expectedHash);
         }
     }
     if (!anyProviderTested)
@@ -996,6 +1006,19 @@ void HashUnitTest::whirlpoollongtest()
                                     "cd047b2681a51a2c60481e88c5a20b2c2a80cf3a9a083b"));
         }
     }
+}
+
+void HashUnitTest::unsupportedContext()
+{
+    const QString missing = QStringLiteral("qca-test-unsupported");
+    QVERIFY(!QCA::isSupported("qca-test-unsupported"));
+    QCA::Hash hash(missing);
+    QVERIFY(!hash.context());
+    QCA::Hash copy(hash);
+    copy.clear();
+    copy.update(QByteArray("data"));
+    QVERIFY(copy.final().isEmpty());
+    QVERIFY(hash.hash(QByteArray("data")).isEmpty());
 }
 
 QTEST_MAIN(HashUnitTest)

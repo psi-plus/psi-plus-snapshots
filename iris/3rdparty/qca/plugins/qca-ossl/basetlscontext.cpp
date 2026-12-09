@@ -29,11 +29,15 @@
 #include <QDebug>
 #include <QTimer>
 #include <QUrl>
+#include <QVarLengthArray>
 
 #include <openssl/err.h>
 #include <openssl/srtp.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <iterator>
 
 namespace opensslQCAPlugin {
 
@@ -157,8 +161,7 @@ void BaseOsslTLSContext::setup(bool serverMode, const QString &hostName, bool co
     serv           = serverMode;
     targetHostName = serverMode ? QString() : hostName;
     receivedHostName.clear();
-    clientHelloSeen         = false;
-    clientHelloRetryPending = false;
+    clientHelloSeen = false;
     Q_UNUSED(compress); // TODO
 }
 
@@ -229,7 +232,11 @@ QStringList BaseOsslTLSContext::channelBindingTypes() const
     // RFC 7677 permits tls-unique when the extended master secret was
     // negotiated, or when session resumption was not used.  tls-unique is
     // not defined for TLS 1.3.
-    if (type() == QLatin1String("tls") && (SSL_get_extms_support(ssl) == 1 || SSL_session_reused(ssl) != 1)) {
+    bool uniqueAllowed = SSL_session_reused(ssl) != 1;
+#ifdef HAVE_OPENSSL_EXTMS_SUPPORT
+    uniqueAllowed = uniqueAllowed || SSL_get_extms_support(ssl) == 1;
+#endif
+    if (type() == QLatin1String("tls") && uniqueAllowed) {
         types += QStringLiteral("tls-unique");
     }
 
@@ -457,20 +464,24 @@ void BaseOsslTLSContext::doResultsReady()
 
 int BaseOsslTLSContext::doConnect()
 {
+    ERR_clear_error();
     int ret = SSL_connect(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
         if (x == SSL_ERROR_WANT_CONNECT || x == SSL_ERROR_WANT_READ || x == SSL_ERROR_WANT_WRITE)
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
 int BaseOsslTLSContext::doAccept()
 {
+    ERR_clear_error();
     int ret = SSL_accept(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
@@ -478,26 +489,34 @@ int BaseOsslTLSContext::doAccept()
 #ifdef SSL_ERROR_WANT_CLIENT_HELLO_CB
             || x == SSL_ERROR_WANT_CLIENT_HELLO_CB
 #endif
+#ifdef OPENSSL_IS_BORINGSSL
+            || x == SSL_ERROR_PENDING_CERTIFICATE
+#endif
         )
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
 int BaseOsslTLSContext::doHandshake()
 {
+    ERR_clear_error();
     int ret = SSL_do_handshake(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
         if (x == SSL_ERROR_WANT_READ || x == SSL_ERROR_WANT_WRITE)
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
@@ -571,8 +590,7 @@ void BaseOsslTLSContext::reset()
     targetHostName.clear();
     receivedHostName.clear();
     srtpProfiles.clear();
-    clientHelloSeen         = false;
-    clientHelloRetryPending = false;
+    clientHelloSeen = false;
 
     mode     = Idle;
     peercert = Certificate();
@@ -601,7 +619,11 @@ int BaseOsslTLSContext::ssl_error_callback(const char *message, size_t len, void
 
 QString BaseOsslTLSContext::clientHelloHostName(SSL *ssl)
 {
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#if defined(OPENSSL_IS_BORINGSSL)
+    const char *hostname = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (hostname)
+        return QUrl::fromAce(QByteArray(hostname));
+#elif defined(HAVE_OPENSSL_CLIENT_HELLO_CB)
     const unsigned char *extension       = nullptr;
     size_t               extensionLength = 0;
 
@@ -643,37 +665,45 @@ QString BaseOsslTLSContext::clientHelloHostName(SSL *ssl)
     return QString();
 }
 
+bool BaseOsslTLSContext::pauseForClientHello(SSL *ssl)
+{
+    if (!serv || clientHelloSeen)
+        return false;
+
+    clientHelloSeen  = true;
+    receivedHostName = clientHelloHostName(ssl);
+    return !receivedHostName.isEmpty();
+}
+
 int BaseOsslTLSContext::ssl_client_hello_callback(SSL *ssl, int *alert, void *user_data)
 {
     Q_UNUSED(alert);
 
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#ifdef HAVE_OPENSSL_CLIENT_HELLO_CB
     auto *tlsContext = static_cast<BaseOsslTLSContext *>(user_data);
-    if (!tlsContext || !tlsContext->serv)
-        return SSL_CLIENT_HELLO_SUCCESS;
-
-    if (tlsContext->clientHelloRetryPending) {
-        tlsContext->clientHelloRetryPending = false;
-        return SSL_CLIENT_HELLO_SUCCESS;
-    }
-
-    if (tlsContext->clientHelloSeen)
-        return SSL_CLIENT_HELLO_SUCCESS;
-
-    tlsContext->clientHelloSeen  = true;
-    tlsContext->receivedHostName = clientHelloHostName(ssl);
-
-    if (tlsContext->receivedHostName.isEmpty())
-        return SSL_CLIENT_HELLO_SUCCESS;
-
-    tlsContext->clientHelloRetryPending = true;
-    return SSL_CLIENT_HELLO_RETRY;
+    return tlsContext && tlsContext->pauseForClientHello(ssl) ? SSL_CLIENT_HELLO_RETRY : SSL_CLIENT_HELLO_SUCCESS;
 #else
     Q_UNUSED(ssl);
     Q_UNUSED(user_data);
     return 1;
 #endif
 }
+
+#ifdef OPENSSL_IS_BORINGSSL
+ssl_select_cert_result_t BaseOsslTLSContext::ssl_select_certificate_callback(const SSL_CLIENT_HELLO *hello)
+{
+    auto *tlsContext = static_cast<BaseOsslTLSContext *>(SSL_get_app_data(hello->ssl));
+    return tlsContext && tlsContext->pauseForClientHello(hello->ssl) ? ssl_select_cert_retry : ssl_select_cert_success;
+}
+
+static std::array<const SSL_CIPHER *, 3> boringSslTls13Ciphers()
+{
+    // BoringSSL keeps TLS 1.3 suites outside SSL_CTX_get_ciphers().
+    return {SSL_get_cipher_by_value(SSL_CIPHER_AES_128_GCM_SHA256),
+            SSL_get_cipher_by_value(SSL_CIPHER_AES_256_GCM_SHA384),
+            SSL_get_cipher_by_value(SSL_CIPHER_CHACHA20_POLY1305_SHA256)};
+}
+#endif
 
 int BaseOsslTLSContext::ssl_servername_callback(SSL *ssl, int *alert, void *user_data)
 {
@@ -684,12 +714,59 @@ int BaseOsslTLSContext::ssl_servername_callback(SSL *ssl, int *alert, void *user
     return tlsContext && !tlsContext->receivedHostName.isEmpty() ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
 }
 
+static bool isTls13Cipher(const SSL_CIPHER *cipher)
+{
+#if defined(OPENSSL_IS_BORINGSSL)
+    return SSL_CIPHER_get_min_version(cipher) == TLS1_3_VERSION;
+#elif defined(LIBRESSL_VERSION_NUMBER)
+    // SSL_CIPHER_get_version() returns the same string for every LibreSSL
+    // cipher. Identify its TLS 1.3 suites by their IANA wire values.
+    const auto id = SSL_CIPHER_get_id(cipher) & 0xffff;
+    return id >= 0x1301 && id <= 0x1305;
+#else
+    return qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0;
+#endif
+}
+
+// LibreSSL has no SSL_CIPHER_standard_name(). Map its aliases by wire ID
+// and preserve the native name for any suite missing from the table.
+static const char *cipherStandardName(const SSL_CIPHER *cipher)
+{
+    if (!cipher)
+        return "";
+#ifndef LIBRESSL_VERSION_NUMBER
+    return SSL_CIPHER_standard_name(cipher);
+#else
+    static constexpr struct
+    {
+        unsigned long id;
+        const char   *name;
+    } suites[] = {
+#include "libressl-cipher-names.inc"
+    };
+    const auto id    = SSL_CIPHER_get_id(cipher) & 0xffff;
+    const auto end   = std::end(suites);
+    const auto suite = std::lower_bound(
+        std::begin(suites), end, id, [](const auto &entry, unsigned long value) { return entry.id < value; });
+    return suite != end && suite->id == id ? suite->name : SSL_CIPHER_get_name(cipher);
+#endif
+}
+
 QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &version) const
 {
     SSL_CTX *ctx = nullptr;
+#ifdef OPENSSL_IS_BORINGSSL
+    if (version == TLS::TLS_v1_3) {
+        QStringList cipherList;
+        for (const SSL_CIPHER *cipher : boringSslTls13Ciphers())
+            cipherList += QString::fromLatin1(cipherStandardName(cipher));
+        return cipherList;
+    }
+#endif
 
     // most likely scenario first
-    if ((version >= TLS::TLS_vMIN && version <= TLS::TLS_vMAX) || version == TLS::TLS_v1) {
+    if ((version >= TLS::TLS_vMIN && version <= TLS::TLS_vMAX) ||
+        (version >= TLS::DTLS_vMIN && version <= TLS::DTLS_vMAX) || version == TLS::TLS_v1) {
         static struct
         {
             TLS::Version ver;
@@ -698,11 +775,10 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
             {TLS::TLS_v1, TLS1_VERSION},
             {TLS::TLS_v1_1, TLS1_1_VERSION},
             {TLS::TLS_v1_2, TLS1_2_VERSION},
-            {TLS::DTLS_v1, TLS1_1_VERSION},
-            {TLS::DTLS_v1_2, TLS1_2_VERSION},
-#ifdef TLS1_3_VERSION
+            {TLS::DTLS_v1, DTLS1_VERSION},
+            {TLS::DTLS_v1_2, DTLS1_2_VERSION},
+#if defined(TLS1_3_VERSION) && defined(HAVE_OPENSSL_SET_CIPHERSUITES)
             {TLS::TLS_v1_3, TLS1_3_VERSION},
-            {TLS::DTLS_v1_3, TLS1_3_VERSION},
 #endif
         };
         for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
@@ -710,8 +786,12 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
                 auto method = (limits[i].ver >= TLS::DTLS_v1 && limits[i].ver <= TLS::DTLS_vMAX) ? DTLS_client_method()
                                                                                                  : TLS_client_method();
                 ctx         = SSL_CTX_new(method);
-                SSL_CTX_set_min_proto_version(ctx, limits[i].ssl_ver);
-                SSL_CTX_set_max_proto_version(ctx, limits[i].ssl_ver);
+                if (ctx &&
+                    (SSL_CTX_set_min_proto_version(ctx, limits[i].ssl_ver) != 1 ||
+                     SSL_CTX_set_max_proto_version(ctx, limits[i].ssl_ver) != 1)) {
+                    SSL_CTX_free(ctx);
+                    ctx = nullptr;
+                }
                 break;
             }
         }
@@ -721,8 +801,6 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
         // Here should be used TLS_client_method() but on Fedora
         // it doesn't return any SSL ciphers.
         ctx = SSL_CTX_new(SSLv3_client_method());
-        SSL_CTX_set_min_proto_version(ctx, SSL3_VERSION);
-        SSL_CTX_set_max_proto_version(ctx, SSL3_VERSION);
     }
 #endif
     else {
@@ -739,17 +817,27 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
         return QStringList();
     }
 
-    STACK_OF(SSL_CIPHER) *sk = SSL_get1_supported_ciphers(ssl);
-    QStringList cipherList;
-    for (int i = 0; i < sk_SSL_CIPHER_num(sk); ++i) {
-        const SSL_CIPHER *thisCipher = sk_SSL_CIPHER_value(sk, i);
-#ifndef LIBRESSL_VERSION_NUMBER
-        cipherList += QString::fromLatin1(SSL_CIPHER_standard_name(thisCipher));
+#ifdef OPENSSL_IS_BORINGSSL
+    const auto  protocolVersion = SSL_get_min_proto_version(ssl);
+    const auto  tlsVersion      = protocolVersion == DTLS1_2_VERSION ? TLS1_2_VERSION
+              : protocolVersion == DTLS1_VERSION                     ? TLS1_VERSION
+                                                                     : protocolVersion;
+    const auto *sk              = SSL_get_ciphers(ssl);
 #else
-        cipherList += QString::fromLatin1(SSL_CIPHER_get_name(thisCipher));
+    STACK_OF(SSL_CIPHER) *sk = SSL_get1_supported_ciphers(ssl);
 #endif
+    QStringList cipherList;
+    for (decltype(sk_SSL_CIPHER_num(sk)) i = 0; i < sk_SSL_CIPHER_num(sk); ++i) {
+        const SSL_CIPHER *thisCipher = sk_SSL_CIPHER_value(sk, i);
+#ifdef OPENSSL_IS_BORINGSSL
+        if (tlsVersion < SSL_CIPHER_get_min_version(thisCipher) || tlsVersion > SSL_CIPHER_get_max_version(thisCipher))
+            continue;
+#endif
+        cipherList += QString::fromLatin1(cipherStandardName(thisCipher));
     }
+#ifndef OPENSSL_IS_BORINGSSL
     sk_SSL_CIPHER_free(sk);
+#endif
 
     SSL_free(ssl);
     SSL_CTX_free(ctx);
@@ -761,8 +849,12 @@ TLSContext::SessionInfo BaseOsslTLSContext::sessionInfo() const
 {
     SessionInfo sessInfo;
 
+#ifdef OPENSSL_IS_BORINGSSL
+    sessInfo.isCompressed = false;
+#else
     SSL_SESSION *session  = SSL_get0_session(ssl);
     sessInfo.isCompressed = (0 != SSL_SESSION_get_compress_id(session));
+#endif
     int ssl_version       = SSL_version(ssl);
 
 #ifdef TLS1_3_VERSION
@@ -791,11 +883,7 @@ TLSContext::SessionInfo BaseOsslTLSContext::sessionInfo() const
         sessInfo.version = TLS::TLS_v1_2;
     }
 
-#ifndef LIBRESSL_VERSION_NUMBER
-    sessInfo.cipherSuite = QString::fromLatin1(SSL_CIPHER_standard_name(SSL_get_current_cipher(ssl)));
-#else
-    sessInfo.cipherSuite = QString::fromLatin1(SSL_CIPHER_get_name(SSL_get_current_cipher(ssl)));
-#endif
+    sessInfo.cipherSuite = QString::fromLatin1(cipherStandardName(SSL_get_current_cipher(ssl)));
 
     sessInfo.cipherMaxBits = SSL_get_cipher_bits(ssl, &(sessInfo.cipherBits));
 
@@ -839,24 +927,51 @@ bool BaseOsslTLSContext::applyConstraints()
 {
     if (constraintSSF && (constraintMin < 0 || (constraintMax != -1 && constraintMax < constraintMin)))
         return false;
-    QByteArray  legacy, modern;
+    QByteArray  legacy;
     QStringList matched;
-    const auto  append = [&](const SSL_CIPHER *cipher) {
-        const char *name  = SSL_CIPHER_get_name(cipher);
-        const bool  tls13 = qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0;
-        if (tls13 && type() == QLatin1String("dtls"))
-            return;
-        auto &list = tls13 ? modern : legacy;
-        if (!list.isEmpty())
-            list += ':';
-        list += name;
+    const bool  datagram = type() == QLatin1String("dtls");
+#ifdef OPENSSL_IS_BORINGSSL
+    QVarLengthArray<uint16_t, 3> modern;
+    const auto                   tls13Ciphers = boringSslTls13Ciphers();
+#else
+    QByteArray modern;
+#endif
+#if defined(HAVE_OPENSSL_SET_CIPHERSUITES) || defined(OPENSSL_IS_BORINGSSL)
+    const bool allowTls13 = !datagram;
+#else
+    const bool allowTls13 = false;
+#endif
+    const auto append = [&](const SSL_CIPHER *cipher) {
+        if (isTls13Cipher(cipher)) {
+#ifdef OPENSSL_IS_BORINGSSL
+            modern.append(SSL_CIPHER_get_protocol_id(cipher));
+#else
+            if (!modern.isEmpty())
+                modern += ':';
+            modern += cipherStandardName(cipher);
+#endif
+        } else {
+            if (!legacy.isEmpty())
+                legacy += ':';
+            legacy += SSL_CIPHER_get_name(cipher);
+        }
     };
-    // Restrict OpenSSL's defaults; never lower its configured security level.
-    STACK_OF(SSL_CIPHER) *available = SSL_CTX_get_ciphers(context);
+    // Restrict the backend's defaults at its configured security level.
+    const auto                              *ciphers = SSL_CTX_get_ciphers(context);
+    QVarLengthArray<const SSL_CIPHER *, 128> available;
+    for (decltype(sk_SSL_CIPHER_num(ciphers)) i = 0; i < sk_SSL_CIPHER_num(ciphers); ++i)
+        available.append(sk_SSL_CIPHER_value(ciphers, i));
+#ifdef OPENSSL_IS_BORINGSSL
+    if (allowTls13) {
+        for (const SSL_CIPHER *cipher : tls13Ciphers)
+            available.append(cipher);
+    }
+#endif
     if (constraintSSF) {
-        for (int i = 0; i < sk_SSL_CIPHER_num(available); ++i) {
-            const auto *cipher = sk_SSL_CIPHER_value(available, i);
-            const int   bits   = SSL_CIPHER_get_bits(cipher, nullptr);
+        for (const auto *cipher : available) {
+            if (!allowTls13 && isTls13Cipher(cipher))
+                continue;
+            const int bits = SSL_CIPHER_get_bits(cipher, nullptr);
             if (bits >= constraintMin && (constraintMax == -1 || bits <= constraintMax))
                 append(cipher);
         }
@@ -864,19 +979,16 @@ bool BaseOsslTLSContext::applyConstraints()
         // Preserve caller preference order and reject unknown names atomically.
         for (const auto &requested : constraintSuites) {
             bool found = false;
-            for (int i = 0; i < sk_SSL_CIPHER_num(available); ++i) {
-                const auto *cipher = sk_SSL_CIPHER_value(available, i);
-                if (type() == QLatin1String("dtls") && qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0)
+            for (const auto *cipher : available) {
+                if (!allowTls13 && isTls13Cipher(cipher))
                     continue;
-                bool matches = requested == QLatin1String(SSL_CIPHER_get_name(cipher));
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
-                const char *standard = SSL_CIPHER_standard_name(cipher);
-                matches              = matches || (standard && requested == QLatin1String(standard));
-#endif
+                const bool matches = requested == QLatin1String(SSL_CIPHER_get_name(cipher)) ||
+                    requested == QLatin1String(cipherStandardName(cipher));
                 if (matches) {
-                    if (!matched.contains(requested))
+                    const auto standardName = QString::fromLatin1(cipherStandardName(cipher));
+                    if (!matched.contains(standardName))
                         append(cipher);
-                    matched.append(requested);
+                    matched.append(standardName);
                     found = true;
                     break;
                 }
@@ -887,23 +999,28 @@ bool BaseOsslTLSContext::applyConstraints()
     }
     if (legacy.isEmpty() && modern.isEmpty())
         return false;
-    const int legacyResult = SSL_CTX_set_cipher_list(context, legacy.constData());
-    if (!legacy.isEmpty() && legacyResult != 1)
+    // A modern-only configuration does not need to replace the legacy list:
+    // the minimum protocol version makes it unreachable.
+    if (!legacy.isEmpty() && SSL_CTX_set_cipher_list(context, legacy.constData()) != 1)
         return false;
-    if (legacy.isEmpty())
-        ERR_clear_error(); // OpenSSL reports no legacy match; TLS 1.3 may still be allowed.
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
-    // Empty explicitly disables TLS 1.3 suites, preventing bypass of a legacy-only list.
-    if (SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
+
+#if defined(OPENSSL_IS_BORINGSSL)
+    // Preserve the backend's hardware-dependent preference order if the SSF
+    // permits all of its TLS 1.3 suites. An empty list selects its defaults.
+    if (!modern.isEmpty() && (!constraintSSF || size_t(modern.size()) != tls13Ciphers.size()) &&
+        SSL_CTX_set1_tls13_ciphers(context, modern.constData(), nullptr, modern.size()) != 1)
         return false;
+#elif defined(HAVE_OPENSSL_SET_CIPHERSUITES)
+    if (!datagram && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
+        return false;
+#endif
     if (modern.isEmpty()) {
-        // DTLS 1.3 also needs modern suites; keep legacy-only constraints on 1.2.
-        const int maximumVersion = type() == QLatin1String("dtls") ? DTLS1_2_VERSION : TLS1_2_VERSION;
+        const int maximumVersion = datagram ? DTLS1_2_VERSION : TLS1_2_VERSION;
         if (SSL_CTX_set_max_proto_version(context, maximumVersion) != 1)
             return false;
     }
-    if (type() != QLatin1String("dtls") && legacy.isEmpty()
-        && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
+#ifdef TLS1_3_VERSION
+    if (legacy.isEmpty() && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
         return false;
 #endif
     return true;
@@ -920,7 +1037,10 @@ bool BaseOsslTLSContext::init()
         return false;
     }
 
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#if defined(OPENSSL_IS_BORINGSSL)
+    if (serv)
+        SSL_CTX_set_select_certificate_cb(context, &BaseOsslTLSContext::ssl_select_certificate_callback);
+#elif defined(HAVE_OPENSSL_CLIENT_HELLO_CB)
     if (serv) {
         SSL_CTX_set_client_hello_cb(context, &BaseOsslTLSContext::ssl_client_hello_callback, this);
         SSL_CTX_set_tlsext_servername_callback(context, &BaseOsslTLSContext::ssl_servername_callback);
@@ -990,7 +1110,15 @@ bool BaseOsslTLSContext::init()
         context = nullptr;
         return false;
     }
-    SSL_set_ssl_method(ssl, method); // can this return error?
+#ifdef OPENSSL_IS_BORINGSSL
+    if (serv && SSL_set_app_data(ssl, this) != 1) {
+        SSL_free(ssl);
+        ssl = nullptr;
+        SSL_CTX_free(context);
+        context = nullptr;
+        return false;
+    }
+#endif
 
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
     if (!targetHostName.isEmpty()) {
@@ -1058,10 +1186,15 @@ void BaseOsslTLSContext::getCert()
                 return;
             }
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(x);
-            // SSL_get_peer_certificate() returns an owned reference. fromX509()
-            // takes its own reference, so release the one returned by OpenSSL.
+            const bool parsed = cc->fromX509(x);
+            // SSL_get_peer_certificate() returns an owned reference.
             X509_free(x);
+            if (!parsed) {
+                delete cc;
+                vr = code;
+                peercert = Certificate();
+                return;
+            }
             Certificate cert;
             cert.change(cc);
             chain += cert;
@@ -1070,7 +1203,12 @@ void BaseOsslTLSContext::getCert()
         for (int n = 0; n < sk_X509_num(x_chain); ++n) {
             X509          *x  = sk_X509_value(x_chain, n);
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(x);
+            if (!cc->fromX509(x)) {
+                delete cc;
+                vr = code;
+                peercert = Certificate();
+                return;
+            }
             Certificate cert;
             cert.change(cc);
             chain += cert;
