@@ -1,0 +1,4 @@
+usr/include/jdns/jdns*.h
+usr/lib/*/libjdns.so
+usr/lib/*/cmake/jdns
+usr/lib/*/pkgconfig/jdns.pc

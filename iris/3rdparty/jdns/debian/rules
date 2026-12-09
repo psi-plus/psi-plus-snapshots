@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+override_dh_auto_configure:
+	dh_auto_configure -- -DBUILD_SHARED_LIBS=ON -DBUILD_QJDNS=ON \
+		-DJDNS_QT_MAJOR_VERSION=6 -DMULTI_QT=ON -DJDNS_ENABLE_INSTALL=ON \
+		-DBUILD_JDNS_TOOL=ON -DJDNS_BUILD_TESTS=ON

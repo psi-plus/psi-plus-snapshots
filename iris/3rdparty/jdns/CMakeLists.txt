@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.19)
 
 project(jdns
-    VERSION 3.1.3
+    VERSION 3.1.4
     LANGUAGES C CXX
 )
 
@@ -130,19 +130,29 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
+add_subdirectory(src)
+
 if(JDNS_ENABLE_INSTALL AND NOT WIN32)
-    configure_file(jdns.pc.in jdns.pc @ONLY)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/jdns.pc"
+    set(JDNS_PC_PRIVATE_LIBS "")
+    if(APPLE)
+        set(JDNS_PC_PRIVATE_LIBS "-lresolv")
+    endif()
+    # Resolve target names per configuration (including debug postfixes).
+    # Install the metadata for the selected configuration.
+    configure_file(jdns.pc.in jdns.pc.configured @ONLY)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pkgconfig/$<CONFIG>/jdns.pc"
+        INPUT "${CMAKE_CURRENT_BINARY_DIR}/jdns.pc.configured")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/pkgconfig/$<CONFIG>/jdns.pc"
         DESTINATION "${LIB_INSTALL_DIR}/pkgconfig")
 
     if(BUILD_QJDNS)
-        configure_file(qjdns.pc.in "qjdns${QT_MAJ}.pc" @ONLY)
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/qjdns${QT_MAJ}.pc"
+        configure_file(qjdns.pc.in qjdns.pc.configured @ONLY)
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pkgconfig/$<CONFIG>/qjdns${QT_MAJ}.pc"
+            INPUT "${CMAKE_CURRENT_BINARY_DIR}/qjdns.pc.configured")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/pkgconfig/$<CONFIG>/qjdns${QT_MAJ}.pc"
             DESTINATION "${LIB_INSTALL_DIR}/pkgconfig")
     endif()
 endif()
-
-add_subdirectory(src)
 
 if(JDNS_BUILD_TESTS)
     enable_testing()

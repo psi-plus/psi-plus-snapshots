@@ -375,8 +375,27 @@ static void incomplete_callbacks_fail_without_network_io(void)
     jdns_session_delete(s);
 }
 
+static void system_configuration(void)
+{
+    // Reading DNS configuration requires neither Qt nor DNS network traffic.
+    // Repeated snapshots also exercise resolver-state cleanup under sanitizers.
+    for(int i = 0; i < 32; ++i)
+    {
+        jdns_dnsparams_t *params = jdns_system_dnsparams();
+        assert(params && params->nameservers && params->domains && params->hosts);
+        for(int j = 0; j < params->nameservers->count; ++j)
+        {
+            const jdns_nameserver_t *server = params->nameservers->item[j];
+            assert(server && server->address && server->address->c_str[0]);
+            assert(server->port == JDNS_UNICAST_PORT);
+        }
+        jdns_dnsparams_delete(params);
+    }
+}
+
 int main(void)
 {
+    system_configuration();
     incomplete_callbacks_fail_without_network_io();
     success_and_cache();
     shared_query_delivers_to_all_consumers();

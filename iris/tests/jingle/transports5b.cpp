@@ -213,6 +213,28 @@ struct Fixture {
     }
 };
 
+static void testScopedWireHost()
+{
+    const auto scoped = QStringLiteral("2A01:E34:ED13:7D60:BCD0:D420:9AC:CB40%0");
+    const auto unscoped = scoped.left(scoped.indexOf(QLatin1Char('%')));
+    check(s5bWireHost(scoped) == unscoped, "Legacy streamhost must omit the local IPv6 scope");
+    check(s5bWireHost(QStringLiteral("fe80::1%eth0")) == QStringLiteral("fe80::1"),
+          "Link-local scope must not be sent to another host");
+    for (const auto &host : { QStringLiteral("proxy.example.test"), QStringLiteral("127.0.0.1"),
+                              QStringLiteral("2001:db8::1") })
+        check(s5bWireHost(host) == host, "An ordinary advertised host must not change");
+
+    auto xml = payload(QStringLiteral("<candidate cid='scope' host='127.0.0.1' port='1234'"
+                                      " priority='100' jid='proxy.example.test' type='proxy'/>"));
+    S::Candidate candidate(nullptr, xml.firstChildElement());
+    check(candidate.isValid(), "Invalid scoped-host regression candidate");
+    candidate.setHost(scoped);
+    QDomDocument doc;
+    check(candidate.toXml(&doc).attribute(QStringLiteral("host")) == unscoped,
+          "Jingle candidate must omit the local IPv6 scope");
+    check(candidate.host() == scoped, "Serialization must not change the local connection address");
+}
+
 static void testServerOutlivesPortScope()
 {
     auto *scope      = new S5BServersProducer;
@@ -528,6 +550,7 @@ int main(int argc, char **argv)
         testS5BHandshakeTimeout();
         return 0;
     }
+    testScopedWireHost();
     testServerOutlivesPortScope();
     testRetainedStoppedTransport(client);
     testMissingPortScope(client);

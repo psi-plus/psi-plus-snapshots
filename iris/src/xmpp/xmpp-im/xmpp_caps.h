@@ -24,6 +24,7 @@
 #include <iris/xmpp-im/xmpp_status.h>
 
 #include <QPointer>
+#include <QSet>
 
 namespace XMPP {
 class CapsInfo {
@@ -84,6 +85,10 @@ public:
     void setEnabled(bool);
 
     void updateCaps(const Jid &jid, const CapsSpec &caps);
+    // Record an announcement without initiating network discovery.
+    void observeCaps(const Jid &jid, const CapsSpec &caps);
+    // Explicit demand; false if cached, unavailable, disabled or in flight.
+    bool requestCaps(const Jid &jid);
     void disableCaps(const Jid &jid);
     bool capsEnabled(const Jid &jid) const;
 
@@ -108,6 +113,7 @@ protected slots:
     void capsRegistered(const CapsSpec &);
 
 private:
+    QSet<QString>                 pendingNodes_;
     Client                       *client_;
     bool                          isEnabled_;
     QMap<QString, CapsSpec>       capsSpecs_;

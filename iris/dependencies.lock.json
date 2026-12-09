@@ -1,7 +1,7 @@
 {
   "jdns": {
-    "tag": "v3.1.3",
-    "commit": "dd2d2d2ed1081ea1a964568d3be9983c63b3fe23",
+    "tag": "v3.1.4",
+    "commit": "2933d52d00476b2404015167e4719774270d16e6",
     "minimum_version": "3.1.1"
   },
   "qca": {

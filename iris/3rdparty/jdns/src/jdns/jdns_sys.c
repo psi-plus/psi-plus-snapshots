@@ -73,29 +73,9 @@ read /etc/resolv.conf manually:
   for search/domain, the items are in the 8-bit system locale
 
 info can also be fetched using system calls.  we use the res_* stuff here.
-  first we should detect for a "modern res api".  this is available from
-  glibc 2.3 and onward.  use the following scheme to check for it:
-
-#if defined(__GLIBC__) && ((__GLIBC__ > 2) || ((__GLIBC__ == 2)
-  && (__GLIBC_MINOR__ >= 3)))
-  // modern res api
-#endif
-
-on mac we should look up res_init in the system library.  see:
-  qt_mac_resolve_sys(RTLD_NEXT, "res_init"); for a hint.
-otherwise we can just use res_init() straight.
-
-under a modern res api, we do:
-  struct __res_state res;
-  res_ninit(&res);
-otherwise, we simply call res_init().  for the modern api, we use the "res"
-  struct that we made.  otherwise, we use the global "_res" struct.
-
-read the res struct to obtain the name servers, search list, and domain.
-  lowercase the search list and domain.
-
-qt tries the file, and if that fails it tries the syscalls.  we may want to
-  do the syscalls first, or even just do both all the time.
+  use per-instance resolver state where supported (Darwin and glibc);
+  prefer system configuration, then fall back to /etc/resolv.conf.
+  This only obtains DNS settings; queries are handled by JDNS.
 
 read /etc/hosts manually:
   for each line
@@ -121,7 +101,6 @@ read /etc/hosts manually:
 # include <netinet/in.h>
 # include <arpa/nameser.h>
 # include <resolv.h>
-# include <dlfcn.h>
 #endif
 
 // Android uses clipped resolv.h we must provide own stuff
@@ -143,7 +122,7 @@ read /etc/hosts manually:
                 struct sockaddr_in6    *nsaddrs[MAXNS];
             } _ext;
        } _u;
-    } _res;
+    };
 #endif
 
 #define string_indexOf jdns_string_indexOf
@@ -271,8 +250,8 @@ static jdns_string_t *file_nextline(FILE *f)
     at = 0;
     while(1)
     {
-        unsigned char c = fgetc(f);
-        if(feof(f))
+        int c = fgetc(f);
+        if(c == EOF)
         {
             if(at > 0)
             {
@@ -638,6 +617,8 @@ static jdns_dnsparams_t *dnsparams_get_win()
     // no sys params?  take the reg params then
     if(!sys_params)
     {
+        if(!reg_params)
+            reg_params = jdns_dnsparams_new();
         apply_win_hosts_file(reg_params);
         return reg_params;
     }
@@ -708,8 +689,8 @@ static jdns_dnsparams_t *dnsparams_get_unixfiles()
         if(strcmp((char *)simp->data, "nameserver") == 0)
         {
             jdns_address_t *addr = jdns_address_new();
-            jdns_address_set_cstr(addr, (const char *)parts->item[1]->data);
-            jdns_dnsparams_append_nameserver(params, addr, JDNS_UNICAST_PORT);
+            if(jdns_address_set_cstr(addr, (const char *)parts->item[1]->data))
+                jdns_dnsparams_append_nameserver(params, addr, JDNS_UNICAST_PORT);
             jdns_address_delete(addr);
         }
         else if(strcmp((char *)simp->data, "search") == 0)
@@ -731,46 +712,27 @@ static jdns_dnsparams_t *dnsparams_get_unixfiles()
     return params;
 }
 
-#if defined(__GLIBC__) && ((__GLIBC__ > 2) || ((__GLIBC__ == 2) && (__GLIBC_MINOR__ >= 3)))
+#if defined(JDNS_OS_MAC) || (defined(__GLIBC__) && ((__GLIBC__ > 2) || ((__GLIBC__ == 2) && (__GLIBC_MINOR__ >= 3))))
 # define JDNS_MODERN_RES_API
 #endif
 
-#ifndef JDNS_MODERN_RES_API
-typedef int (*res_init_func)();
-static int my_res_init()
+#ifdef ANDROID
+static int android_res_init(struct __res_state *res)
 {
-#ifdef JDNS_OS_MAC
-    res_init_func mac_res_init;
-
-    // look up res_init in the system library (qt does this, not sure why)
-    mac_res_init = (res_init_func)dlsym(RTLD_NEXT, "res_init");
-    if(!mac_res_init)
-        return -1;
-    return mac_res_init();
-#elif defined ANDROID
-    memset(&_res, 0, sizeof(_res));
     char prop_value[PROP_VALUE_MAX];
     char prop_name[PROP_NAME_MAX];
     int i = 0;
-    int readed = 0;
-    do
+    memset(res, 0, sizeof(*res));
+    for(; i < MAXNS; ++i)
     {
-        // net.dns properties starts with 1
         sprintf(prop_name, "net.dns%d", i + 1);
-        readed = __system_property_get(prop_name, prop_value);
-        if (readed)
-        {
-            if (!inet_aton(prop_value, &_res.nsaddr_list[i].sin_addr))
-                break;
-            i++;
-        }
-    } while (readed && i < MAXNS);
-    _res.nscount = i;
-
+        if(!__system_property_get(prop_name, prop_value)
+           || !inet_aton(prop_value, &res->nsaddr_list[i].sin_addr))
+            break;
+        res->nsaddr_list[i].sin_family = AF_INET;
+    }
+    res->nscount = i;
     return 0;
-#else
-    return res_init();
-#endif
 }
 #endif
 
@@ -778,7 +740,7 @@ static int my_res_init()
 //   a define, so the #ifdef doesn't work.  as a workaround, we'll explicitly
 //   specify the platforms that have __res_state_ext
 //#ifdef __res_state_ext
-#if defined(JDNS_OS_MAC) || defined(JDNS_OS_FREEBSD) || \
+#if defined(JDNS_OS_FREEBSD) || \
     defined(JDNS_OS_NETBSD) || defined (JDNS_OS_SOLARIS)
 # define USE_EXTEXT
 #endif
@@ -797,8 +759,12 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     memset(&res, 0, sizeof(struct __res_state));
     n = res_ninit(&res);
 #define RESVAR res
+#elif defined(ANDROID)
+    struct __res_state res;
+    n = android_res_init(&res);
+#define RESVAR res
 #else
-    n = my_res_init();
+    n = res_init();
 #define RESVAR _res
 #endif
 
@@ -808,12 +774,49 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     if(n == -1)
         return params;
 
-#ifdef USE_INDEP_EXT
+#if defined(JDNS_OS_MAC)
+    // Darwin's public accessor handles both families and preserves ordering.
+    union res_sockaddr_union servers[MAXNS];
+    memset(servers, 0, sizeof(servers));
+    int count = res_getservers(&res, servers, MAXNS);
+    for(n = 0; n < MAXNS && n < count; ++n)
+    {
+        jdns_address_t *addr = jdns_address_new();
+        if(servers[n].sin.sin_family == AF_INET)
+            jdns_address_set_ipv4(addr, ntohl(servers[n].sin.sin_addr.s_addr));
+        else if(servers[n].sin.sin_family == AF_INET6)
+            jdns_address_set_ipv6(addr, servers[n].sin6.sin6_addr.s6_addr);
+        else
+        {
+            jdns_address_delete(addr);
+            continue;
+        }
+        jdns_dnsparams_append_nameserver(params, addr, JDNS_UNICAST_PORT);
+        jdns_address_delete(addr);
+    }
+#elif defined(__GLIBC__)
+    // glibc stores IPv4 and IPv6 in parallel arrays indexed by server order.
+    for(n = 0; n < MAXNS && n < RESVAR.nscount; ++n)
+    {
+        jdns_address_t *addr = jdns_address_new();
+        if(RESVAR.nsaddr_list[n].sin_family == AF_INET)
+            jdns_address_set_ipv4(addr, ntohl(RESVAR.nsaddr_list[n].sin_addr.s_addr));
+        else if(RESVAR._u._ext.nsaddrs[n] && RESVAR._u._ext.nsaddrs[n]->sin6_family == AF_INET6)
+            jdns_address_set_ipv6(addr, RESVAR._u._ext.nsaddrs[n]->sin6_addr.s6_addr);
+        else
+        {
+            jdns_address_delete(addr);
+            continue;
+        }
+        jdns_dnsparams_append_nameserver(params, addr, JDNS_UNICAST_PORT);
+        jdns_address_delete(addr);
+    }
+#elif defined(USE_INDEP_EXT)
     for(n = 0; n < MAXNS && n < RESVAR.nscount; ++n)
     {
         struct sockaddr_in *sa = (struct sockaddr_in*)&(_res_ext.nsaddr_list[n]);
         jdns_address_t *addr = jdns_address_new();
-        if (sa->sin_family = AF_INET6) {
+        if (sa->sin_family == AF_INET6) {
             struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)sa;
             jdns_address_set_ipv6(addr, sa6->sin6_addr.s6_addr);
         } else {
@@ -824,11 +827,7 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     }
 #else
     // nameservers - ipv6
-#ifdef __GLIBC__
-    for(n = 0; n < MAXNS; ++n)
-#else
     for(n = 0; n < MAXNS && n < RESVAR._u._ext.nscount; ++n)
-#endif
     {
         jdns_address_t *addr;
         struct sockaddr_in6 *sa6;
@@ -843,7 +842,7 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
         sa6 = RESVAR._u._ext.nsaddrs[n];
 #endif
 
-        if(sa6 == NULL)
+        if(sa6 == NULL || sa6->sin6_family != AF_INET6)
             continue;
         addr = jdns_address_new();
         jdns_address_set_ipv6(addr, sa6->sin6_addr.s6_addr);
@@ -852,13 +851,10 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     }
 
     // nameservers - ipv4
-#ifdef __GLIBC__
-    int ns4count = RESVAR.nscount - RESVAR._u._ext.nscount6;
-    for(n = 0; n < MAXNS && n < ns4count; ++n)
-#else
     for(n = 0; n < MAXNS && n < RESVAR.nscount; ++n)
-#endif
     {
+        if(RESVAR.nsaddr_list[n].sin_family != AF_INET)
+            continue;
         jdns_address_t *addr = jdns_address_new();
         jdns_address_set_ipv4(addr, ntohl(RESVAR.nsaddr_list[n].sin_addr.s_addr));
         jdns_dnsparams_append_nameserver(params, addr, JDNS_UNICAST_PORT);
@@ -881,8 +877,8 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     }
 
     // search list
-#ifdef MAXDFLSRCH
-    for(n = 0; n < MAXDFLSRCH && RESVAR.dnsrch[n]; ++n)
+#if defined(MAXDNSRCH) && !defined(ANDROID)
+    for(n = 0; n < MAXDNSRCH && RESVAR.dnsrch[n]; ++n)
     {
         if(strlen(RESVAR.dnsrch[n]) > 0)
         {
@@ -903,6 +899,12 @@ static jdns_dnsparams_t *dnsparams_get_unixsys()
     }
 #endif
 
+#if defined(JDNS_OS_MAC)
+    res_ndestroy(&res);
+#elif defined(JDNS_MODERN_RES_API)
+    res_nclose(&res);
+#endif
+#undef RESVAR
     return params;
 }
 

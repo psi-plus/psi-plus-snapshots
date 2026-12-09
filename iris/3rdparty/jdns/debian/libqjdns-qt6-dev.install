@@ -1,0 +1,4 @@
+usr/include/jdns/qjdns*.h
+usr/lib/*/libqjdns-qt6.so
+usr/lib/*/cmake/qjdns*
+usr/lib/*/pkgconfig/qjdns-qt6.pc

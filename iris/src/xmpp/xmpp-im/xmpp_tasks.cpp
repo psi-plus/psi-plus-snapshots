@@ -716,6 +716,7 @@ bool JT_PushPresence::take(const QDomElement &e)
     QDateTime stamp;
     bool      modernDelay        = false;
     int       occupantIdElements = 0;
+    bool      mucPresence        = false;
 
     for (QDomNode n = e.firstChild(); !n.isNull(); n = n.nextSibling()) {
         QDomElement i = n.toElement();
@@ -758,10 +759,7 @@ bool JT_PushPresence::take(const QDomElement &e)
             p.setKeyID(tagContent(i));
         } else if (i.tagName() == "c" && i.namespaceURI() == NS_CAPS) {
             p.setCaps(CapsSpec::fromXml(i));
-            if (!e.hasAttribute("type") && p.caps().isValid()) {
-                client()->capsManager()->updateCaps(j, p.caps());
-            }
-        } else if (i.tagName() == "x" && i.namespaceURI() == "vcard-temp:x:update") {
+         } else if (i.tagName() == "x" && i.namespaceURI() == "vcard-temp:x:update") {
             QDomElement t;
             t = i.firstChildElement("photo");
             if (!t.isNull())
@@ -769,6 +767,7 @@ bool JT_PushPresence::take(const QDomElement &e)
                     QByteArray::fromHex(tagContent(t).toLatin1())); // if hash is empty this may mean photo removal
             // else vcard.photoHash() returns false and that's mean user is not yet ready to advertise his image
         } else if (i.tagName() == "x" && i.namespaceURI() == "http://jabber.org/protocol/muc#user") {
+            mucPresence = true;
             for (QDomElement muc_e = i.firstChildElement(); !muc_e.isNull(); muc_e = muc_e.nextSiblingElement()) {
                 if (muc_e.tagName() == "item")
                     p.setMUCItem(MUCItem(muc_e));
@@ -782,6 +781,16 @@ bool JT_PushPresence::take(const QDomElement &e)
             client()->bobManager()->append(bd);
             p.addBoBData(bd);
         }
+    }
+
+    // Decide after parsing the whole stanza: caps may precede the MUC marker.
+    if (mucPresence && !p.isAvailable()) {
+        client()->capsManager()->disableCaps(j);
+    } else if (!e.hasAttribute("type") && p.caps().isValid()) {
+        if (mucPresence)
+            client()->capsManager()->observeCaps(j, p.caps());
+        else
+            client()->capsManager()->updateCaps(j, p.caps());
     }
 
     // Multiple occupant IDs in a presence are ambiguous.

@@ -23,6 +23,7 @@
 #include "jingle-session.h"
 #include "jingle.h"
 #include "s5b.h"
+#include "s5bwirehost.h"
 #include "socks.h"
 #include "xmpp/jid/jid.h"
 #include "xmpp_client.h"
@@ -605,7 +606,7 @@ namespace XMPP { namespace Jingle { namespace S5B {
             e.setAttribute(QStringLiteral("jid"), d->jid.full());
         }
         if (!d->host.isEmpty() && d->port) {
-            e.setAttribute(QStringLiteral("host"), d->host);
+            e.setAttribute(QStringLiteral("host"), s5bWireHost(d->host));
             e.setAttribute(QStringLiteral("port"), d->port);
         }
         e.setAttribute(QStringLiteral("priority"), d->priority);

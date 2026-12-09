@@ -201,7 +201,10 @@ DiscoItem CapsRegistry::disco(const QString &spec) const
 /**
  * \brief Default constructor.
  */
-CapsManager::CapsManager(Client *client) : QObject(client), client_(client), isEnabled_(true) { }
+CapsManager::CapsManager(Client *client) : QObject(client), client_(client), isEnabled_(true)
+{
+    connect(CapsRegistry::instance(), &CapsRegistry::registered, this, &CapsManager::capsRegistered);
+}
 
 CapsManager::~CapsManager() { }
 
@@ -233,49 +236,57 @@ void CapsManager::setEnabled(bool b)
  */
 void CapsManager::updateCaps(const Jid &jid, const CapsSpec &c)
 {
-    // Other resources of our account are independent peers (e.g. file sync).
+    const bool changed = capsSpec(jid) != c;
+    observeCaps(jid, c);
+    if (changed)
+        requestCaps(jid);
+}
+
+void CapsManager::observeCaps(const Jid &jid, const CapsSpec &c)
+{
+    // Other resources of our account are independent peers.
     if (jid.compare(client_->jid()))
         return;
 
-    QString fullNode = c.flatten();
-    if (capsSpecs_[jid.full()] != c) {
-        // qDebug() << QString("caps.cpp: Updating caps for %1
-        // (node=%2,ver=%3,ext=%4)").arg(QString(jid.full()).replace('%',"%%")).arg(node).arg(ver).arg(ext);
+    const auto old = capsSpecs_.value(jid.full());
+    if (old == c)
+        return;
 
-        // Unregister from all old caps node
-        capsJids_[capsSpecs_[jid.full()].flatten()].removeAll(jid.full());
-
-        if (c.isValid()) {
-            // Register with all new caps nodes
-            capsSpecs_[jid.full()] = c;
-            if (!capsJids_[fullNode].contains(jid.full())) {
-                capsJids_[fullNode].push_back(jid.full());
-            }
-
-            emit capsChanged(jid);
-
-            // Register new caps and check if we need to discover features
-            if (isEnabled()) {
-                if (!CapsRegistry::instance()->isRegistered(fullNode) && capsJids_[fullNode].count() == 1) {
-                    // qDebug() << QString("caps.cpp: Sending disco request to %1,
-                    // node=%2").arg(QString(jid.full()).replace('%',"%%")).arg(node + "#" + s.extensions());
-                    JT_DiscoInfo *disco = new JT_DiscoInfo(client_->rootTask());
-                    disco->setAllowCache(false);
-                    connect(disco, SIGNAL(finished()), SLOT(discoFinished()));
-                    disco->get(jid, fullNode);
-                    disco->go(true);
-                }
-            }
-        } else {
-            // Remove all caps specifications
-            qWarning() << QString("caps.cpp: Illegal caps info from %1: node=%2, ver=%3")
-                              .arg(QString(jid.full()).replace('%', "%%"), fullNode, c.version());
-            capsSpecs_.remove(jid.full());
+    if (old.isValid()) {
+        auto it = capsJids_.find(old.flatten());
+        if (it != capsJids_.end()) {
+            it->removeAll(jid.full());
+            if (it->isEmpty())
+                capsJids_.erase(it);
         }
-    } else {
-        // Add to the list of jids
-        capsJids_[fullNode].push_back(jid.full());
     }
+
+    if (c.isValid()) {
+        capsSpecs_.insert(jid.full(), c);
+        capsJids_[c.flatten()].append(jid.full());
+    } else {
+        capsSpecs_.remove(jid.full());
+    }
+    emit capsChanged(jid);
+}
+
+bool CapsManager::requestCaps(const Jid &jid)
+{
+    const auto spec = capsSpec(jid);
+    if (!isEnabled() || !spec.isValid())
+        return false;
+    const auto node = spec.flatten();
+    if (CapsRegistry::instance()->isRegistered(node) || pendingNodes_.contains(node))
+        return false;
+    pendingNodes_.insert(node);
+    auto *disco = new JT_DiscoInfo(client_->rootTask());
+    disco->setAllowCache(false);
+    connect(disco, &JT_DiscoInfo::finished, this, &CapsManager::discoFinished);
+    connect(disco, &QObject::destroyed, this, [this, node] { pendingNodes_.remove(node); });
+    disco->setProperty("_irisCapsRequestedNode", node);
+    disco->get(jid, node);
+    disco->go(true);
+    return true;
 }
 
 /**
@@ -288,8 +299,11 @@ void CapsManager::disableCaps(const Jid &jid)
     // qDebug() << QString("caps.cpp: Disabling caps for %1.").arg(QString(jid.full()).replace('%',"%%"));
     if (capsEnabled(jid)) {
         QString node = capsSpecs_[jid.full()].flatten();
-        if (!node.isEmpty()) {
-            capsJids_[node].removeAll(jid.full());
+        auto it = capsJids_.find(node);
+        if (it != capsJids_.end()) {
+            it->removeAll(jid.full());
+            if (it->isEmpty())
+                capsJids_.erase(it);
         }
         capsSpecs_.remove(jid.full());
         emit capsChanged(jid);
@@ -305,7 +319,9 @@ void CapsManager::disableCaps(const Jid &jid)
 void CapsManager::discoFinished()
 {
     JT_DiscoInfo *task = static_cast<JT_DiscoInfo *>(sender());
-    updateDisco(task->jid(), task->item());
+    const auto node = task->property("_irisCapsRequestedNode").toString();
+    if (task->success() && capsSpec(task->jid()).flatten() == node)
+        updateDisco(task->jid(), task->item());
 }
 
 void CapsManager::updateDisco(const Jid &jid, const DiscoItem &item)
@@ -327,7 +343,8 @@ void CapsManager::updateDisco(const Jid &jid, const DiscoItem &item)
 void CapsManager::capsRegistered(const CapsSpec &cs)
 {
     // Notify affected jids.
-    for (const QString &s : std::as_const(capsJids_[cs.flatten()])) {
+    const auto recipients = capsJids_.value(cs.flatten());
+    for (const QString &s : recipients) {
         // qDebug() << QString("caps.cpp: Notifying %1.").arg(s.replace('%',"%%"));
         emit capsChanged(s);
     }

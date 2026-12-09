@@ -1,0 +1,42 @@
+Source: libjdns
+Section: libs
+Priority: optional
+Maintainer: JDNS maintainers <rion4ik@gmail.com>
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.19), ninja-build, qt6-base-dev, pkgconf
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/psi-im/jdns
+
+Package: libjdns3
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: JDNS asynchronous DNS library
+ Event-loop-friendly DNS and multicast DNS protocol engine.
+
+Package: libjdns-dev
+Section: libdevel
+Architecture: any
+Depends: libjdns3 (= ${binary:Version}), ${misc:Depends}
+Breaks: libqjdns-qt5-dev (<< 3.0.0)
+Description: JDNS development files
+ Headers and build metadata for the JDNS C library.
+
+Package: libqjdns-qt6-3
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: JDNS Qt6 wrapper library
+ Qt6 event-loop integration and DNS transports.
+
+Package: libqjdns-qt6-dev
+Section: libdevel
+Architecture: any
+Depends: libqjdns-qt6-3 (= ${binary:Version}), libjdns-dev (= ${binary:Version}), qt6-base-dev, ${misc:Depends}
+Description: JDNS Qt6 development files
+ Headers and build metadata for the Qt6 wrapper.
+
+Package: jdns
+Section: utils
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: JDNS command line utility
+ Command line DNS and multicast DNS example tool.

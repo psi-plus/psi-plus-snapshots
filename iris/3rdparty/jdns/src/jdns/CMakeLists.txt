@@ -39,6 +39,10 @@ if(WIN32)
     target_link_libraries(jdns PRIVATE ws2_32 advapi32)
 endif()
 
+if(APPLE)
+    target_link_libraries(jdns PRIVATE resolv)
+endif()
+
 if(NOT ANDROID)
     set_target_properties(jdns PROPERTIES
         VERSION "${JDNS_LIB_VERSION_STRING}"

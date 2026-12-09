@@ -18,6 +18,7 @@
  */
 
 #include "s5b.h"
+#include "s5bwirehost.h"
 
 #include "im.h"
 #include "jingle-s5b.h"
@@ -1866,7 +1867,7 @@ void JT_S5B::request(const Jid &to, const QString &sid, const QString &dstaddr, 
     for (const auto &host : hosts) {
         QDomElement shost = doc()->createElement("streamhost");
         shost.setAttribute("jid", host.jid().full());
-        shost.setAttribute("host", host.host());
+        shost.setAttribute("host", s5bWireHost(host.host()));
         shost.setAttribute("port", QString::number(host.port()));
         if (host.isProxy()) {
             QDomElement p = doc()->createElementNS("http://affinix.com/jabber/stream", "proxy");
