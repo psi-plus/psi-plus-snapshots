@@ -56,7 +56,8 @@ QDomDocument encrypt(Endpoint &sender, Endpoint &recipient, const QString &profi
     return encrypted;
 }
 
-void injectCarbon(Endpoint &recipient, const QDomDocument &encrypted, const QString &direction)
+void injectCarbon(Endpoint &recipient, const QDomDocument &encrypted, const QString &direction,
+                  bool addFallback = true)
 {
     QDomDocument envelope;
     auto message = envelope.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
@@ -69,7 +70,7 @@ void injectCarbon(Endpoint &recipient, const QDomDocument &encrypted, const QStr
     carbon.appendChild(forwarded);
     auto inner = envelope.importNode(encrypted.documentElement(), true).toElement();
     forwarded.appendChild(inner);
-    if (inner.firstChildElement(QStringLiteral("body")).isNull()) {
+    if (addFallback && inner.firstChildElement(QStringLiteral("body")).isNull()) {
         auto fallback = envelope.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("body"));
         fallback.appendChild(envelope.createTextNode(QStringLiteral("Encrypted message fallback")));
         inner.appendChild(fallback);
@@ -392,6 +393,25 @@ void exerciseSentCarbon(const QString &profile)
     injectCarbon(other, second, QStringLiteral("sent"));
     pump(other, sender);
     check(delivered == 1 && failures.isEmpty(), "Replayed sent Carbon was delivered or reported");
+
+    // A real device-specific ACK addressed to another resource can be routed
+    // back to its sender when the target disconnects. Do not surface its
+    // missing recipient key as a message error, even if a server copies it.
+    if (profile == QLatin1String("omemo2")) {
+        auto *ack = wait(other.omemo->sendEmptyMessage(sender.jid, sender.omemo->ownDeviceId()), other, sender);
+        check(ack->success(), "Cannot create device-specific ACK");
+        QDomDocument control;
+        control.appendChild(control.importNode(ack->stanza(), true));
+        check(other.omemo->isProtocolOnlyStanza(control.documentElement()), "ACK contains user content");
+        ack->deleteLater();
+        const int handled = other.incomingHandled;
+        other.stream.inject(control.documentElement());
+        pump(other, sender);
+        injectCarbon(other, control, QStringLiteral("sent"), false);
+        pump(other, sender);
+        check(other.incomingHandled >= handled + 2, "Misrouted ACK did not enter the decrypt handler");
+        check(delivered == 1 && failures.isEmpty(), "Misrouted protocol-only ACK surfaced as a message or error");
+    }
 
     // A genuine missing-recipient error must still be reported but the
     // unauthenticated fallback must not be dispatched as a message.

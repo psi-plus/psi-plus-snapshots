@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace XMPP::StatelessFileSharing {
 
@@ -144,7 +145,7 @@ bool Source::isValid() const
     case Type::Encrypted:
         return encrypted_ && encrypted_->isValid();
     case Type::Other:
-        return !rawElement_.isNull() && !rawElement_.namespaceURI().isEmpty();
+        return !rawElement().namespaceURI().isEmpty();
     default:
         return false;
     }
@@ -157,7 +158,7 @@ EncryptedSource   Source::encrypted() const
 {
     return type_ == Type::Encrypted && encrypted_ ? *encrypted_ : EncryptedSource();
 }
-QDomElement Source::rawElement() const { return rawElement_; }
+QDomElement Source::rawElement() const { return rawDocument_.documentElement(); }
 
 bool Source::fromXml(const QDomElement &element)
 {
@@ -165,7 +166,9 @@ bool Source::fromXml(const QDomElement &element)
     url_.clear();
     jinglePub_ = {};
     encrypted_.clear();
-    rawElement_ = {};
+    // A caller may also reparse rawElement() from this Source. Keep the
+    // previous owner alive until parsing/import has finished.
+    const auto previousDocument = std::exchange(rawDocument_, QDomDocument());
 
     if (element.localName() == QLatin1String("url-data") && element.namespaceURI() == URL_DATA_NS) {
         const auto url = QUrl(element.attribute(QStringLiteral("target")), QUrl::StrictMode);
@@ -173,7 +176,9 @@ bool Source::fromXml(const QDomElement &element)
             return false;
         type_       = Type::UrlData;
         url_        = url;
-        rawElement_ = element; // preserve optional XEP-0104 HTTP request information
+        // Preserve optional XEP-0104 HTTP request information without
+        // retaining a descendant of a short-lived decrypted stanza.
+        rawDocument_.appendChild(rawDocument_.importNode(element, true));
         return true;
     }
     if (element.localName() == QLatin1String("jinglepub") && element.namespaceURI() == Jingle::JINGLEPUB_NS) {
@@ -194,7 +199,7 @@ bool Source::fromXml(const QDomElement &element)
     }
     if (!element.isNull() && !element.namespaceURI().isEmpty()) {
         type_       = Type::Other;
-        rawElement_ = element;
+        rawDocument_.appendChild(rawDocument_.importNode(element, true));
         return true;
     }
     return false;
@@ -206,8 +211,9 @@ QDomElement Source::toXml(QDomDocument *doc) const
         return {};
     switch (type_) {
     case Type::UrlData: {
-        if (!rawElement_.isNull()) {
-            auto element = doc->importNode(rawElement_, true).toElement();
+        const auto raw = rawElement();
+        if (!raw.isNull()) {
+            auto element = doc->importNode(raw, true).toElement();
             element.setAttribute(QStringLiteral("target"), url_.toString(QUrl::FullyEncoded));
             return element;
         }
@@ -220,7 +226,7 @@ QDomElement Source::toXml(QDomDocument *doc) const
     case Type::Encrypted:
         return encrypted_->toXml(doc);
     case Type::Other:
-        return doc->importNode(rawElement_, true).toElement();
+        return doc->importNode(rawElement(), true).toElement();
     default:
         return {};
     }

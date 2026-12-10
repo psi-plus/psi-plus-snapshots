@@ -702,7 +702,8 @@ void Client::distribute(const QDomElement &x)
         if (!job)
             job = missingEncryptionSession(d->encryptionManager, method->id());
         const QString methodId = method->id();
-        auto          finish   = [this, job, methodId, peer, archiveReplay, deliverFailure]() {
+        const QPointer<EncryptionMethod> methodGuard(method);
+        auto          finish   = [this, job, methodId, peer, archiveReplay, deliverFailure, methodGuard, x]() {
             d->pendingIncomingDecryptionJobs.remove(job);
             auto metadata = job->metadata();
             if (archiveReplay)
@@ -710,7 +711,12 @@ void Client::distribute(const QDomElement &x)
             if (job->success()) {
                 distributeDecrypted(job->stanza(), &metadata);
             } else if (job->error() != EncryptionJob::Error::DuplicateMessage
-                       && job->error() != EncryptionJob::Error::Cancelled) {
+                       && job->error() != EncryptionJob::Error::Cancelled
+                       && !(job->error() == EncryptionJob::Error::NoRecipients && methodGuard
+                            && methodGuard->isProtocolOnlyStanza(x))) {
+                // A device-specific key-management packet may reach a sibling
+                // resource after disconnect or via server routing. Only ignore
+                // missing keys for a wire format that rules out user content.
                 debug(QStringLiteral("Client: %1 stanza decryption failed: %2").arg(methodId, job->errorString()));
                 emit stanzaDecryptionFailed(methodId, peer, job->error(), job->errorString(), metadata);
                 deliverFailure(methodId, job->error());
@@ -758,14 +764,17 @@ bool Client::distributeEncryptedCarbon(const QDomElement &x)
         job = missingEncryptionSession(d->encryptionManager, method->id());
     const QString     methodId = method->id();
     const QDomElement original = x;
-    auto              finish   = [this, job, methodId, original, peer]() {
+    const QPointer<EncryptionMethod> methodGuard(method);
+    auto              finish   = [this, job, methodId, original, peer, methodGuard, forwarded]() {
         d->pendingIncomingDecryptionJobs.remove(job);
         if (!job->success()) {
             // Live delivery, carbons and archive replay can share a receive
             // key. A replay is not an application error. Other failures are
             // reported without dispatching unauthenticated fallback content.
             if (job->error() != EncryptionJob::Error::DuplicateMessage
-                && job->error() != EncryptionJob::Error::Cancelled) {
+                && job->error() != EncryptionJob::Error::Cancelled
+                && !(job->error() == EncryptionJob::Error::NoRecipients && methodGuard
+                     && methodGuard->isProtocolOnlyStanza(forwarded))) {
                 debug(QStringLiteral("Client: %1 forwarded carbon decryption failed: %2")
                           .arg(methodId, job->errorString()));
                 emit stanzaDecryptionFailed(methodId, peer, job->error(), job->errorString(), job->metadata());

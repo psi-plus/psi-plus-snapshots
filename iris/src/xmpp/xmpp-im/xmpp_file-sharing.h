@@ -16,6 +16,7 @@
 #include <iris/xmpp-im/jingle-pub.h>
 #include <iris/xmpp-im/xmpp_hash.h>
 
+#include <QDomDocument>
 #include <QDomElement>
 #include <QIODevice>
 #include <QSharedPointer>
@@ -69,7 +70,8 @@ private:
     QUrl                            url_;
     Jingle::JinglePub               jinglePub_;
     QSharedPointer<EncryptedSource> encrypted_;
-    QDomElement                     rawElement_;
+    // Only the preserved extension subtree, not the incoming stanza tree.
+    QDomDocument                    rawDocument_;
 };
 
 class IRIS_EXPORT Sources {
