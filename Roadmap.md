@@ -246,3 +246,19 @@ Qt 5.15.18 and Qt 6.10.2 each passed 18 native chat, history and widget test tar
 - [x] Enable manual resizing in the core plugin settings list.
 - [x] Add widget regression coverage for header dragging, long fingerprints, scrolling and refresh.
 - [ ] Verify CI and manual settings UI behavior.
+
+## RC chat selection auto-copy regression
+
+- [x] Restore the existing auto-copy option for native private and group chats on non-Linux platforms.
+- [x] Copy only the selected fragment on left mouse release; preserve native Linux selection, manual copy and whole-message selection.
+- [x] Add native widget regression coverage for enabled/disabled, empty and programmatic selections.
+- [ ] Validate widget CI and Windows runtime clipboard behavior.
+
+- [x] Remove deferred clipboard callbacks: copy synchronously after each text widget's native mouse-release handler, including preview labels and code editors. Test immediate clipboard availability and independence from later programmatic selections.
+
+## Windows notification-area rich tooltip
+
+- [x] Reuse the existing account/event HTML and PsiIcon-aware tooltip renderer with an independently owned tray tooltip.
+- [x] Add a Windows-only notification icon backend using public Win32 APIs; retain the Qt backend on other platforms and on native window creation failure.
+- [x] Handle Explorer restart, icon updates, click and context-menu activation, keyboard access and hover exit; use a short-lived hover timer for Windows versions missing popup callbacks.
+- [ ] Verify Qt 5/6 Windows CI and manually test Windows 7/10/11 (including overflow tray, mixed DPI, Explorer restart, all click modes and full account list).
