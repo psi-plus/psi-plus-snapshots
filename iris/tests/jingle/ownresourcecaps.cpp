@@ -9,6 +9,7 @@
 #include <iris/xmpp_client.h>
 #include <iris/xmpp_features.h>
 #include <iris/xmpp_tasks.h>
+#include <iris/xmpp_xmlcommon.h>
 #include <QDomDocument>
 
 static void check(bool condition, const char *message)
@@ -19,10 +20,102 @@ static void check(bool condition, const char *message)
     }
 }
 
+static void checkFormType()
+{
+    using namespace XMPP;
+    const auto parse = [](XData &form, const QString &fields) {
+        QDomDocument doc;
+        check(XMLHelper::parseDocument(doc, QStringLiteral("<x xmlns='jabber:x:data' type='result'>")
+                                            + fields + QStringLiteral("</x>")), "Cannot parse data form");
+        form.fromXml(doc.documentElement());
+    };
+    const auto hidden = QStringLiteral("<field var='FORM_TYPE' type='hidden'><value>urn:test:form</value></field>");
+    const auto ordinary = QStringLiteral("<field var='name'><value>test</value></field>");
+    XData form;
+    parse(form, hidden + ordinary);
+    check(form.registrarType() == QStringLiteral("urn:test:form") && form.fields().size() == 1
+              && !form.findField(QStringLiteral("FORM_TYPE")) && form.isValid(),
+          "Parsed FORM_TYPE was not separated from ordinary fields");
+    QDomDocument doc;
+    const auto xml = form.toXml(&doc, false);
+    int formTypes = 0;
+    for (auto field = xml.firstChildElement(QStringLiteral("field")); !field.isNull();
+         field = field.nextSiblingElement(QStringLiteral("field"))) {
+        if (field.attribute(QStringLiteral("var")) == QStringLiteral("FORM_TYPE"))
+            ++formTypes;
+    }
+    check(formTypes == 1, "FORM_TYPE serialized more than once");
+    form.setFields(form.fields());
+    check(form.registrarType() == QStringLiteral("urn:test:form"), "Replacing ordinary fields lost the form type");
+    parse(form, ordinary);
+    check(form.registrarType().isEmpty() && form.isValid(), "Reparsing retained a stale form type");
+
+    XData::Field field;
+    field.setVar(QStringLiteral("FORM_TYPE"));
+    field.setType(XData::Field::Field_Hidden);
+    field.setValue({ QStringLiteral("urn:test:form"), QStringLiteral("urn:test:form") });
+    form.setFields({ field });
+    check(form.fields().isEmpty() && form.registrarType() == QStringLiteral("urn:test:form") && form.isValid(),
+          "Identical FORM_TYPE values were not normalized");
+    field.setValue({ QStringLiteral("a"), QStringLiteral("b") });
+    form.setFields({ field });
+    check(form.fields().isEmpty() && form.registrarType().isEmpty() && form.hasMalformedRegistrarType()
+              && !form.isValid(), "Conflicting programmatic FORM_TYPE was normalized as valid");
+    parse(form, hidden + hidden);
+    check(form.hasMalformedRegistrarType() && !form.isValid(), "Duplicate FORM_TYPE fields were accepted");
+    parse(form, QStringLiteral("<field var='FORM_TYPE' type='text-single'><value>ordinary</value></field>"));
+    check(form.registrarType().isEmpty() && form.fields().size() == 1 && form.isValid(),
+          "Ordinary nonhidden FORM_TYPE was lost");
+    form.setRegistrarType(QStringLiteral("urn:test:explicit"));
+    check(form.fields().isEmpty() && form.registrarType() == QStringLiteral("urn:test:explicit") && form.isValid(),
+          "Explicit form type left a conflicting ordinary field");
+}
+
+static void checkCapsVectors()
+{
+    using namespace XMPP;
+    const auto parse = [](const QString &contents) {
+        QDomDocument doc;
+        check(XMLHelper::parseDocument(doc, QStringLiteral("<query xmlns='http://jabber.org/protocol/disco#info'>")
+                                            + contents + QStringLiteral("</query>")), "Cannot parse caps vector");
+        return DiscoItem::fromDiscoInfoResult(doc.documentElement());
+    };
+    const QString identity = QStringLiteral("<identity category='client' type='pc' name='Exodus 0.9.1'/>");
+    const QString features = QStringLiteral("<feature var='http://jabber.org/protocol/caps'/>"
+                                           "<feature var='http://jabber.org/protocol/disco#info'/>"
+                                           "<feature var='http://jabber.org/protocol/disco#items'/>"
+                                           "<feature var='http://jabber.org/protocol/muc'/>");
+    const auto algo = QCryptographicHash::Sha1;
+    check(parse(identity + features).capsHash(algo) == QStringLiteral("QgayPKawpkPSDYmwT/WM94uAlu0="),
+          "Official XEP-0115 simple vector changed");
+    check(parse(identity + identity + features).capsHash(algo).isEmpty(), "Duplicate identity accepted");
+    check(parse(identity + features + features).capsHash(algo).isEmpty(), "Duplicate feature accepted");
+    const auto complexIdentities = QStringLiteral("<identity xml:lang='en' category='client' name='Psi 0.11' type='pc'/>"
+                                                  "<identity xml:lang='el' category='client' name='Ψ 0.11' type='pc'/>");
+    const auto complexForm = QStringLiteral("<x xmlns='jabber:x:data' type='result'>"
+                                           "<field var='FORM_TYPE' type='hidden'><value>urn:xmpp:dataforms:softwareinfo</value></field>"
+                                           "<field var='ip_version' type='text-multi'><value>ipv4</value><value>ipv6</value></field>"
+                                           "<field var='os'><value>Mac</value></field>"
+                                           "<field var='os_version'><value>10.5.1</value></field>"
+                                           "<field var='software'><value>Psi</value></field>"
+                                           "<field var='software_version'><value>0.11</value></field></x>");
+    check(parse(complexIdentities + features + complexForm).capsHash(algo) == QStringLiteral("q07IKJEyjvHSyhy//CH0CxmKi8w="),
+          "Official XEP-0115 extended vector changed");
+    const auto malformed = QStringLiteral("<x xmlns='jabber:x:data' type='result'>"
+                                         "<field var='FORM_TYPE' type='hidden'><value>a</value><value>b</value></field></x>");
+    check(parse(identity + features + malformed).capsHash(algo).isEmpty(), "Conflicting FORM_TYPE accepted");
+    const auto ignored = QStringLiteral("<x xmlns='jabber:x:data' type='result'>"
+                                       "<field var='FORM_TYPE' type='text-single'><value>a</value></field></x>");
+    check(parse(identity + features + ignored).capsHash(algo) == parse(identity + features).capsHash(algo),
+          "Nonhidden FORM_TYPE was not ignored");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
+    checkFormType();
+    checkCapsVectors();
     XMPP::Client     client;
     client.start(QStringLiteral("example.test"), QStringLiteral("owner"), QString(), QStringLiteral("desktop"));
     auto *caps = client.capsManager();

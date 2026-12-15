@@ -206,7 +206,14 @@ private slots:
         } opener;
         QWidget host;
         int     fullscreen = 0;
-        auto    player = ITEVideoController::createPlayer(QUrl("test:video"), &opener, &host, [&] { ++fullscreen; });
+        auto    player = ITEVideoController::createPlayer(QUrl("test:video"), &opener, &host, [&] { ++fullscreen; },
+                                                           0, false, false, false);
+        QCoreApplication::processEvents();
+        QCOMPARE(opener.pending, 0);
+        QVERIFY(!player->findChild<QMediaPlayer *>());
+        auto* initialPlay = player->findChild<QToolButton *>("qite-video-play");
+        QVERIFY(initialPlay);
+        initialPlay->click();
         QTRY_COMPARE(opener.pending, 1);
         QVERIFY(!player->findChild<QLabel *>("qite-video-loading")->isHidden());
         auto *fullscreenButton = player->findChild<QToolButton *>("qite-video-fullscreen-button");
@@ -221,6 +228,45 @@ private slots:
         delete player;
         QCOMPARE(opener.cancelled, 1);
         QVERIFY(opener.receiver.isNull());
+    }
+
+    void exclusivePlayersCancelOlderPendingPreparationAcrossOpeners()
+    {
+        class DeferredOpener : public StateOpener {
+        public:
+            bool exclusivePlayback() const override { return true; }
+            int pending = 0, cancelled = 0;
+            QPointer<QObject> receiver;
+            CancelOpen openAsync(QUrl, QObject *owner, OpenDone) override
+            {
+                ++pending;
+                receiver = owner;
+                return [this] { ++cancelled; };
+            }
+        } first, second;
+        QWidget host;
+        auto *audio = ITEVideoController::createPlayer(QUrl("test:audio"), &first, &host,
+                                                       {}, 0, true, true, false);
+        auto *video = ITEVideoController::createPlayer(QUrl("test:video"), &second, &host,
+                                                       {}, 0, false, false, false);
+        auto *audioPlay = audio->findChild<QToolButton *>("qite-video-play");
+        auto *videoPlay = video->findChild<QToolButton *>("qite-video-play");
+        QVERIFY(audioPlay && videoPlay);
+        audioPlay->click();
+        QCOMPARE(first.pending, 1);
+        QVERIFY(first.receiver);
+        videoPlay->click();
+        QCOMPARE(first.cancelled, 1);
+        QVERIFY(first.receiver.isNull());
+        QVERIFY(audioPlay->isEnabled());
+        QVERIFY(!audio->findChild<QMediaPlayer *>());
+        QCOMPARE(second.pending, 1);
+        QVERIFY(second.receiver);
+        audioPlay->click();
+        QCOMPARE(second.cancelled, 1);
+        QVERIFY(second.receiver.isNull());
+        QCOMPARE(first.pending, 2);
+        QVERIFY(first.receiver);
     }
 
     void standalonePlayerSupportsFrameClicksAndReadableTransportIcons()

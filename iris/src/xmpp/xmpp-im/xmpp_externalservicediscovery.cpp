@@ -94,8 +94,6 @@ class JT_PushExternalService : public Task {
 
     Q_OBJECT
 
-    ExternalServiceList services_;
-
 public:
     using Task::Task;
     bool take(const QDomElement &e)
@@ -106,15 +104,20 @@ public:
         if (query.isNull() || query.namespaceURI() != QLatin1String("urn:xmpp:extdisco:2")) {
             return false;
         }
-        QString serviceTag { QStringLiteral("service") };
+        // This manager only requests services from the account's server.
+        const auto from = e.attribute(QStringLiteral("from"));
+        if (!from.isEmpty() && !Jid(from).compare(Jid(client()->jid().domain())))
+            return false;
+
+        ExternalServiceList services;
+        const QString serviceTag { QStringLiteral("service") };
         for (auto el = query.firstChildElement(serviceTag); !el.isNull(); el = el.nextSiblingElement(serviceTag)) {
-            // services_.append(ExternalService {});
             auto s = std::make_shared<ExternalService>();
-            if (s->parse(el, false, true)) {
-                services_.append(s);
-            }
+            if (s->parse(el, false, true))
+                services.append(s);
         }
-        emit received(services_);
+        send(createIQ(doc(), QStringLiteral("result"), from, e.attribute(QStringLiteral("id"))));
+        emit received(services);
 
         return true;
     }
@@ -136,8 +139,8 @@ bool ExternalService::parse(QDomElement &el, bool isCreds, bool isPush)
     QString portReq       = el.attribute(QLatin1String("port"));
     type                  = el.attribute(QLatin1String("type"));
 
-    bool ok;
-    if (host.isEmpty() || portReq.isEmpty() || type.isEmpty())
+    bool ok = true;
+    if (host.isEmpty() || (!isCreds && portReq.isEmpty()) || type.isEmpty())
         return false;
 
     if (isUnusableStunServiceLiteral(host)) {
@@ -145,13 +148,18 @@ bool ExternalService::parse(QDomElement &el, bool isCreds, bool isPush)
         return false;
     }
 
-    port = portReq.toUShort(&ok);
+    port = portReq.isEmpty() ? 0 : portReq.toUShort(&ok);
     if (!ok && !portReq.isEmpty())
         return false;
 
     if (!expiresOpt.isEmpty()) {
-        auto date   = QDateTime::fromString(expiresOpt.left(19), Qt::ISODate);
-        auto curUtc = QDateTime::currentDateTimeUtc();
+        // XEP-0215 requires UTC. Preserve an explicit zone/offset and
+        // treat a legacy zone-less timestamp as UTC, not client local time.
+        if (!expiresOpt.endsWith(QLatin1Char('Z')) && expiresOpt.indexOf(QLatin1Char('+'), 10) < 0
+            && expiresOpt.indexOf(QLatin1Char('-'), 10) < 0)
+            expiresOpt += QLatin1Char('Z');
+        const auto date = QDateTime::fromString(expiresOpt, Qt::ISODate);
+        const auto curUtc = QDateTime::currentDateTimeUtc();
         if (!date.isValid() || date < curUtc)
             return false;
         expires = QDeadlineTimer(curUtc.msecsTo(date));
@@ -185,7 +193,7 @@ bool ExternalService::parse(QDomElement &el, bool isCreds, bool isPush)
             action = Action::Add;
         else if (actionOpt == QLatin1String("modify"))
             action = Action::Modify;
-        else if (actionOpt == QLatin1String("delete"))
+        else if (actionOpt == QLatin1String("remove") || actionOpt == QLatin1String("delete"))
             action = Action::Delete;
         else
             return false;
@@ -339,15 +347,17 @@ void ExternalServiceDiscovery::credentials(QObject *ctx, ServicesCallback &&call
     ExternalServiceList ret;
     for (auto const &id : ids) {
         auto cachedServiceIt = findCachedService(id);
-        if (cachedServiceIt != services_.end()) {
-            auto const &s = **cachedServiceIt;
-            if (s.username.isEmpty() || s.password.isEmpty()
-                || !(s.expires.isForever() || s.expires.remainingTimeAsDuration() > minTtl)) {
-                cacheValid = false;
-                break;
-            }
-            ret << *cachedServiceIt;
+        if (cachedServiceIt == services_.end()) {
+            cacheValid = false;
+            break;
         }
+        const auto &s = **cachedServiceIt;
+        if (s.username.isEmpty() || s.password.isEmpty()
+            || !(s.expires.isForever() || s.expires.remainingTimeAsDuration() > minTtl)) {
+            cacheValid = false;
+            break;
+        }
+        ret << *cachedServiceIt;
     }
     if (cacheValid) {
         callback(ret);

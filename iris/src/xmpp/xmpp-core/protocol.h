@@ -359,6 +359,7 @@ private:
 
     bool isValidStanza(const QDomElement &e) const;
     bool streamManagementHandleStanza(const QDomElement &e);
+    bool invalidSMAcknowledgement(const QDomElement &e);
     bool grabPendingItem(const Jid &to, const Jid &from, int type, DBItem *item);
     bool normalStep(const QDomElement &e);
     bool dialbackStep(const QDomElement &e);

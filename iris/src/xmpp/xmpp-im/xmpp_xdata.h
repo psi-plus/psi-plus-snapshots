@@ -50,6 +50,7 @@ public:
     void    setType(Type);
     QString registrarType() const;
     void    setRegistrarType(const QString &registrarType);
+    bool    hasMalformedRegistrarType() const;
 
     struct ReportField {
         ReportField() { }
@@ -167,6 +168,7 @@ private:
         QString            title, instructions;
         XData::Type        type;
         QString            registrarType;
+        bool               malformedRegistrarType = false;
         FieldList          fields;
         QList<ReportField> report;
         QList<ReportItem>  reportItems;

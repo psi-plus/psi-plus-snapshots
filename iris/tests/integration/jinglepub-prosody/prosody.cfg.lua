@@ -19,12 +19,16 @@ modules_enabled = {
     "disco";
     "ping";
     "pep";
+    "smacks";
     "delay_pep_snapshot";
 }
 modules_disabled = {
     "tls";
     "s2s";
 }
+
+-- Preserve a session across the real client SM timeout (40 s twice).
+smacks_hibernation_time = 180
 
 delay_pep_snapshot_node = "urn:xmpp:jinglepub:ci"
 delay_pep_snapshot_seconds = 1.5

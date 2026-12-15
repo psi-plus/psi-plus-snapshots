@@ -34,7 +34,7 @@ public:
     QString    type; // mime type. e.g. image/png
     // QString cid;      // content identifier without "cid:"
     Hash         hash;
-    unsigned int maxAge; // seconds to live
+    unsigned int maxAge = 0; // seconds to live
 };
 
 BoBData::BoBData() : d(new Private) { }
@@ -55,18 +55,31 @@ BoBData &BoBData::operator=(const BoBData &other)
 
 bool BoBData::isNull() const { return !d->hash.isValid() || d->data.isNull(); }
 
+bool BoBData::hasValidDigest() const
+{
+    return !isNull() && Hash::from(d->hash.type(), d->data) == d->hash;
+}
+
 Hash BoBData::cidToHash(const QString &cid)
 {
     if (!cid.endsWith(QLatin1String("@bob.xmpp.org")))
         return Hash();
-    return Hash::from(QStringView { cid }.left(cid.size() - sizeof("@bob.xmpp.org") + 1));
+    const auto identifier = QStringView { cid }.left(cid.size() - sizeof("@bob.xmpp.org") + 1);
+    const auto hash = Hash::from(identifier);
+    const auto hex = identifier.mid(identifier.indexOf(QLatin1Char('+')) + 1);
+    // QByteArray::fromHex silently ignores non-hex characters; do not
+    // normalize invalid content identifiers into valid cache keys.
+    if (!hash.isValid() || hex.compare(QString::fromLatin1(hash.toHex()), Qt::CaseInsensitive) != 0)
+        return {};
+    return hash;
 }
 
 QString BoBData::cid() const
 {
     if (isNull())
         return QString();
-    return QString("%1+%2@bob.xmpp.org").arg(d->hash.stringType(), QString::fromLatin1(d->hash.data().toHex()));
+    const QString algo = d->hash.type() == Hash::Sha1 ? QStringLiteral("sha1") : d->hash.stringType();
+    return QString("%1+%2@bob.xmpp.org").arg(algo, QString::fromLatin1(d->hash.data().toHex()));
 }
 
 void BoBData::setCid(const QString &cid) { d->hash = cidToHash(cid); }
@@ -89,10 +102,17 @@ void BoBData::setMaxAge(unsigned int maxAge) { d->maxAge = maxAge; }
 
 void BoBData::fromXml(const QDomElement &data)
 {
+    *this = BoBData();
+    if (data.localName() != QLatin1String("data") || data.namespaceURI() != QLatin1String("urn:xmpp:bob"))
+        return;
     setCid(data.attribute("cid"));
     d->maxAge = data.attribute("max-age").toUInt();
     d->type   = data.attribute("type");
-    d->data   = QByteArray::fromBase64(data.text().replace("\n", "").toLatin1());
+    auto encoded = data.text().toLatin1();
+    encoded.replace("\r", "").replace("\n", "").replace("\t", "").replace(" ", "");
+    d->data = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+    if (!hasValidDigest())
+        *this = BoBData();
 }
 
 QDomElement BoBData::toXml(QDomDocument *doc) const
@@ -121,11 +141,14 @@ BoBData BoBManager::bobData(const QString &cid)
 {
     BoBData bd;
     Hash    h = BoBData::cidToHash(cid);
+    if (!h.isValid())
+        return bd;
     if (_cache) {
         bd = _cache->get(h);
     }
-    if (!bd.isNull())
+    if (bd.hash() == h && bd.hasValidDigest())
         return bd;
+    bd = BoBData();
     auto it = _localFiles.find(h);
     if (it != _localFiles.end()) {
         QPair<QString, QString> fileData = it.value();
@@ -137,7 +160,7 @@ BoBData BoBManager::bobData(const QString &cid)
             bd.setType(fileData.second);
         }
     }
-    return bd;
+    return bd.hasValidDigest() ? bd : BoBData();
 }
 
 BoBData BoBManager::append(const QByteArray &data, const QString &type, unsigned int maxAge)
@@ -147,7 +170,7 @@ BoBData BoBManager::append(const QByteArray &data, const QString &type, unsigned
     b.setData(data);
     b.setMaxAge(maxAge);
     b.setType(type);
-    if (_cache) {
+    if (_cache && !b.isNull()) {
         _cache->put(b);
     }
     return b;
@@ -171,7 +194,7 @@ XMPP::Hash BoBManager::append(QFile &file, const QString &type)
 
 void BoBManager::append(const BoBData &data)
 {
-    if (!data.isNull() && _cache) {
+    if (_cache && data.hasValidDigest()) {
         _cache->put(data);
     }
 }

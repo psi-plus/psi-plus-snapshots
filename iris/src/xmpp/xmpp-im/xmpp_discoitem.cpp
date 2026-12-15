@@ -35,6 +35,7 @@ public:
     Features              features;
     DiscoItem::Identities identities;
     QList<XData>          exts;
+    bool                 malformedCaps = false;
 };
 
 DiscoItem::DiscoItem() : d(new DiscoItemPrivate) { }
@@ -50,6 +51,7 @@ DiscoItem &DiscoItem::operator=(const DiscoItem &from)
     d->features   = from.d->features;
     d->identities = from.d->identities;
     d->exts       = from.d->exts;
+    d->malformedCaps = from.d->malformedCaps;
 
     return *this;
 }
@@ -95,9 +97,13 @@ void DiscoItem::fromAgentItem(const AgentItem &ai)
 
 QString DiscoItem::capsHash(QCryptographicHash::Algorithm algo) const
 {
+    if (d->malformedCaps)
+        return {};
     QStringList           prep;
     DiscoItem::Identities idents = d->identities;
     std::sort(idents.begin(), idents.end());
+    if (std::adjacent_find(idents.begin(), idents.end()) != idents.end())
+        return {};
 
     for (const DiscoItem::Identity &id : idents) {
         prep << QString("%1/%2/%3/%4").arg(id.category, id.type, id.lang, id.name);
@@ -109,6 +115,8 @@ QString DiscoItem::capsHash(QCryptographicHash::Algorithm algo) const
 
     QMap<QString, XData> forms;
     for (const XData &xd : d->exts) {
+        if (xd.hasMalformedRegistrarType())
+            return {};
         if (xd.registrarType().isEmpty()) {
             continue;
         }
@@ -122,16 +130,10 @@ QString DiscoItem::capsHash(QCryptographicHash::Algorithm algo) const
         prep << xd.registrarType();
         QMap<QString, QStringList> values;
         for (const XData::Field &f : xd.fields()) {
-            if (f.var() == QLatin1String("FORM_TYPE")) {
-                continue;
-            }
             if (values.contains(f.var())) {
                 return QString(); // ill-formed
             }
             QStringList v = f.value();
-            if (v.isEmpty()) {
-                continue; // maybe it's media-element but xep-115 (1.5) and xep-232 (0.3) are not clear about that.
-            }
             std::sort(v.begin(), v.end());
             values[f.var()] = v;
         }
@@ -155,6 +157,7 @@ DiscoItem DiscoItem::fromDiscoInfoResult(const QDomElement &q)
     item.setNode(q.attribute("node"));
 
     QStringList           features;
+    QSet<QString>         seenFeatures;
     DiscoItem::Identities identities;
     QList<XData>          extList;
 
@@ -164,7 +167,11 @@ DiscoItem DiscoItem::fromDiscoInfoResult(const QDomElement &q)
             continue;
 
         if (e.tagName() == "feature") {
-            features << e.attribute("var");
+            const auto feature = e.attribute(QStringLiteral("var"));
+            if (seenFeatures.contains(feature))
+                item.d->malformedCaps = true;
+            seenFeatures.insert(feature);
+            features << feature;
         } else if (e.tagName() == "identity") {
             DiscoItem::Identity id;
 
@@ -199,7 +206,8 @@ QDomElement DiscoItem::toDiscoInfoResult(QDomDocument *doc) const
         idel.setAttribute("category", id.category);
         idel.setAttribute("type", id.type);
         if (!id.lang.isEmpty()) {
-            idel.setAttribute("lang", id.lang);
+            idel.setAttributeNS(QStringLiteral("http://www.w3.org/XML/1998/namespace"),
+                                QStringLiteral("xml:lang"), id.lang);
         }
         if (!id.name.isEmpty()) {
             idel.setAttribute("name", id.name);

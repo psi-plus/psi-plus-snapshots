@@ -888,9 +888,31 @@ bool CoreProtocol::isValidStanza(const QDomElement &e) const
         && (kind == Stanza::Message || kind == Stanza::Presence || kind == Stanza::IQ);
 }
 
+bool CoreProtocol::invalidSMAcknowledgement(const QDomElement &e)
+{
+    const auto h = e.attribute(QStringLiteral("h"));
+    bool ok = false;
+    const auto handled = h.toUInt(&ok);
+    QDomElement detail;
+    if (ok) {
+        detail = doc.createElementNS(NS_STREAM_MANAGEMENT, QStringLiteral("handled-count-too-high"));
+        detail.setAttribute(QStringLiteral("h"), handled);
+        detail.setAttribute(QStringLiteral("send-count"),
+                            sm.state().server_last_handled + quint32(sm.state().send_queue.size()));
+    }
+    // Do not resume a stream whose acknowledgement state cannot be trusted.
+    sm.state().resumption_id.clear();
+    return errorAndClose(StreamCond::UndefinedCondition, QStringLiteral("Invalid stream management acknowledgement"), detail);
+}
+
 bool CoreProtocol::streamManagementHandleStanza(const QDomElement &e)
 {
-    QString s = e.tagName();
+    if (e.namespaceURI() != NS_STREAM_MANAGEMENT) {
+        need = NNotify;
+        notify |= NRecv;
+        return false;
+    }
+    QString s = e.localName();
     if (s == "r") {
 #ifdef IRIS_SM_DEBUG
         qDebug() << "Stream Management: [<-?] Received request from server";
@@ -899,11 +921,13 @@ bool CoreProtocol::streamManagementHandleStanza(const QDomElement &e)
         event = ESend;
         return true;
     } else if (s == "a") {
-        quint32 last_id = e.attribute("h").toUInt();
+        bool ok = false;
+        quint32 last_id = e.attribute("h").toUInt(&ok);
+        if (!ok || !sm.processAcknowledgement(last_id))
+            return invalidSMAcknowledgement(e);
 #ifdef IRIS_SM_DEBUG
         qDebug() << "Stream Management: [<--] Received ack response from server with h =" << last_id;
 #endif
-        sm.processAcknowledgement(last_id);
         needTimer(SM_TIMER_INTERVAL_SECS);
         event = EAck;
         return true;
@@ -1129,6 +1153,13 @@ bool CoreProtocol::normalStep(const QDomElement &e)
         } else {
             if (!doBinding)
                 return loginComplete();
+        }
+
+        // A previous session cannot be resumed on a stream without SM.
+        if (sm.state().isResumption() && !features.sm_supported) {
+            sm.state().resumption_id.clear();
+            event = ESMResumeFailed;
+            return true;
         }
 
         // deal with bind
@@ -1760,7 +1791,10 @@ bool CoreProtocol::normalStep(const QDomElement &e)
                 step  = Done;
                 return true;
             } else if (e.localName() == "resumed") {
-                sm.resume(e.attribute("h").toUInt());
+                bool ok = false;
+                const auto handled = e.attribute("h").toUInt(&ok);
+                if (!ok || !sm.resume(handled))
+                    return invalidSMAcknowledgement(e);
                 while (true) {
                     QDomElement st = sm.getUnacknowledgedStanza();
                     if (st.isNull())
@@ -1772,12 +1806,23 @@ bool CoreProtocol::normalStep(const QDomElement &e)
                 step  = Done;
                 return true;
             } else if (e.localName() == "failed") {
-                if (sm.state().isResumption()) { // tried to resume? ok, then try to just enable
+                if (sm.state().isResumption()) {
+                    if (e.hasAttribute(QStringLiteral("h"))) {
+                        bool ok = false;
+                        const auto handled = e.attribute(QStringLiteral("h")).toUInt(&ok);
+                        if (!ok || !sm.processAcknowledgement(handled))
+                            return invalidSMAcknowledgement(e);
+                    }
                     sm.state().resumption_id.clear();
-                    // step = HandleFeatures;
                     event = ESMResumeFailed;
                     return true;
                 }
+                // SM is optional; an enable failure must not block login.
+                sm.reset();
+                sm.state().resetCounters();
+                event = EReady;
+                step = Done;
+                return true;
             }
         }
     }

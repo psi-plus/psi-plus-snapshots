@@ -20,7 +20,7 @@ message is gone, leaving fullscreen keeps a normal standalone window and closing
 that window releases the player/decoder/stream. Only a player still embedded in
 the chat pauses when hidden or scrolled entirely out of view.
 
-Playback is lazy: merely displaying a message does not open the source.
+Playback is lazy: merely displaying a message does not open the source. Standalone hosts can pass `autoPlay = false` to `ITEVideoController::createPlayer()` to display the real transport immediately without allocating a decoder or requesting the source until Play. Existing callers retain the default autoplay behavior.
 
 The text document holds a fixed-size object, while an opaque viewport child
 contains a frame widget and the controls. Video frames and playback progress never
@@ -94,3 +94,5 @@ The fixture is generated test content (no third-party media):
 ```
 ffmpeg -f lavfi -i testsrc2=size=160x90:rate=30 -t 2 -an -c:v libvpx -b:v 80k tests/data/test.webm
 ```
+
+Hosts can seed `ITEMediaState::duration()` (milliseconds) from cached metadata before opening a source. Positive decoder-reported durations update that shared state; unknown decoder duration does not discard the host's known value. This does not enable seeking before a decoder is ready.

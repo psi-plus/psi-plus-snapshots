@@ -320,9 +320,9 @@ QString Task::encryptionProtocol(const QDomElement &e) const
         protocol = "Legacy OpenPGP";
     } else if (ns == "urn:xmpp:openpgp:0") {
         protocol = "OpenPGP for XMPP";
-    } else if (ns == "eu.siacs.conversations.axolotl") {
+    } else if (ns == "eu.siacs.conversations.axolotl" || ns == "urn:xmpp:omemo:1" || ns == "urn:xmpp:omemo:2") {
         protocol = "OMEMO";
-    } else if (encryption.attribute("name").isEmpty()) {
+    } else if (!encryption.attribute("name").isEmpty()) {
         protocol = encryption.attribute("name");
     }
     return protocol;

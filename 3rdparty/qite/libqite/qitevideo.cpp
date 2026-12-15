@@ -625,6 +625,7 @@ public:
         QWidget(parent), source(format.property(Source).toUrl()), originalSource(source),
         opener(format.property(Opener).value<QPointer<ITEMediaOpener>>()), requiresOpener(format.hasProperty(Opener)),
         compactInlineAudio_(audioPresentation && compactInlineAudio),
+        exclusivePlayback_(opener && opener->exclusivePlayback()),
         inlineViewport(parent), downloadController(controller), onDocked(std::move(docked))
     {
         setObjectName(QStringLiteral("qite-video-player"));
@@ -682,7 +683,15 @@ public:
         slider->setEnabled(false);
         slider->setAccessibleName(ITEVideoController::tr("Video position"));
         row->addWidget(slider, 1);
-        time = new QLabel(QStringLiteral("–:––"), controls);
+        time = new QLabel(mediaState && mediaState->duration() > 0
+                              ? mediaClock(mediaState->duration()) : QStringLiteral("–:––"), controls);
+        if (mediaState) {
+            slider->setMediaDuration(mediaState->duration());
+            connect(mediaState, &ITEMediaState::durationChanged, this, [this] {
+                if (!inputFailed)
+                    updateTime();
+            });
+        }
         time->setObjectName(QStringLiteral("qite-video-duration"));
         // A QTextEdit stylesheet may override child palettes. Give the time an
         // explicit foreground on our opaque black background as well.
@@ -816,8 +825,21 @@ public:
 
     void pause()
     {
-        if (player)
+        playRequested = false;
+        if (exclusivePlayback_ && preparingInput) {
+            // An older asynchronous open must never start playing after a
+            // newer request. Cancel only preparation; loaded media is paused.
+            preparingInput = false;
+            delete player;
+            player = nullptr;
+            stream = nullptr;
+            buffering->hide();
+            button->setEnabled(true);
+            updateState(false);
+            updateTime();
+        } else if (player) {
             player->pause();
+        }
     }
 
     bool isFloating() const { return !floating.isNull() || hostedExternally_; }
@@ -1057,6 +1079,8 @@ private:
     {
         // QObject emits destroyed before deleting its child devices. Release
         // the decoder first; the dying opener can no longer service close().
+        preparingInput = false;
+        playRequested = false;
         delete player;
         player = nullptr;
         stream = nullptr;
@@ -1069,9 +1093,32 @@ private:
         time->setToolTip(ITEVideoController::tr("The media source was closed by the application."));
     }
 
+    void claimPlayback()
+    {
+        if (exclusivePlayback_) {
+            // All participating openers share the GUI-thread owner, including
+            // players reparented into detached/fullscreen windows.
+            static QPointer<VideoPlayer> active;
+            if (active && active != this)
+                active->pause();
+            active = this;
+        }
+        playRequested = true;
+    }
+
+    void playbackStateChanged(bool playing)
+    {
+        // Some backends complete a play request asynchronously.
+        if (exclusivePlayback_ && playing && !playRequested) {
+            player->pause();
+            return;
+        }
+        updateState(playing);
+    }
+
     void toggle()
     {
-        if (requiresOpener && !opener)
+        if ((requiresOpener && !opener) || preparingInput)
             return;
         // An already-playing stream must pause without entering error recovery.
         // A video-decoder error may coexist with working audio playback.
@@ -1082,14 +1129,16 @@ private:
             const auto playbackState = player->state();
 #endif
             if (playbackState == QMediaPlayer::PlayingState) {
-                player->pause();
+                pause();
                 return;
             }
             if (playbackState == QMediaPlayer::PausedState) {
+                claimPlayback();
                 player->play();
                 return;
             }
         }
+        claimPlayback();
         const bool retry = player
             && (inputFailed || player->error() != QMediaPlayer::NoError
                 || (mediaState && !mediaState->sourceError().isEmpty()));
@@ -1118,12 +1167,12 @@ private:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
             player->setAudioOutput(new QAudioOutput(player));
             connect(player, &QMediaPlayer::playbackStateChanged, this,
-                    [this](QMediaPlayer::PlaybackState state) { updateState(state == QMediaPlayer::PlayingState); });
+                    [this](QMediaPlayer::PlaybackState state) { playbackStateChanged(state == QMediaPlayer::PlayingState); });
             connect(player, &QMediaPlayer::errorOccurred, this,
                     [this](QMediaPlayer::Error, const QString &message) { showError(message); });
 #else
             connect(player, &QMediaPlayer::stateChanged, this,
-                    [this](QMediaPlayer::State state) { updateState(state == QMediaPlayer::PlayingState); });
+                    [this](QMediaPlayer::State state) { playbackStateChanged(state == QMediaPlayer::PlayingState); });
             connect(player, QOverload<QMediaPlayer::Error>::of(&QMediaPlayer::error), this,
                     [this](QMediaPlayer::Error) { showError(player->errorString()); });
 #endif
@@ -1150,8 +1199,13 @@ private:
                 }
                 updateTime();
             });
-            connect(player, &QMediaPlayer::durationChanged, this, [this](qint64) { updateTime(); });
+            connect(player, &QMediaPlayer::durationChanged, this, [this](qint64 duration) {
+                if (mediaState && duration > 0)
+                    mediaState->setDuration(duration);
+                updateTime();
+            });
             if (opener) {
+                preparingInput = true;
                 buffering->show();
                 button->setEnabled(false);
                 const QPointer<VideoPlayer>  guard(this);
@@ -1160,13 +1214,15 @@ private:
                                                                         [guard, expected](QIODevice *input, QUrl resolved, QString error) {
                                                     if (!guard || !expected || guard->player != expected)
                                                         return;
+                                                    guard->preparingInput = false;
                                                     guard->button->setEnabled(true);
                                                     if (!error.isEmpty()) {
                                                         guard->showError(error);
                                                         return;
                                                     }
                                                     guard->attachInput(input, resolved);
-                                                    guard->player->play();
+                                                    if (!guard->exclusivePlayback_ || guard->playRequested)
+                                                        guard->player->play();
                                                 });
                 static_cast<ITEMediaPlayer *>(player)->setPendingOpen(std::move(cancel));
                 return;
@@ -1178,8 +1234,8 @@ private:
 
     void updateTime()
     {
-        const qint64 duration = player ? player->duration() : 0;
-        const qint64 position = player ? player->position() : 0;
+        const qint64 decoded = player ? player->duration() : 0;
+        const qint64 duration = decoded > 0 ? decoded : mediaState ? mediaState->duration() : 0;
         time->setText(duration > 0 ? mediaClock(duration) : QStringLiteral("–:––"));
         slider->setMediaDuration(duration);
     }
@@ -1225,6 +1281,9 @@ private:
     QPointer<ITEMediaOpener>     opener;
     const bool                   requiresOpener;
     const bool                   compactInlineAudio_;
+    const bool                   exclusivePlayback_;
+    bool                         playRequested = false;
+    bool                         preparingInput = false;
     QPointer<QIODevice>          stream;
     QMediaPlayer                *player = nullptr;
     ITEVideoFrameWidget         *video;
@@ -1317,7 +1376,7 @@ QIcon ITEVideoController::fullscreenIcon(const QPalette &palette, bool inward)
 
 QWidget *ITEVideoController::createPlayer(const QUrl &url, ITEMediaOpener *opener, QWidget *parent,
                                           std::function<void()> fullscreen, qint64 position,
-                                          bool audioPresentation, bool compactInlineAudio)
+                                          bool audioPresentation, bool compactInlineAudio, bool autoPlay)
 {
     QTextCharFormat format;
     format.setProperty(Source, url);
@@ -1326,7 +1385,8 @@ QWidget *ITEVideoController::createPlayer(const QUrl &url, ITEMediaOpener *opene
     auto widget = new VideoPlayer(format, parent, nullptr, {}, audioPresentation, compactInlineAudio);
     widget->setHostFullscreen(std::move(fullscreen));
     widget->setInitialPosition(position);
-    QTimer::singleShot(0, widget, [widget] { widget->startPlayback(); });
+    if (autoPlay)
+        QTimer::singleShot(0, widget, [widget] { widget->startPlayback(); });
     return widget;
 }
 

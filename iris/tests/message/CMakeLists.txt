@@ -128,3 +128,8 @@ add_executable(message_rttcore_test rttcore.cpp)
 target_link_libraries(message_rttcore_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core)
 add_test(NAME message_rttcore COMMAND message_rttcore_test)
 set_tests_properties(message_rttcore PROPERTIES TIMEOUT 10)
+
+add_executable(message_bobeme_test bobeme.cpp)
+target_link_libraries(message_bobeme_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+add_test(NAME message_bobeme COMMAND message_bobeme_test)
+set_tests_properties(message_bobeme PROPERTIES TIMEOUT 10)

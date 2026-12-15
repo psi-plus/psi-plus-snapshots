@@ -14,6 +14,12 @@ These rules apply to automated/AI-assisted changes in this repository.
 - Preserve build compatibility with the supported Qt baseline: Qt 5 and Qt 6.4. Guard APIs introduced in newer Qt releases with `QT_VERSION` checks and keep the older code path buildable.
 - For CI/debug workflows that repeatedly rebuild the same C/C++ targets while iterating, use the reusable `hendrikmuhs/ccache-action` instead of hand-rolled `actions/cache` restore/save steps, and key the cache so it is reusable across nearby commits.
 
+## Test selection
+
+- Ordinary PR/master CI must run the standard local protocol regressions and generic Prosody stanza cases. Reuse the normal Iris build for both local and live Prosody tests; do not add separate library builds for these suites. Keep independent manual entry points.
+- Select extra Jingle, JinglePub and OMEMO suites by affected source/test paths, not branch names. Update and test `admin/select-ci-tests.py` when adding or moving subsystem dependencies or specialized tests.
+- Expensive Jingle sanitizer/Arch variants and FT memory profiling are opt-in, except changes to their own tests/build inputs. Manual dispatch runs the entire selected workflow. Release promotion explicitly runs its required comprehensive suites on the exact master SHA.
+
 ## Releases
 
 - After explicit release authorization, verify the reviewed current master SHA and its CI/dependencies, then create `release/v1.X.Y` at that exact SHA. Use the branch creation API instead of asking the maintainer to create a tag manually.

@@ -26,6 +26,8 @@
 #include <QRegularExpression>
 #include <QSharedDataPointer>
 
+#include <algorithm>
+
 using namespace XMLHelper;
 using namespace XMPP;
 
@@ -334,7 +336,20 @@ void XData::setType(Type t) { d->type = t; }
 
 QString XData::registrarType() const { return d->registrarType; }
 
-void XData::setRegistrarType(const QString &registrarType) { d->registrarType = registrarType; }
+void XData::setRegistrarType(const QString &registrarType)
+{
+    d->registrarType = registrarType;
+    if (!registrarType.isEmpty()) {
+        // A registered form cannot also have an ordinary field with this name.
+        auto &fields = d->fields;
+        fields.erase(std::remove_if(fields.begin(), fields.end(),
+                                    [](const Field &f) { return f.var() == QLatin1String("FORM_TYPE"); }),
+                     fields.end());
+        d->malformedRegistrarType = false;
+    }
+}
+
+bool XData::hasMalformedRegistrarType() const { return d->malformedRegistrarType; }
 
 const XData::FieldList &XData::fields() const { return d->fields; }
 
@@ -369,16 +384,35 @@ XData::Field &XData::fieldRef(const QString &var)
 
 void XData::setFields(const FieldList &fl)
 {
-    // copy all fields except of the FORM_TYPE that will be set later from the registrarType
-    XData::FieldList fields;
+    // Keep the registered form type separate from ordinary fields. Validate
+    // before discarding the hidden field so conflicting values cannot be lost.
+    FieldList fields;
+    fields.reserve(fl.size());
+    QString registrarType;
+    bool seenFormType = false;
+    bool malformed = false;
     for (const Field &f : fl) {
-        if (f.type() == Field::Field_Hidden && f.var() == "FORM_TYPE") {
-            d->registrarType = f.value().value(0);
-            continue;
+        if (f.var() == QLatin1String("FORM_TYPE")) {
+            if (seenFormType)
+                malformed = true;
+            seenFormType = true;
+            if (f.type() == Field::Field_Hidden) {
+                const auto values = f.value();
+                registrarType = values.value(0);
+                for (const auto &value : values) {
+                    if (value != registrarType)
+                        malformed = true;
+                }
+                continue;
+            }
         }
         fields.append(f);
     }
-    d->fields = fields;
+    // Preserve an explicitly assigned type when replacing only ordinary fields.
+    if (seenFormType)
+        d->registrarType = malformed ? QString() : registrarType;
+    d->malformedRegistrarType = malformed;
+    d->fields = std::move(fields);
 }
 
 void XData::fromXml(const QDomElement &e)
@@ -399,7 +433,8 @@ void XData::fromXml(const QDomElement &e)
     d->title        = subTagText(e, "title");
     d->instructions = subTagText(e, "instructions");
 
-    d->fields.clear();
+    FieldList fields;
+    d->registrarType.clear();
 
     QDomNode n = e.firstChild();
     for (; !n.isNull(); n = n.nextSibling()) {
@@ -410,10 +445,7 @@ void XData::fromXml(const QDomElement &e)
         if (i.tagName() == "field") {
             Field f;
             f.fromXml(i);
-            d->fields.append(f);
-            if (f.type() == Field::Field_Hidden && f.var() == "FORM_TYPE") {
-                d->registrarType = f.value().value(0);
-            }
+            fields.append(f);
         } else if (i.tagName() == "reported") {
             d->report.clear();
             d->reportItems.clear();
@@ -445,6 +477,7 @@ void XData::fromXml(const QDomElement &e)
             d->reportItems.append(item);
         }
     }
+    setFields(fields);
 }
 
 QDomElement XData::toXml(QDomDocument *doc, bool submitForm) const
@@ -489,7 +522,7 @@ const QList<XData::ReportItem> &XData::reportItems() const { return d->reportIte
 
 bool XData::isValid() const
 {
-    if (d->type == Data_Invalid)
+    if (d->type == Data_Invalid || d->malformedRegistrarType)
         return false;
 
     for (const Field &f : d->fields) {

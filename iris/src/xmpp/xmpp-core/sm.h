@@ -61,14 +61,14 @@ public:
     bool                 isResumed() const { return sm_resumed; }
     void                 reset();
     void                 start(const QString &resumption_id);
-    void                 resume(quint32 last_handled);
+    bool                 resume(quint32 last_handled);
     void                 setLocation(const QString &host, int port);
     int                  lastAckElapsed() const;
     int                  takeAckedCount();
     void                 countInputRawData(int bytes);
     QDomElement          getUnacknowledgedStanza();
     int                  addUnacknowledgedStanza(const QDomElement &e);
-    void                 processAcknowledgement(quint32 last_handled);
+    bool                 processAcknowledgement(quint32 last_handled);
     void                 markStanzaHandled();
     QDomElement          generateRequestStanza(QDomDocument &doc);
     QDomElement          makeResponseStanza(QDomDocument &doc);

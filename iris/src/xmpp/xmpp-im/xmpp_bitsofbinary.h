@@ -43,6 +43,7 @@ public:
     BoBData &operator=(const BoBData &other);
 
     bool isNull() const;
+    bool hasValidDigest() const;
 
     static Hash cidToHash(const QString &cid);
 

@@ -2,6 +2,7 @@
 
 set(qite_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/qite.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/qiteanimation.cpp
     ${CMAKE_CURRENT_LIST_DIR}/qitemedia.cpp
     ${CMAKE_CURRENT_LIST_DIR}/qitevideo.cpp
     ${CMAKE_CURRENT_LIST_DIR}/qitevideoframe.cpp
@@ -12,6 +13,7 @@ set(qite_SOURCES
 
 set(qite_HEADERS
     ${CMAKE_CURRENT_LIST_DIR}/qite.h
+    ${CMAKE_CURRENT_LIST_DIR}/qiteanimation.h
     ${CMAKE_CURRENT_LIST_DIR}/qitemedia.h
     ${CMAKE_CURRENT_LIST_DIR}/qitemedia_p.h
     ${CMAKE_CURRENT_LIST_DIR}/qitevideo.h

@@ -87,11 +87,15 @@ static QDomElement stripExtraNS(const QDomElement &e)
 // to make it pretty.
 static QString xmlToString(const QDomElement &e, const QString &fakeNS, const QString &fakeQName, bool clip)
 {
+    if (e.isNull())
+        return {};
+
+    QDomDocument document = e.ownerDocument();
     QDomElement i = e.cloneNode().toElement();
 
     // It seems QDom can only have one namespace attribute at a time (see docElement 'HACK').
     // Fortunately we only need one kind depending on the input, so it is specified here.
-    QDomElement fake = e.ownerDocument().createElementNS(fakeNS, fakeQName);
+    QDomElement fake = document.createElementNS(fakeNS, fakeQName);
     fake.appendChild(i);
     fake = stripExtraNS(fake);
     QString out;

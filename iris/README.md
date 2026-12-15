@@ -2,13 +2,13 @@
 
 ## What is it?
 
-Iris is a comprehensive Qt/C++ library for working with the XMPP protocol. It complies with the XMPP RFCs and many XEPs. It should be useful for creating clients, servers, and other components.
+Iris is a comprehensive Qt/C++ library for working with the XMPP protocol. It provides XMPP streams, instant messaging, and many XMPP extensions (XEPs), primarily for client applications.
 
 In addition to XMPP, Iris also offers access to many other protocols and concepts, including DNS, DNS-SD, connection and transport abstraction, HTTP, SOCKS, XML streaming, network interfaces, compression, encryption, authentication, flow control, proxies, and NAT traversal.
 
 ## License
 
-This library is licensed under the Lesser GNU General Public License. See the COPYING file for more information.
+The library is licensed under the Lesser GNU General Public License (see [COPYING](COPYING)). Optional OMEMO support links against GPLv3 libomemo-c; consider the licensing of that dependency when distributing an OMEMO-enabled build.
 
 ## What do I need to be able to use it?
 
@@ -31,6 +31,93 @@ available; system QCA selection is unchanged. Existing build trees with a cached
 Git ref keep that ref; use `cmake -U IRIS_BUNDLED_QCA_GIT_TAG ...` once to adopt
 the lock default.
 
+## Installation
+
+### Ubuntu (PPA)
+
+The [Psi+ libraries PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/libs)
+provides Qt 6 packages of Iris and its companion libraries QCA3 and JDNS.
+On an Ubuntu series and architecture for which the PPA publishes packages:
+
+```sh
+sudo add-apt-repository ppa:psi-plus/libs
+sudo apt update
+sudo apt install libiris-qt6-dev
+```
+
+The development package pulls in the matching runtime library and declared
+development dependencies. If you only need the runtime, install
+`libiris-qt6-1` instead. Check the PPA for available Ubuntu series and
+architectures; the local packaging CI profiles below are not a guarantee
+of PPA availability.
+
+### Other distributions and operating systems
+
+Check your distribution's repositories for a compatible Iris development
+package built against the same Qt major version as your application.
+Do not add the Ubuntu PPA to Debian or unrelated distributions.
+
+[GitHub Releases](https://github.com/psi-im/iris/releases) provides release
+sources and platform-specific SDK archives/packages where available.
+Select the matching OS, architecture, Qt major version and compiler ABI
+(in particular MSVC vs MinGW on Windows). On Debian, use a DEB built for
+your Debian release, or build a native package as described below. On
+other Linux distributions, macOS, Windows or Android, if no matching SDK
+is available, build from source. Do not mix Qt 5 and Qt 6 dependencies.
+
+### Building from source
+
+Requirements: a C++20 compiler, CMake 3.19 or newer, Qt (Core, Gui,
+Network and Xml; Qt 6.4+ or Qt 5.10+), zlib development files, and QCA.
+QCA3 is recommended for modern cryptography and DTLS functionality.
+SCTP data channels additionally require usrsctp; the default OMEMO
+build needs libomemo-c and protobuf-c (bundled by default).
+Git and network access may be needed for fetching bundled dependencies.
+
+Use a tagged release checkout or extract its source archive. With a matching
+Qt 6 and QCA3 already installed, a typical native build is:
+
+```sh
+cmake -S . -B build -DUSE_QT6=ON -DIRIS_BUNDLED_QCA=OFF -DIRIS_SYSTEM_QCA=3 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+cmake --install build --config Release
+```
+
+Install into a writable prefix using `-DCMAKE_INSTALL_PREFIX=/path/to/prefix`
+at configure time, or use your distribution's packaging mechanism for a
+system-wide installation. If Qt or other dependencies are installed in
+nonstandard locations, supply their prefixes via `CMAKE_PREFIX_PATH`.
+Use a Qt 5 dependency stack and `-DUSE_QT6=OFF` for a Qt 5 build
+(with no conflicting `QT_DEFAULT_MAJOR_VERSION` override).
+
+On platforms without a suitable system QCA3 or usrsctp package, configure
+with `-DIRIS_BUNDLED_QCA=ON -DIRIS_BUNDLED_USRSCTP=ON` instead of forcing
+system QCA; bundled QCA needs its platform cryptographic build dependencies
+(e.g. OpenSSL development files on Linux). The default choices vary by
+platform. Android builds need the Qt Android toolchain and matching
+Android ABI dependencies; use a separate build directory per ABI.
+
+Optional features can be controlled with `IRIS_ENABLE_OMEMO`,
+`IRIS_ENABLE_JINGLE_SCTP` and `IRIS_ENABLE_JDNS` (JDNS is required on
+Android). To use a system libomemo-c instead of the bundled build, set
+`IRIS_BUNDLED_OMEMO_C=OFF`. Use `IRIS_BUILD_TESTS=ON` to build the test
+suite and run `ctest --test-dir build -C Release --output-on-failure`.
+
+### Using the installed library
+
+For a CMake application with an existing target named `myapp`:
+
+```cmake
+find_package(Iris CONFIG REQUIRED)
+target_link_libraries(myapp PRIVATE Iris::Iris)
+```
+
+Set `CMAKE_PREFIX_PATH` to the installed SDK prefix if CMake cannot find
+it. The default Qt-qualified pkg-config module is `iris-qt6` or
+`iris-qt5`. Projects that embed Iris as a source subdirectory can use
+`add_subdirectory(iris)` and link to `Iris::Iris`; the embedded build
+uses a static library and does not install a standalone SDK.
+
 ## Local Debian / Ubuntu packages
 
 From a checkout, run:
@@ -52,11 +139,12 @@ install its dependencies from the configured APT repositories (using sudo).
 By default, it neither installs dependencies nor installs the resulting
 packages. The normal Iris CMake version mechanism is used, or pass
 `--version 1.6.2` explicitly. Neither the version file nor Debian changelog
-or control files in the source tree are modified. JDNS is bundled statically
-from the locked revision so the generated packages do not need a separate
-QJDns package.
+or control files in the source tree are modified. The Debian build uses the system QCA3 and QJDns3 libraries;
+install their matching Qt 6 development packages (including
+`libqjdns-qt6-dev`) before building. The resulting runtime package depends
+on the matching shared libraries.
 
-CI invokes this same script after installing its locked QCA packages.
+CI invokes this same script after installing its locked QCA and QJDns packages.
 
 ## JDNS 3 DNS support
 
@@ -121,71 +209,26 @@ Archives need a reachable numeric release tag. A plain directory copy or an
 archive made from an untagged repository can instead supply
 `-DIRIS_VERSION=1.1.2` or a `.version` file containing `1.1.2`.
 
-## What features are supported?
+## XMPP protocol support
 
-* Full support for draft-ietf-xmpp-core-21, including:
-  * SRV DNS lookups
-  * SSL/TLS security (both old way and ‘STARTTLS’ variations)
-  * SASL authentication/encryption
-  * Older jabber:iq:auth login
-  * Resource binding
-  * HTTP Connect, SOCKS5, and HTTP Polling proxy support
-  * High-level objects for dealing with Stanzas and Streams
+Iris implements XMPP client streams, TLS and SASL, resource binding, roster,
+presence and message exchange. It also provides service discovery, stream
+management, PubSub/PEP, MUC, message archives, message extensions (including
+real-time text), bookmarks, HTTP upload, file sharing, OMEMO, and Jingle
+session negotiation and transports, including ICE, DTLS-SRTP and WebRTC data
+channels.
 
-* Parts of xmpp-im:
-  * Message exchange
-  * Presence broadcast / reciept
-  * Roster management
-  * Subscriptions
+See the machine-readable [XEP implementation status (DOAP)](iris.doap) for
+the supported extension list, limitations and optional build dependencies.
+The detailed [XEP audit](docs/xep-audit.md) records the reference revisions,
+source evidence and remaining implementation gaps.
+It describes Iris itself, not the full feature set of Psi or another
+application built on Iris. A protocol codec or API does not imply that
+Iris implements all client policy, UI, media capture/playback, or
+server-side requirements.
 
-* XEP extensions:
-  * Version/Time requests
-  * Service Discovery (disco, browse, and older ‘agents’ modes)
-  * Account registration
-  * Password changing
-  * Agent/Transport registration
-  * vCards
-  * Basic Groupchat
-  * OpenPGP capable
-  * S5B Direct Connections
-  * File Transfer
-
-* And probably more things I forgot to mention…
-
-## Install
-
-First, build Iris:
-
-Unix:
-
-```sh
-./configure
-make
-```
-
-Windows:
-
-```
-copy conf_win.pri.example conf_win.pri
-copy confapp_win.pri.example confapp_win.pri
-qmake
-make (or nmake)
-```
-
-There is no installation. Just include iris.pri in your qmake project. Iris requires Qt 4.2 or greater and QCA 2.0 or greater.
-
-## How does it work?
-
-(TODO)
-
-## What is the development plan?
-
-1. Finish basic server support for xmpp-core
-2. Ensure xmpp-core fully matches the draft
-3. Write API docs for xmpp-core
-4. Write full xmpp-im API
-5. Additional important specs: x:data, MUC, etc
-6. ...
+For implementation details, see [OMEMO](docs/omemo.md) and
+[link-local messaging](docs/linklocal.md).
 
 ## What's up with the name 'Iris'?
 

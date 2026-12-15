@@ -20,10 +20,11 @@ public:
     // compactInlineAudio hides the fallback music-note area while embedded;
     // real cover art remains visible, and pop-out restores the full artwork.
     // The returned widget publishes the current presentation using its
-    // "qite-audio-artwork-visible" dynamic property.
+    // "qite-audio-artwork-visible" dynamic property. Set autoPlay=false
+    // to show the transport immediately without creating a decoder or opening the source.
     static QWidget *createPlayer(const QUrl &, ITEMediaOpener *, QWidget *parent, std::function<void()> fullscreen = {},
                                  qint64 position = 0, bool audioPresentation = false,
-                                 bool compactInlineAudio = false);
+                                 bool compactInlineAudio = false, bool autoPlay = true);
     // The host may attach context-specific actions to a player at any time.
     // Stable ids support positioning after a built-in or another action.
     // The host configures visibility through this API; no user settings are

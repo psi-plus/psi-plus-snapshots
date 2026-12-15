@@ -1701,7 +1701,10 @@ bool JT_BoBServer::take(const QDomElement &e)
             iq.appendChild(error.toXml(*doc(), client()->stream().baseNS()));
         } else {
             iq = createIQ(doc(), "result", e.attribute("from"), e.attribute("id"));
-            iq.appendChild(bd.toXml(doc()));
+            auto response = bd.toXml(doc());
+            // Echo the requested identifier, including legacy sha-1 spelling.
+            response.setAttribute(QStringLiteral("cid"), data.attribute(QStringLiteral("cid")));
+            iq.appendChild(response);
         }
         send(iq);
         return true;
@@ -1756,13 +1759,14 @@ bool JT_BitsOfBinary::take(const QDomElement &x)
     }
 
     if (x.attribute("type") == "result") {
-        QDomElement data = x.firstChildElement("data");
-
-        if (!data.isNull() && data.attribute("cid") == d->cid) { // check xmlns?
-            d->data.fromXml(data);
-            client()->bobManager()->append(d->data);
+        const auto data = x.firstChildElement(QStringLiteral("data"));
+        d->data.fromXml(data);
+        if (d->data.isNull() || !(d->data.hash() == BoBData::cidToHash(d->cid))) {
+            d->data = BoBData();
+            setError(int(Stanza::Error::ErrorCond::BadRequest), QStringLiteral("Invalid bits-of-binary response"));
+            return true;
         }
-
+        client()->bobManager()->append(d->data);
         setSuccess();
     } else {
         setError(x);

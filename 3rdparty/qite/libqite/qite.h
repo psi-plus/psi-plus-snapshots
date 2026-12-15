@@ -166,6 +166,9 @@ public:
     virtual QVariant metadata(const QUrl &url) = 0;
     // Optional, host-owned and shared across players; nullptr means unavailable.
     virtual ITEMediaState *mediaState(const QUrl &) { return nullptr; }
+    // Opt in to one active audio/video player across all participating
+    // openers in the application. Unrelated hosts retain independent playback.
+    virtual bool exclusivePlayback() const { return false; }
     // Optional host-specific toolbar actions. The player exists, owns the
     // actions' buttons, and is not yet exposed to the user at this point.
     virtual void populatePlayerActions(const QUrl &, QWidget *) { }

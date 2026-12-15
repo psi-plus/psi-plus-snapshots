@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "fixture.h"
 #include <iris/xmpp_message.h>
+#include <iris/xmpp_htmlelement.h>
 #include <iris/xmpp_xmlcommon.h>
 
 #include <QCoreApplication>
@@ -58,5 +59,14 @@ int main(int argc, char **argv)
     check(noMarker.fromStanza(endpoint.stream.createStanza(ordinary.documentElement())),
           "Cannot parse ordinary message");
     check(!noMarker.stylingDisabled(), "Invented an unstyled marker");
+    check(noMarker.html().toString(QStringLiteral("span")).isEmpty(), "Plain messages must have no HTML");
+    QDomDocument htmlDocument;
+    auto htmlBody = htmlDocument.createElementNS(QStringLiteral("http://www.w3.org/1999/xhtml"),
+                                                 QStringLiteral("body"));
+    htmlBody.appendChild(htmlDocument.createTextNode(QStringLiteral("formatted text")));
+    const HTMLElement html(htmlBody);
+    check(html.toString(QStringLiteral("span")).contains(QStringLiteral("formatted text")),
+          "HTML serialization lost text");
+    check(html.body().tagName() == QStringLiteral("body"), "Serialization changed the original HTML");
     return 0;
 }

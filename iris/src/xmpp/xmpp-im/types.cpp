@@ -648,6 +648,9 @@ const QDomElement &HTMLElement::body() const { return body_; }
  */
 QString HTMLElement::toString(const QString &rootTagName) const
 {
+    if (body_.isNull())
+        return {};
+
     // create a copy of the body_ node,
     // get rid of the xmlns attribute and
     // change the root node name

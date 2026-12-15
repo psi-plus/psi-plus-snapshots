@@ -57,12 +57,12 @@ namespace XMPP { namespace Jingle { namespace SCTP {
 
     QDomElement ChannelElement::toXml(QDomDocument *doc) const
     {
-        auto el = doc->createElementNS(ns(), QLatin1String("channel"));
+        auto el = doc->createElementNS(webrtcDcNs(), QLatin1String("channel"));
         el.setAttribute(QLatin1String("id"), id);
         el.setAttribute(QLatin1String("maxPacketLifeTime"), maxPacketLifeTime);
         el.setAttribute(QLatin1String("maxRetransmits"), maxRetransmits);
-        el.setAttribute(QLatin1String("negotiated"), negotiated);
-        el.setAttribute(QLatin1String("ordered"), ordered);
+        XMLHelper::setBoolAttribute(el, QLatin1String("negotiated"), negotiated);
+        XMLHelper::setBoolAttribute(el, QLatin1String("ordered"), ordered);
         el.setAttribute(QLatin1String("protocol"), protocol);
         return el;
     }

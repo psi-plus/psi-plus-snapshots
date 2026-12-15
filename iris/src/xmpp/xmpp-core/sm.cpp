@@ -60,18 +60,21 @@ void StreamManagement::start(const QString &resumption_id)
 {
     reset();
     state_.resetCounters();
+    state_.resumption_location = {};
     state_.resumption_id = resumption_id;
     sm_started           = true;
     sm_timeout_data.elapsed_timer.start();
 }
 
-void StreamManagement::resume(quint32 last_handled)
+bool StreamManagement::resume(quint32 last_handled)
 {
+    if (!processAcknowledgement(last_handled))
+        return false;
     sm_resumed    = true;
     sm_resend_pos = 0;
-    processAcknowledgement(last_handled);
     sm_timeout_data.waiting_answer = false;
     sm_timeout_data.elapsed_timer.start();
+    return true;
 }
 
 void StreamManagement::setLocation(const QString &host, int port)
@@ -124,8 +127,13 @@ int StreamManagement::addUnacknowledgedStanza(const QDomElement &e)
     return len;
 }
 
-void StreamManagement::processAcknowledgement(quint32 last_handled)
+bool StreamManagement::processAcknowledgement(quint32 last_handled)
 {
+    // Unsigned subtraction deliberately implements XEP-0198's modulo 2^32 counter.
+    const quint32 count = last_handled - state_.server_last_handled;
+    if (count > quint32(state_.send_queue.size()))
+        return false;
+
     sm_timeout_data.waiting_answer = false;
     sm_timeout_data.elapsed_timer.start();
 #ifdef IRIS_SM_DEBUG
@@ -147,6 +155,7 @@ void StreamManagement::processAcknowledgement(quint32 last_handled)
                      << last_handled << state_.server_last_handled;
     }
 #endif
+    return true;
 }
 
 void StreamManagement::markStanzaHandled()
