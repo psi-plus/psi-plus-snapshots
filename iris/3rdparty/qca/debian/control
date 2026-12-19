@@ -24,7 +24,7 @@ Description: QCA3 Qt6 development files
 
 Package: libqca3-qt6-plugins
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}
+Depends: libqca3-qt6-3 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
 Recommends: libsasl2-modules
 Description: QCA3 Qt6 crypto plugins
  OpenSSL and Cyrus SASL providers for QCA3.

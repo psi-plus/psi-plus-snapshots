@@ -363,6 +363,7 @@ else()
       "/usr/share/ssl/cert.pem"
       "/usr/share/ssl/certs/ca-bundle.crt"
       "/etc/pki/tls/cert.pem"
+      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
       "/etc/ssl/ca-bundle.pem"
       "/usr/share/curl/curl-ca-bundle.crt"
     )

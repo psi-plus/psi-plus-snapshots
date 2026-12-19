@@ -1,0 +1,31 @@
+#!/bin/sh
+# Build an external consumer using only installed QCA3 packages.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+cat > "$work/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.19)
+project(qca_package_smoke LANGUAGES CXX)
+find_package(Qca3-qt6 3 CONFIG REQUIRED)
+add_executable(smoke main.cpp)
+target_link_libraries(smoke PRIVATE Qca3::Qca)
+EOF
+cat > "$work/main.cpp" <<'EOF'
+#include <QCoreApplication>
+#include <QtCrypto>
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QCA::Initializer init;
+    if (!QCA::isSupported("sha256", "qca-ossl"))
+        return 1;
+    if (!QCA::haveSystemStore() || QCA::systemStore().certificates().isEmpty())
+        return 2;
+    return 0;
+}
+EOF
+unset QCA_PLUGIN_PATH QT_PLUGIN_PATH CMAKE_PREFIX_PATH
+pkg-config --atleast-version=3 qca3-qt6
+cmake -S "$work" -B "$work/build"
+cmake --build "$work/build" --parallel
+"$work/build/smoke"

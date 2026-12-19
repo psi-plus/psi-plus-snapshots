@@ -85,7 +85,26 @@ Install the matching provider(s) for the algorithms and protocols used by your a
 
 ## Install or build
 
+### Ubuntu (PPA)
+
+Packages are available from the [Psi+ libraries PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/libs) for supported Ubuntu releases and architectures. Check the PPA page for availability on your Ubuntu release. The PPA provides Qt 6 builds; for Qt 5 or other operating systems, use the appropriate distribution packages (if available) or build from source.
+
+```sh
+sudo add-apt-repository ppa:psi-plus/libs
+sudo apt update
+sudo apt install libqca3-qt6-dev libqca3-qt6-plugins
+```
+
+The development package installs the QCA3 runtime library as a dependency. The
+plugins package provides the OpenSSL and Cyrus SASL providers. For runtime-only
+installations, use `libqca3-qt6-3` and `libqca3-qt6-plugins`. To install the
+`qcatool3-qt6` command-line utility, add `qca3-qt6-utils`.
+
+### Other platforms and source builds
+
 Download source archives and platform SDKs from [GitHub Releases](https://github.com/psi-im/qca/releases). Release assets include selected Linux DEB packages and Windows, macOS and Android SDK archives. Build from a release tag for reproducible production builds.
+
+For macOS CI and SDK packaging, the locked shared OpenSSL bundles are published separately under the `deps-openssl-<version>-<revision>` prerelease tag (one archive and SHA-256 checksum per target architecture). They contain headers, `libcrypto.3.dylib`, `libssl.3.dylib`, the CLI and license, audited to the locked macOS deployment target. The legacy provider is built in. The QCA SDK includes both runtime libraries in `lib/`; its OpenSSL and Cyrus SASL plugins share them. Applications using QtNetwork can copy the same two dylibs into `Contents/Frameworks` to enable Qt's OpenSSL backend without Homebrew. Each architecture is published independently; the ARM64 bundle can be cross-compiled on an Intel runner, with native CLI/provider validation required by the installer. Cyrus SASL itself remains statically linked. Qt 6.12.1 binaries require macOS 14.4 or later. Previous static OpenSSL bundles remain available under their original revision.
 
 For example, with Qt 6, CMake, a C++ compiler and OpenSSL development files installed:
 

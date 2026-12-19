@@ -1,6 +1,6 @@
 {
   "qt": {
-    "version": "6.12.0"
+    "version": "6.12.1"
   },
   "android_openssl": {
     "commit": "b71f1470962019bd89534a2919f5925f93bc5779"
@@ -14,5 +14,15 @@
   "botan_arithmetic": {
     "version": "3.14.1",
     "commit": "01af88c039fcfaedc418b1af4d6d3a139674e591"
+  },
+  "macos_openssl": {
+    "version": "3.5.10",
+    "revision": "r2",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "deployment_target": "14.4"
+  },
+  "cyrus_sasl_macos": {
+    "version": "2.1.28",
+    "revision": "r10"
   }
 }

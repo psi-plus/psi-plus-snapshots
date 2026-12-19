@@ -1,1 +1,1 @@
-usr/lib/qca3-qt6/crypto/*.so
+${env:QCA_DEB_LIBDIR}/qca3-qt6/crypto/*.so

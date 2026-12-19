@@ -1,5 +1,14 @@
 #!/usr/bin/make -f
 include /usr/share/dpkg/pkg-info.mk
+include /usr/share/dpkg/architecture.mk
+
+# Keep the existing native release SDK layout. Non-native source packages
+# (Debian and Ubuntu PPA) use the distribution multiarch directory.
+ifeq ($(DEB_VERSION),$(DEB_VERSION_EPOCH_UPSTREAM))
+export QCA_DEB_LIBDIR = usr/lib
+else
+export QCA_DEB_LIBDIR = usr/lib/$(DEB_HOST_MULTIARCH)
+endif
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 QCA_VERSION := $(firstword $(subst +, ,$(DEB_VERSION_UPSTREAM)))
 QT_VERSION := $(shell dpkg-query -W -f='$${Version}' qt6-base-dev)
@@ -9,7 +18,7 @@ QT_VERSION := $(shell dpkg-query -W -f='$${Version}' qt6-base-dev)
 
 override_dh_auto_configure:
 	dh_auto_configure -- -DQCA_VERSION=$(QCA_VERSION) -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-		-DCMAKE_INSTALL_PREFIX=/usr -DLIB_INSTALL_DIR=/usr/lib \
+		-DCMAKE_INSTALL_PREFIX=/usr -DLIB_INSTALL_DIR=/$(QCA_DEB_LIBDIR) \
 		-DBUILD_WITH_QT6=ON -DBUILD_TESTS=OFF -DBUILD_TOOLS=ON \
 		-DBUILD_SHARED_LIBS=ON -DBUILD_PLUGINS='ossl;cyrus-sasl'
 
@@ -18,7 +27,7 @@ override_dh_auto_configure:
 override_dh_auto_test:
 
 override_dh_makeshlibs:
-	dh_makeshlibs -plibqca3-qt6-3 -V'libqca3-qt6-3 (>= 3.0.0)'
+	dh_makeshlibs -plibqca3-qt6-3 -VUpstream-Version
 
 override_dh_gencontrol:
 	dh_gencontrol -plibqca3-qt6-dev -- -Vqca:QtVersion='$(QT_VERSION)'
