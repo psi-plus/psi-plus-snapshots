@@ -44,6 +44,17 @@ class QcaLockTests(unittest.TestCase):
             self.assertIn("uses: ./.github/actions/load-dependencies", text, name)
             self.assertIn("install-mode:", text, name)
 
+    def test_macos_sdk_builds_use_linux_without_renaming_platforms(self):
+        for name in ("ci", "packages"):
+            text = (ROOT / f".github/workflows/{name}.yml").read_text()
+            for arch in ("arm64", "x86_64"):
+                self.assertRegex(text, rf"os: ubuntu-24\.04\s+platform: macos-{arch}")
+            self.assertNotRegex(text, r"os:\s+macos-")
+        action = (ROOT / ".github/actions/build-iris-desktop/action.yml").read_text()
+        self.assertRegex(action, r"Ri0n/ci-toolkit/actions/setup-osxcross@[0-9a-f]{40}")
+        self.assertIn("consumer-build/libiris-consumer.dylib", action)
+        self.assertIn("macos_macho.py", action)
+
 
 if __name__ == "__main__":
     unittest.main()

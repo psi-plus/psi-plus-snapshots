@@ -115,6 +115,7 @@ public:
     ClientPrivate() { }
 
     QPointer<Stream>        stream;
+    QPointer<JT_Roster>     pendingRosterDelimiter;
     QDomDocument            doc;
     Task                   *root = nullptr;
     QList<QPointer<Task>>   sessionTasks;
@@ -282,6 +283,7 @@ void Client::connectToStream(Stream *stream, const Jid &identity)
 
 void Client::start(const QString &host, const QString &user, const QString &pass, const QString &_resource)
 {
+    cancelRosterDelimiterRequest();
     // Only the handlers installed by start() belong to this session. Managers
     // and plugin tasks attached to rootTask() retain their normal lifetime.
     for (const auto &task : d->sessionTasks)
@@ -466,6 +468,7 @@ void Client::cancelPendingDecryptionJobs()
 void Client::cleanup()
 {
     d->active = false;
+    cancelRosterDelimiterRequest();
     d->presenceAdvertised = false;
     d->announcedCaps = {};
     d->publishedCaps.clear();
@@ -1151,36 +1154,62 @@ void Client::pmMessage(const Message &m)
 
 void Client::prRoster(const Roster &r) { importRoster(r); }
 
+void Client::cancelRosterDelimiterRequest()
+{
+    if (auto *task = d->pendingRosterDelimiter.data()) {
+        d->pendingRosterDelimiter.clear();
+        disconnect(task, nullptr, this, nullptr);
+        task->safeDelete();
+    }
+}
+
 void Client::rosterRequest(bool withGroupsDelimiter)
 {
-    if (!d->active)
+    if (!d->active || !hasStream())
         return;
 
-    JT_Roster *r = new JT_Roster(rootTask());
-    if (withGroupsDelimiter) {
-        connect(r, &JT_Roster::finished, this, [this, r]() mutable {
-            if (r->success()) {
-                d->roster.setGroupsDelimiter(r->groupsDelimiter());
-                emit rosterGroupsDelimiterRequestFinished(r->groupsDelimiter());
-            }
-
-            r = new JT_Roster(rootTask());
-            connect(r, SIGNAL(finished()), SLOT(slotRosterRequestFinished()));
-            r->get();
-            d->roster.flagAllForDelete(); // mod_groups patch
-            r->go(true);
-        });
-        r->getGroupsDelimiter();
-        // WORKAROUND: Some bad servers (Facebook for example) don't respond
-        // on groups delimiter request. Wait timeout and go ahead.
-        r->setTimeout(GROUPS_DELIMITER_TIMEOUT);
-    } else {
-        connect(r, SIGNAL(finished()), SLOT(slotRosterRequestFinished()));
-        r->get();
-        d->roster.flagAllForDelete(); // mod_groups patch
+    cancelRosterDelimiterRequest();
+    if (!withGroupsDelimiter) {
+        requestRoster();
+        return;
     }
 
-    r->go(true);
+    // Clients that interpret XEP-0083 group names need the delimiter before
+    // importing the roster. Clients with a local policy can skip this IQ.
+    auto *task = new JT_Roster(rootTask());
+    d->pendingRosterDelimiter = task;
+    connect(task, &JT_Roster::finished, this, [this, task] {
+        if (d->pendingRosterDelimiter != task || !d->active || !hasStream()
+            || (!task->success() && task->statusCode() == Task::ErrDisc))
+            return;
+
+        if (task->success()) {
+            d->roster.setGroupsDelimiter(task->groupsDelimiter());
+            QPointer<Client> guard(this);
+            emit rosterGroupsDelimiterRequestFinished(task->groupsDelimiter());
+            if (!guard)
+                return;
+        }
+        // Signal handlers may have closed/restarted the session or requested
+        // a new roster. Never start a second request for the previous session.
+        if (d->pendingRosterDelimiter != task)
+            return;
+        d->pendingRosterDelimiter.clear();
+        requestRoster();
+    });
+    task->getGroupsDelimiter();
+    // Some servers never answer Private XML Storage queries.
+    task->setTimeout(GROUPS_DELIMITER_TIMEOUT);
+    task->go(true);
+}
+
+void Client::requestRoster()
+{
+    auto *task = new JT_Roster(rootTask());
+    connect(task, &JT_Roster::finished, this, &Client::slotRosterRequestFinished);
+    task->get();
+    d->roster.flagAllForDelete(); // mod_groups patch
+    task->go(true);
 }
 
 void Client::slotRosterRequestFinished()

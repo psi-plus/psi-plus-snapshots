@@ -516,9 +516,22 @@ bool JT_Roster::take(const QDomElement &x)
         return true;
     } else if (type == GetDelimiter) {
         if (x.attribute("type") == "result") {
-            QDomElement q         = queryTag(x);
-            QDomElement delimiter = q.firstChild().toElement();
-            d->groupsDelimiter    = delimiter.firstChild().toText().data();
+            const auto q = queryTag(x);
+            const auto delimiter = q.firstChildElement(QStringLiteral("roster"));
+            if (q.namespaceURI() != QLatin1String("jabber:iq:private")
+                || delimiter.namespaceURI() != QLatin1String("roster:delimiter")
+                || !delimiter.firstChildElement().isNull()) {
+                setError(400, tr("Invalid roster delimiter result"));
+                return true;
+            }
+            d->groupsDelimiter = delimiter.text();
+            // XEP-0083 disables nesting for empty or single ASCII
+            // alphanumeric delimiters; punctuation and longer strings are valid.
+            if (d->groupsDelimiter.size() == 1) {
+                const auto c = d->groupsDelimiter.at(0).unicode();
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+                    d->groupsDelimiter.clear();
+            }
             setSuccess();
         } else {
             setError(x);

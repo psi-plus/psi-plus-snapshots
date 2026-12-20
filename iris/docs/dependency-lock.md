@@ -32,6 +32,25 @@ When called from the Psi repository, after initializing its Iris submodule, use 
 
 Package builds should check out their chosen Iris source SHA **before** calling the action, so releases built from older source tags retain the dependency revision belonging to that tag.
 
+## macOS SDKs on Linux
+
+Both desktop CI and packaging use Linux x86_64 runners to build the
+`macos-arm64` and `macos-x86_64` SDKs. The pinned
+[`Ri0n/ci-toolkit`](https://github.com/Ri0n/ci-toolkit) action provides
+the osxcross toolchain, distinct host/target Qt installations and Mach-O audit.
+The project's Qt version and QCA dependency lock remain authoritative.
+Use the corresponding QCA SDK from the lock (the loader checks its tag), and
+verify its Qt SDK version, target architecture and maximum deployment target.
+The cross build targets macOS 14.4 to match the current QCA SDK.
+
+CI and Packages preserve the same platform/check names and published archive
+names. Their shared desktop action configures, builds and installs Iris with
+bundled JDNS, OMEMO and SCTP, then compiles and links the installed CMake
+consumer with the target QCA/Qt SDK. The generated toolchain works for nested
+CMake dependencies as well. This checks build/link/ABI availability, not
+execution of macOS binaries. Native runtime validation is separate from the
+required Linux cross-build checks.
+
 ## JDNS
 
 `jdns.commit` pins the bundled JDNS source; `jdns.minimum_version` is the QJDns

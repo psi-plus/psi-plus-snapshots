@@ -137,6 +137,7 @@ public:
     void                   setNetworkAccessManager(QNetworkAccessManager *qnam);
     QNetworkAccessManager *networkAccessManager() const;
 
+    // Set withGroupsDelimiter to false when the caller uses its own group naming policy.
     void           rosterRequest(bool withGroupsDelimiter = true);
     void           sendMessage(Message &);
     EncryptionJob *sendMessageEncrypted(Message &, const QString &methodId, const EncryptionContext &);
@@ -282,6 +283,8 @@ private:
     void sendPresence(const Status &);
     void cleanup();
     void cancelPendingDecryptionJobs();
+    void cancelRosterDelimiterRequest();
+    void requestRoster();
     void distribute(const QDomElement &);
     bool distributeEncryptedCarbon(const QDomElement &);
     void distributeDecrypted(const QDomElement &, const EncryptionMetadata *metadata,
