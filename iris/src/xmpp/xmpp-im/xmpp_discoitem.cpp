@@ -21,6 +21,8 @@
 
 #include <QtXml>
 
+#include <array>
+
 using namespace XMPP;
 
 class XMPP::DiscoItemPrivate : public QSharedData {
@@ -99,54 +101,62 @@ QString DiscoItem::capsHash(QCryptographicHash::Algorithm algo) const
 {
     if (d->malformedCaps)
         return {};
-    QStringList           prep;
-    DiscoItem::Identities idents = d->identities;
+    // XEP-0115 requires i;octet ordering, not QString's UTF-16 ordering.
+    // Encode each value once before sorting and build the hash input directly.
+    QByteArray ba;
+    const auto append = [&ba](const QByteArray &value) {
+        ba += value;
+        ba += '<';
+    };
+    QList<std::array<QByteArray, 4>> idents;
+    idents.reserve(d->identities.size());
+    for (const auto &id : d->identities)
+        idents.append(std::array<QByteArray, 4> { id.category.toUtf8(), id.type.toUtf8(), id.lang.toUtf8(), id.name.toUtf8() });
     std::sort(idents.begin(), idents.end());
     if (std::adjacent_find(idents.begin(), idents.end()) != idents.end())
         return {};
 
-    for (const DiscoItem::Identity &id : idents) {
-        prep << QString("%1/%2/%3/%4").arg(id.category, id.type, id.lang, id.name);
-    }
+    for (const auto &id : idents)
+        append(id[0] + '/' + id[1] + '/' + id[2] + '/' + id[3]);
 
-    QStringList fl = d->features.list();
-    std::sort(fl.begin(), fl.end());
-    prep += fl;
+    const auto sortedOctets = [](const QStringList &strings) {
+        QList<QByteArray> octets;
+        octets.reserve(strings.size());
+        for (const auto &string : strings)
+            octets.append(string.toUtf8());
+        std::sort(octets.begin(), octets.end());
+        return octets;
+    };
+    for (const auto &feature : sortedOctets(d->features.list()))
+        append(feature);
 
-    QMap<QString, XData> forms;
+    QMap<QByteArray, XData> forms;
     for (const XData &xd : d->exts) {
         if (xd.hasMalformedRegistrarType())
             return {};
-        if (xd.registrarType().isEmpty()) {
+        const auto type = xd.registrarType().toUtf8();
+        if (type.isEmpty())
             continue;
-        }
-        if (forms.contains(xd.registrarType())) {
-            return QString(); // ill-formed
-        }
-        forms.insert(xd.registrarType(), xd);
+        if (forms.contains(type))
+            return {}; // ill-formed
+        forms.insert(type, xd);
     }
-    const auto &xds = forms.values();
-    for (const XData &xd : xds) {
-        prep << xd.registrarType();
-        QMap<QString, QStringList> values;
-        for (const XData::Field &f : xd.fields()) {
-            if (values.contains(f.var())) {
-                return QString(); // ill-formed
-            }
-            QStringList v = f.value();
-            std::sort(v.begin(), v.end());
-            values[f.var()] = v;
+    for (auto form = forms.cbegin(); form != forms.cend(); ++form) {
+        append(form.key());
+        QMap<QByteArray, QList<QByteArray>> values;
+        for (const XData::Field &f : form.value().fields()) {
+            const auto var = f.var().toUtf8();
+            if (values.contains(var))
+                return {}; // ill-formed
+            values.insert(var, sortedOctets(f.value()));
         }
-        QMap<QString, QStringList>::ConstIterator it = values.constBegin();
-        for (; it != values.constEnd(); ++it) {
-            prep += it.key();
-            prep += it.value();
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            append(it.key());
+            for (const auto &value : it.value())
+                append(value);
         }
     }
 
-    QByteArray ba = QString(prep.join(QLatin1String("<")) + QLatin1Char('<')).toUtf8();
-    // qDebug() << "Server caps ver: " << (prep.join(QLatin1String("<")) + QLatin1Char('<'))
-    //         << "Hash:" << QString::fromLatin1(QCryptographicHash::hash(ba, algo).toBase64());
     return QString::fromLatin1(QCryptographicHash::hash(ba, algo).toBase64());
 }
 

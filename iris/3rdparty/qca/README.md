@@ -104,6 +104,8 @@ installations, use `libqca3-qt6-3` and `libqca3-qt6-plugins`. To install the
 
 Download source archives and platform SDKs from [GitHub Releases](https://github.com/psi-im/qca/releases). Release assets include selected Linux DEB packages and Windows, macOS and Android SDK archives. Build from a release tag for reproducible production builds.
 
+Starting with 3.5.3, the Windows Qt 5 SDK archive is named `qca3-qt5-windows-msvc142-x64.zip` and is built with the locked native MSVC v142 / Qt 5.15.19 SDK. It is not ABI-compatible with the earlier MinGW archive. Use a matching MSVC Qt 5 toolchain; the Windows 7 API baseline is compile-tested, not a runtime certification.
+
 For macOS CI and SDK packaging, the locked shared OpenSSL bundles are published separately under the `deps-openssl-<version>-<revision>` prerelease tag (one archive and SHA-256 checksum per target architecture). They contain headers, `libcrypto.3.dylib`, `libssl.3.dylib`, the CLI and license, audited to the locked macOS deployment target. The legacy provider is built in. The QCA SDK includes both runtime libraries in `lib/`; its OpenSSL and Cyrus SASL plugins share them. Applications using QtNetwork can copy the same two dylibs into `Contents/Frameworks` to enable Qt's OpenSSL backend without Homebrew. Each architecture is published independently; the ARM64 bundle can be cross-compiled on an Intel runner, with native CLI/provider validation required by the installer. Cyrus SASL itself remains statically linked. Qt 6.12.1 binaries require macOS 14.4 or later. Previous static OpenSSL bundles remain available under their original revision.
 
 For example, with Qt 6, CMake, a C++ compiler and OpenSSL development files installed:

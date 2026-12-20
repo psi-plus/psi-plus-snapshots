@@ -73,6 +73,20 @@ def main():
                 differing = sorted(k for k in files.keys() | common.keys()
                                    if files.get(k) != common.get(k))
                 raise SystemExit(f"Non-portable upstream selection for {os}/{cpu}/{cc}: {differing}")
+        # Define the table once in the header. MSVC v142 rejects a
+        # constexpr definition following the upstream extern const declaration.
+        # C++17 inline variables preserve one address across translation units.
+        primes = "src/math/numbertheory/primes.cpp"
+        numthry = "include/public/botan/numthry.h"
+        declaration = b"constexpr uint16_t PRIMES[PRIME_TABLE_SIZE + 1] = {"
+        external = b"extern const uint16_t BOTAN_PUBLIC_API(2, 0) PRIMES[];"
+        if files[primes].count(declaration) != 1 or files[numthry].count(external) != 1:
+            raise SystemExit("Review the MSVC v142 PRIMES linkage workaround")
+        start = files[primes].index(declaration)
+        end = files[primes].index(b"};\n\n", start) + 2
+        table = files[primes][start:end]
+        files[primes] = files[primes][:start] + files[primes][end + 2:]
+        files[numthry] = files[numthry].replace(external, b"inline " + table, 1)
         metadata = {
             **pinned,
             "vendor_format": 1,

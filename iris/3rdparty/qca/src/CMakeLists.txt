@@ -65,6 +65,7 @@ qca_configure_botan3(${QCA_LIB_NAME})
 if(NOT TARGET Qca${QCA_LIB_MAJOR_VERSION}::Qca)
   add_library(Qca${QCA_LIB_MAJOR_VERSION}::Qca ALIAS ${QCA_LIB_NAME})
 endif()
+target_compile_features(${QCA_LIB_NAME} PUBLIC cxx_std_17)
 target_link_libraries(${QCA_LIB_NAME} PUBLIC Qt${QT_MAJOR_VERSION}::Core)
 
 include(CheckCXXSymbolExists)

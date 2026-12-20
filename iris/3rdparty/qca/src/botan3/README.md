@@ -15,7 +15,7 @@ cmake --build build
 No network access, external Botan, upstream configure.py, Git or Python is
 needed to build the embedded arithmetic. QCA source archives include all
 required sources and the upstream BSD license, which is also installed with QCA. The normal build allows
-distribution patches; manifest hashes describe the unmodified import.
+distribution patches; manifest hashes describe the reproducible import.
 
 ## Updating the embedded source (maintainers only)
 
@@ -30,7 +30,11 @@ It runs the same minimized upstream configuration for representative Linux,
 Windows, macOS and Android targets; it rejects differences in the source
 selection or common headers. Only the generated target_info.h is replaced
 with QCA's small compiler-driven configuration; upstream arithmetic files
-are otherwise unchanged except for normalized line endings. The single
+are otherwise unchanged except for normalized line endings and one documented
+MSVC v142 compatibility adjustment: the prime table is defined as a single
+inline constexpr array in numthry.h instead of separate extern const and
+constexpr declarations. Its contents, array type, compile-time grouping and
+shared identity across translation units are unchanged. The single
 upstream tree and its manifest are checked in.
 
 The allocator is replaced by QCA's own secure memory adapter. Symbols are

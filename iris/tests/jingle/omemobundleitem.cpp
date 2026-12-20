@@ -105,6 +105,80 @@ void notifyList(Endpoint &endpoint, const QString &node, const QString &id, cons
     endpoint.stream.inject(message);
 }
 
+void exerciseSignedPreKeyRotation(Endpoint &peer)
+{
+    Endpoint device(QStringLiteral("signed-prekey-rotation"));
+    check(wait(device.omemo->setUp(), device, peer)->success(), "Initial rotation fixture setup failed");
+    const auto before = device.storage.allData();
+    const auto oldId = before.ownDevice->latestSignedPreKeyId;
+    const auto oldKey = before.signedPreKeyPairs.value(oldId);
+    check(!oldKey.data.isEmpty(), "Initial signed pre-key missing");
+
+    // Establish an outgoing first message while the peer still advertises the
+    // old bundle, but delay delivery until after it rotates.
+    QDomDocument document;
+    const auto content = fingerprint(document);
+    auto *encrypted = wait(peer.omemo->encryptElement(device.jid, Modern, content, { device.omemo->ownDeviceId() }),
+                           device, peer);
+    check(encrypted->success(), "Could not encrypt using the original signed pre-key");
+    const auto delayed = encrypted->stanza();
+
+    auto aged = oldKey;
+    aged.creationDate = QDateTime::currentDateTimeUtc().addDays(-40);
+    check(device.storage.addSignedPreKeyPair(oldId, aged), "Could not age stored signed pre-key");
+    restartMethod(device);
+
+    // A failed or partially successful publication must not start the grace
+    // period; other devices may still build sessions from the old bundle.
+    const bool legacyAvailable = device.omemo->supportedProtocols().testFlag(Legacy);
+    const auto failingNode = legacyAvailable ? OmemoEncryption::legacyBundleNode(device.omemo->ownDeviceId())
+                                              : BundleNode;
+    rejectPepWrite = [failingNode](const QString &node) { return node == failingNode; };
+    check(!wait(device.omemo->setUp(), device, peer)->success(), "Rejected bundle unexpectedly published");
+    rejectPepWrite = {};
+    const auto rotated = device.storage.allData();
+    const auto newId = rotated.ownDevice->latestSignedPreKeyId;
+    check(newId != oldId && rotated.signedPreKeyPairs.contains(newId)
+              && rotated.signedPreKeyPairs.value(oldId).data == oldKey.data,
+          "Rotation lost the old key or failed to create a new one");
+    check(rotated.ownDevice->id == before.ownDevice->id
+              && rotated.ownDevice->publicIdentityKey == before.ownDevice->publicIdentityKey,
+          "Signed pre-key rotation changed the device identity");
+    check(!rotated.signedPreKeyPairs.value(oldId).retiredAt.isValid(), "Failed publication retired the old key");
+
+    check(wait(device.omemo->setUp(), device, peer)->success(), "Replacement bundle retry failed");
+    const auto after = device.storage.allData();
+    check(after.ownDevice->latestSignedPreKeyId == newId, "Retry unexpectedly rotated a fresh signed pre-key");
+    check(after.signedPreKeyPairs.value(oldId).retiredAt.isValid()
+              && after.signedPreKeyPairs.value(oldId).data == oldKey.data,
+          "Successful replacement did not retain the retired key");
+    const auto owner = device.jid.bare();
+    const auto modernBundle = pep.value(owner).value(BundleNode).value(QString::number(device.omemo->ownDeviceId()));
+    check(modernBundle.firstChildElement(QStringLiteral("spk")).attribute(QStringLiteral("id")).toUInt() == newId,
+          "OMEMO 2 did not publish the rotated signed pre-key");
+    if (legacyAvailable) {
+        const auto legacyBundle = pep.value(owner).value(OmemoEncryption::legacyBundleNode(device.omemo->ownDeviceId()))
+                                      .value(Current);
+        check(legacyBundle.firstChildElement(QStringLiteral("signedPreKeyPublic"))
+                  .attribute(QStringLiteral("signedPreKeyId")).toUInt() == newId,
+              "Legacy OMEMO did not publish the rotated signed pre-key");
+    }
+    check(wait(device.omemo->decryptElement(peer.jid, delayed), device, peer)->success(),
+          "Delayed key exchange could not use the retained signed pre-key");
+
+    // Simulate expiry using storage rather than a wall-clock delay. A restart
+    // must not restart the grace period or resurrect a deleted key.
+    auto retired = after.signedPreKeyPairs.value(oldId);
+    retired.retiredAt = QDateTime::currentDateTimeUtc().addDays(-15);
+    check(device.storage.addSignedPreKeyPair(oldId, retired), "Could not age retired signed pre-key");
+    restartMethod(device);
+    check(wait(device.omemo->setUp(), device, peer)->success(), "Setup after retirement expiry failed");
+    const auto expired = device.storage.allData();
+    check(!expired.signedPreKeyPairs.contains(oldId) && expired.ownDevice->latestSignedPreKeyId == newId
+              && expired.signedPreKeyPairs.contains(newId),
+          "Expired signed pre-key not removed or active key was lost");
+}
+
 void exercisePepDiscovery(Endpoint &peer, bool legacyAvailable)
 {
     const QList<QStringList> featureSets { FullPepFeatures,
@@ -750,6 +824,7 @@ int main(int argc, char **argv)
         }
     }
     const bool legacyAvailable = alice.omemo->supportedProtocols().testFlag(Legacy);
+    exerciseSignedPreKeyRotation(alice);
     exercisePepDiscovery(alice, legacyAvailable);
     exerciseRegistration(alice, legacyAvailable);
     exerciseLists(alice, Modern);

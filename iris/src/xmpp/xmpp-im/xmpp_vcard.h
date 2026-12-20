@@ -76,6 +76,9 @@ public:
     const QString &photoURI() const;
     void           setPhotoURI(const QString &);
 
+    const QString &gender() const;
+    void           setGender(const QString &);
+
     const QDate bday() const;
     void        setBday(const QDate &);
 

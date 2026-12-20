@@ -26,6 +26,8 @@
 
 #include "xmpp_caps.h"
 
+#include "../xmpp-core/parser.h"
+
 #include "xmpp_client.h"
 #include "xmpp_discoinfotask.h"
 #include "xmpp_features.h"
@@ -47,7 +49,9 @@ QDomElement CapsInfo::toXml(QDomDocument *doc) const
 
 CapsInfo CapsInfo::fromXml(const QDomElement &caps)
 {
-    QDateTime lastSeen = QDateTime::fromString(caps.firstChildElement("atime").nodeValue(), Qt::ISODate);
+    QDateTime lastSeen = QDateTime::fromString(caps.firstChildElement("atime").text(), Qt::ISODate);
+    if (!lastSeen.isValid())
+        return {};
     DiscoItem item     = DiscoItem::fromDiscoInfoResult(caps.firstChildElement("query"));
     if (item.features().isEmpty()) { // it's hardly possible if client does not support anything.
         return CapsInfo();
@@ -87,10 +91,16 @@ void CapsRegistry::save()
     QDomDocument doc;
     QDomElement  capabilities = doc.createElement("capabilities");
     doc.appendChild(capabilities);
-    QHash<QString, CapsInfo>::ConstIterator i = capsInfo_.constBegin();
-    for (; i != capsInfo_.constEnd(); i++) {
-        QDomElement info = i.value().toXml(&doc);
-        info.setAttribute("node", i.key());
+    const auto validTime = QDateTime::currentDateTimeUtc().addMonths(-3);
+    for (auto entry = capsInfo_.cbegin(); entry != capsInfo_.cend(); ++entry) {
+        if (entry->lastSeen() <= validTime)
+            continue;
+        const auto hashName = CapsSpec::cryptoMap().key(*entry.key().hashAlgorithm());
+        if (hashName.isEmpty())
+            continue;
+        QDomElement info = entry->toXml(&doc);
+        info.setAttribute("node", entry.key().flatten());
+        info.setAttribute("hash", hashName);
         capabilities.appendChild(info);
     }
 
@@ -116,10 +126,11 @@ void CapsRegistry::load()
     }
 
     // Load settings
-    QDomDocument doc;
-
-    if (!doc.setContent(QString::fromUtf8(data))) {
-        qWarning() << "CapsRegistry: Cannnot parse input";
+    // Use the same namespace-aware DOM builder as XMPP. Qt 5's SAX
+    // QDom parser truncates supplementary numeric character references.
+    const auto doc = Parser::parseDocument(data);
+    if (doc.documentElement().isNull()) {
+        qWarning() << "CapsRegistry: Cannot parse input";
         return;
     }
 
@@ -139,16 +150,29 @@ void CapsRegistry::load()
         }
 
         if (i.tagName() == "info") {
-            QString node = i.attribute("node");
-            int     sep  = node.indexOf('#');
-            if (sep > 0 && sep + 1 < node.length()) {
-                CapsInfo info = CapsInfo::fromXml(i);
-                if (info.isValid() && info.lastSeen() > validTime) {
-                    capsInfo_[node] = CapsInfo::fromXml(i);
-                }
-                // qDebug() << QString("Read %1 %2").arg(node).arg(ver);
-            } else {
-                qWarning() << "capsregistry.cpp: Node" << node << "invalid";
+            const auto node = i.attribute("node");
+            const auto sep = node.lastIndexOf(QLatin1Char('#'));
+            if (sep <= 0 || sep + 1 >= node.length())
+                continue;
+            const auto info = CapsInfo::fromXml(i);
+            if (!info.isValid() || info.lastSeen() <= validTime)
+                continue;
+
+            const auto version = node.mid(sep + 1);
+            const auto &algorithms = CapsSpec::cryptoMap();
+            const auto hashName = i.attribute("hash");
+            // Old caches did not record the hash algorithm. Recover the entry
+            // only when a supported algorithm actually verifies its full disco.
+            for (auto algo = algorithms.cbegin(); algo != algorithms.cend(); ++algo) {
+                if (!hashName.isEmpty() && algo.key() != hashName)
+                    continue;
+                if (info.disco().capsHash(algo.value()) != version)
+                    continue;
+                const CapsSpec spec(node.left(sep), algo.value(), version);
+                const auto *existing = find(spec);
+                if (!existing || existing->lastSeen() < info.lastSeen())
+                    capsInfo_.insert(spec, info);
+                break;
             }
         } else {
             qWarning("capsregistry.cpp: Unknown element");
@@ -161,23 +185,74 @@ void CapsRegistry::load()
  */
 void CapsRegistry::registerCaps(const CapsSpec &spec, const DiscoItem &item)
 {
-    QString dnode = spec.flatten();
-    if (!isRegistered(dnode)) {
-        CapsInfo info(item);
-        capsInfo_[dnode] = info;
-        emit registered(spec);
+    if (!spec.isValid() || item.capsHash(*spec.hashAlgorithm()) != spec.version())
+        return;
+    if (isRegistered(spec)) {
+        touch(spec);
+        return;
     }
+    capsInfo_.insert(spec, CapsInfo(item));
+    emit registered(spec);
 }
 
-/**
- * \brief Checks if capabilities have been registered.
- */
-bool CapsRegistry::isRegistered(const QString &spec) const { return capsInfo_.contains(spec); }
-
-DiscoItem CapsRegistry::disco(const QString &spec) const
+const CapsInfo *CapsRegistry::find(const CapsSpec &spec) const
 {
-    CapsInfo ci = capsInfo_.value(spec);
-    return ci.disco();
+    if (!spec.isValid())
+        return nullptr;
+    const auto entry = capsInfo_.constFind(spec);
+    return entry == capsInfo_.cend() ? nullptr : &entry.value();
+}
+
+bool CapsRegistry::isRegistered(const CapsSpec &spec) const { return find(spec) != nullptr; }
+
+DiscoItem CapsRegistry::disco(const CapsSpec &spec) const
+{
+    const auto *entry = find(spec);
+    return entry ? entry->disco() : DiscoItem();
+}
+
+Features CapsRegistry::features(const CapsSpec &spec) const
+{
+    const auto *entry = find(spec);
+    return entry ? entry->disco().features() : Features();
+}
+
+void CapsRegistry::touch(const CapsSpec &spec)
+{
+    if (!spec.isValid())
+        return;
+    const auto entry = capsInfo_.find(spec);
+    if (entry != capsInfo_.end())
+        entry->touch();
+}
+
+// Compatibility for consumers that used the old flattened-node API. Try the
+// small, fixed set of supported algorithms, but never return an ambiguous hit.
+const CapsInfo *CapsRegistry::find(const QString &node) const
+{
+    const auto sep = node.lastIndexOf(QLatin1Char('#'));
+    if (sep <= 0 || sep + 1 >= node.size())
+        return nullptr;
+    const auto prefix = node.left(sep);
+    const auto version = node.mid(sep + 1);
+    const auto &algorithms = CapsSpec::cryptoMap();
+    const CapsInfo *found = nullptr;
+    for (auto algo = algorithms.cbegin(); algo != algorithms.cend(); ++algo) {
+        if (const auto *entry = find(CapsSpec(prefix, algo.value(), version))) {
+            if (found)
+                return nullptr;
+            found = entry;
+        }
+    }
+    return found;
+}
+
+bool CapsRegistry::isRegistered(const QString &node) const { return find(node) != nullptr; }
+
+DiscoItem CapsRegistry::disco(const QString &node) const
+{
+    const auto *entry = find(node);
+    return entry ? entry->disco() : DiscoItem();
 }
 
 /*--------------------------------------------------------------
@@ -248,12 +323,14 @@ void CapsManager::observeCaps(const Jid &jid, const CapsSpec &c)
     if (jid.compare(client_->jid()))
         return;
 
+    if (c.isValid())
+        CapsRegistry::instance()->touch(c);
     const auto old = capsSpecs_.value(jid.full());
     if (old == c)
         return;
 
     if (old.isValid()) {
-        auto it = capsJids_.find(old.flatten());
+        auto it = capsJids_.find(old);
         if (it != capsJids_.end()) {
             it->removeAll(jid.full());
             if (it->isEmpty())
@@ -263,7 +340,7 @@ void CapsManager::observeCaps(const Jid &jid, const CapsSpec &c)
 
     if (c.isValid()) {
         capsSpecs_.insert(jid.full(), c);
-        capsJids_[c.flatten()].append(jid.full());
+        capsJids_[c].append(jid.full());
     } else {
         capsSpecs_.remove(jid.full());
     }
@@ -276,14 +353,15 @@ bool CapsManager::requestCaps(const Jid &jid)
     if (!isEnabled() || !spec.isValid())
         return false;
     const auto node = spec.flatten();
-    if (CapsRegistry::instance()->isRegistered(node) || pendingNodes_.contains(node))
+    if (CapsRegistry::instance()->isRegistered(spec) || pendingSpecs_.contains(spec))
         return false;
-    pendingNodes_.insert(node);
+    pendingSpecs_.insert(spec);
     auto *disco = new JT_DiscoInfo(client_->rootTask());
     disco->setAllowCache(false);
     connect(disco, &JT_DiscoInfo::finished, this, &CapsManager::discoFinished);
-    connect(disco, &QObject::destroyed, this, [this, node] { pendingNodes_.remove(node); });
+    connect(disco, &QObject::destroyed, this, [this, spec] { pendingSpecs_.remove(spec); });
     disco->setProperty("_irisCapsRequestedNode", node);
+    disco->setProperty("_irisCapsRequestedAlgorithm", int(*spec.hashAlgorithm()));
     disco->get(jid, node);
     disco->go(true);
     return true;
@@ -298,8 +376,7 @@ void CapsManager::disableCaps(const Jid &jid)
 {
     // qDebug() << QString("caps.cpp: Disabling caps for %1.").arg(QString(jid.full()).replace('%',"%%"));
     if (capsEnabled(jid)) {
-        QString node = capsSpecs_[jid.full()].flatten();
-        auto it = capsJids_.find(node);
+        auto it = capsJids_.find(capsSpecs_[jid.full()]);
         if (it != capsJids_.end()) {
             it->removeAll(jid.full());
             if (it->isEmpty())
@@ -320,7 +397,9 @@ void CapsManager::discoFinished()
 {
     JT_DiscoInfo *task = static_cast<JT_DiscoInfo *>(sender());
     const auto node = task->property("_irisCapsRequestedNode").toString();
-    if (task->success() && capsSpec(task->jid()).flatten() == node)
+    const auto spec = capsSpec(task->jid());
+    if (task->success() && spec.flatten() == node && spec.hashAlgorithm()
+        && int(*spec.hashAlgorithm()) == task->property("_irisCapsRequestedAlgorithm").toInt())
         updateDisco(task->jid(), task->item());
 }
 
@@ -330,10 +409,7 @@ void CapsManager::updateDisco(const Jid &jid, const DiscoItem &item)
     if (!cs.isValid()) {
         return;
     }
-    auto algo = cs.hashAlgorithm();
-    if (algo && item.capsHash(*algo) == cs.version()) {
-        CapsRegistry::instance()->registerCaps(cs, item);
-    }
+    CapsRegistry::instance()->registerCaps(cs, item);
 }
 
 /**
@@ -343,7 +419,7 @@ void CapsManager::updateDisco(const Jid &jid, const DiscoItem &item)
 void CapsManager::capsRegistered(const CapsSpec &cs)
 {
     // Notify affected jids.
-    const auto recipients = capsJids_.value(cs.flatten());
+    const auto recipients = capsJids_.value(cs);
     for (const QString &s : recipients) {
         // qDebug() << QString("caps.cpp: Notifying %1.").arg(s.replace('%',"%%"));
         emit capsChanged(s);
@@ -360,20 +436,13 @@ bool CapsManager::capsEnabled(const Jid &jid) const { return capsSpecs_.contains
  */
 XMPP::DiscoItem CapsManager::disco(const Jid &jid) const
 {
-    // qDebug() << "caps.cpp: Retrieving features of " << jid.full();
-    QStringList f;
-    if (!capsEnabled(jid)) {
-        return DiscoItem();
-    }
-    QString node = capsSpecs_[jid.full()].flatten();
-    // qDebug() << QString("    %1").arg(CapsRegistry::instance()->features(s).list().join("\n"));
-    return CapsRegistry::instance()->disco(node);
+    return CapsRegistry::instance()->disco(capsSpec(jid));
 }
 
 /**
  * \brief Requests the list of features of a given JID.
  */
-XMPP::Features CapsManager::features(const Jid &jid) const { return disco(jid).features(); }
+XMPP::Features CapsManager::features(const Jid &jid) const { return CapsRegistry::instance()->features(capsSpec(jid)); }
 
 /**
  * \brief Returns the client name of a given jid.
@@ -385,9 +454,8 @@ QString CapsManager::clientName(const Jid &jid) const
         CapsSpec cs = capsSpecs_[jid.full()];
         QString  name;
 
-        QString cs_str = cs.flatten();
-        if (CapsRegistry::instance()->isRegistered(cs_str)) {
-            DiscoItem disco = CapsRegistry::instance()->disco(cs_str);
+        if (CapsRegistry::instance()->isRegistered(cs)) {
+            DiscoItem disco = CapsRegistry::instance()->disco(cs);
             XData     si    = disco.registeredExtension(QLatin1String("urn:xmpp:dataforms:softwareinfo"));
             if (si.isValid()) {
                 name = si.getField("software").value().value(0);
@@ -434,9 +502,8 @@ QString CapsManager::clientVersion(const Jid &jid) const
 
     QString         version;
     const CapsSpec &cs     = capsSpecs_[jid.full()];
-    QString         cs_str = cs.flatten();
-    if (CapsRegistry::instance()->isRegistered(cs_str)) {
-        XData form = CapsRegistry::instance()->disco(cs_str).registeredExtension("urn:xmpp:dataforms:softwareinfo");
+    if (CapsRegistry::instance()->isRegistered(cs)) {
+        XData form = CapsRegistry::instance()->disco(cs).registeredExtension("urn:xmpp:dataforms:softwareinfo");
         version    = form.getField("software_version").value().value(0);
     }
 
@@ -450,9 +517,9 @@ QString CapsManager::osVersion(const Jid &jid) const
 {
     QString os_str;
     if (capsEnabled(jid)) {
-        QString cs_str = capsSpecs_[jid.full()].flatten();
-        if (CapsRegistry::instance()->isRegistered(cs_str)) {
-            XData form = CapsRegistry::instance()->disco(cs_str).registeredExtension("urn:xmpp:dataforms:softwareinfo");
+        const auto cs = capsSpec(jid);
+        if (CapsRegistry::instance()->isRegistered(cs)) {
+            XData form = CapsRegistry::instance()->disco(cs).registeredExtension("urn:xmpp:dataforms:softwareinfo");
             os_str     = form.getField("os").value().value(0).trimmed();
             if (!os_str.isEmpty()) {
                 QString os_ver = form.getField("os_version").value().value(0).trimmed();

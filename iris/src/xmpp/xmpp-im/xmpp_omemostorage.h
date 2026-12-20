@@ -10,6 +10,7 @@
 
 #ifndef XMPP_OMEMOSTORAGE_H
 #define XMPP_OMEMOSTORAGE_H
+#define IRIS_OMEMO_SIGNED_PREKEY_RETIREMENT 1
 
 #include <QByteArray>
 #include <QDateTime>
@@ -94,6 +95,9 @@ public:
     struct SignedPreKeyPair {
         QDateTime  creationDate;
         QByteArray data;
+        // Set only after the replacement bundle has been acknowledged for every
+        // potentially published wire profile. Persist along with the key.
+        QDateTime retiredAt {};
     };
 
     struct OmemoData {

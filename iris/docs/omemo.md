@@ -147,6 +147,16 @@ high-level orchestration. They deliberately keep independent remote Double-Ratch
 blobs because the Signal protocol generations on the wire are different. `libomemo-c` 0.5.1
 is the X3DH/Double-Ratchet backend for both profiles.
 
+Signed prekeys rotate every 14 days, checked at setup and hourly while connected.
+The persisted replacement is selected before publication without changing the
+identity key, device ID or established sessions. Retired private keys remain
+usable for delayed key exchanges for at least 14 days after the replacement
+bundle has been acknowledged for every profile that might have advertised
+the old key. Failed publication neither starts the grace period nor removes
+old key material. Storage implementations must preserve the
+`SignedPreKeyPair::retiredAt` timestamp; when unavailable, Iris conservatively
+retains the key until it can confirm publication again.
+
 OMEMO 2 is the baseline profile. Legacy support is enabled at runtime only when the active QCA
 provider supplies AES-128-GCM. `supportedProtocols()` reports local
 cryptographic support, and `isReady()` reports the presence of local key

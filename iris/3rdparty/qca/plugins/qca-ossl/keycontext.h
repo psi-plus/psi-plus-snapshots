@@ -57,17 +57,17 @@ private:
     PkeyPtr  result_;
 };
 
-template<class Derived, class Context, QCA::PKey::Type Type>
-class KeyContext : public Context
+template<class Derived, class BaseContext, QCA::PKey::Type Type>
+class KeyContext : public BaseContext
 {
 public:
     explicit KeyContext(QCA::Provider *provider, EVP_PKEY *key = nullptr, bool isPrivate = false)
-        : Context(provider), key_(key), private_(key && isPrivate)
+        : BaseContext(provider), key_(key), private_(key && isPrivate)
     {
     }
 
     KeyContext(const KeyContext &from)
-        : Context(from.provider()), key_(retainPkey(from.pkey())), private_(key_ && from.private_)
+        : BaseContext(from.provider()), key_(retainPkey(from.pkey())), private_(key_ && from.private_)
     {
     }
 

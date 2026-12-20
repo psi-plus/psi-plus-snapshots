@@ -85,6 +85,11 @@ void FileWatchUnitTest::filewatchTest()
     file.close();
     QVERIFY(spy.wait(5000));
     QCOMPARE(spy.count(), 2);
+    // The Windows QFileSystemWatcher backend compares modification times.
+    // Separate writes by the same quiet period as the other operations so
+    // that they cannot share a filesystem timestamp, and reject extra signals.
+    QVERIFY(!spy.wait(2000));
+    QCOMPARE(spy.count(), 2);
 
     QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
     QCOMPARE(file.write("bar"), qint64(3));

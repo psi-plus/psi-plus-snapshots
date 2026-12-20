@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+#include "../../src/xmpp/xmpp-core/parser.h"
 #include <QCoreApplication>
 #include <QtCrypto>
 #include <cstdlib>
@@ -75,9 +76,12 @@ static void checkCapsVectors()
 {
     using namespace XMPP;
     const auto parse = [](const QString &contents) {
-        QDomDocument doc;
-        check(XMLHelper::parseDocument(doc, QStringLiteral("<query xmlns='http://jabber.org/protocol/disco#info'>")
-                                            + contents + QStringLiteral("</query>")), "Cannot parse caps vector");
+        // Qt 5's SAX-backed QDom parser truncates supplementary numeric
+        // character references. Exercise the actual XMPP stream DOM builder.
+        const auto xml = QStringLiteral("<query xmlns='http://jabber.org/protocol/disco#info'>")
+            + contents + QStringLiteral("</query>");
+        const auto doc = Parser::parseDocument(xml.toUtf8());
+        check(!doc.documentElement().isNull(), "Cannot parse caps vector");
         return DiscoItem::fromDiscoInfoResult(doc.documentElement());
     };
     const QString identity = QStringLiteral("<identity category='client' type='pc' name='Exodus 0.9.1'/>");
@@ -101,6 +105,34 @@ static void checkCapsVectors()
                                            "<field var='software_version'><value>0.11</value></field></x>");
     check(parse(complexIdentities + features + complexForm).capsHash(algo) == QStringLiteral("q07IKJEyjvHSyhy//CH0CxmKi8w="),
           "Official XEP-0115 extended vector changed");
+    // The two characters have opposite order in UTF-16 and UTF-8.
+    const auto unicodePrefix = QStringLiteral("<identity category='client' type='pc' name='Iris'/>"
+                                              "<feature var='http://jabber.org/protocol/caps'/>"
+                                              "<feature var='http://jabber.org/protocol/disco#info'/>"
+                                              "<x xmlns='jabber:x:data' type='result'>"
+                                              "<field var='FORM_TYPE' type='hidden'><value>urn:test:form</value></field>"
+                                              "<field var='value' type='text-multi'>");
+    const auto bmp = QStringLiteral("<value>&#xFF21;</value>");
+    const auto supplementary = QStringLiteral("<value>&#x1F600;</value>");
+    const auto unicodeSuffix = QStringLiteral("</field></x>");
+    const auto expectedUnicodeHash = QStringLiteral("2EccLpiL0S2o1WjU4DUA4jCkf6o=");
+    check(parse(unicodePrefix + bmp + supplementary + unicodeSuffix).capsHash(algo) == expectedUnicodeHash,
+          "Caps form values must use UTF-8 octet collation");
+    check(parse(unicodePrefix + supplementary + bmp + unicodeSuffix).capsHash(algo) == expectedUnicodeHash,
+          "Caps hash depends on the received value order");
+    const auto allSortSites = QStringLiteral(
+        "<identity category='client' type='pc' name='&#x1F600;'/>"
+        "<identity category='client' type='pc' name='&#xFF21;'/>"
+        "<feature var='urn:test:&#x1F600;'/>"
+        "<feature var='urn:test:&#xFF21;'/>"
+        "<x xmlns='jabber:x:data' type='result'>"
+        "<field var='FORM_TYPE' type='hidden'><value>urn:form:&#x1F600;</value></field></x>"
+        "<x xmlns='jabber:x:data' type='result'>"
+        "<field var='FORM_TYPE' type='hidden'><value>urn:form:&#xFF21;</value></field>"
+        "<field var='&#x1F600;'><value>z</value></field>"
+        "<field var='&#xFF21;' type='text-multi'><value>&#x1F600;</value><value>&#xFF21;</value></field></x>");
+    check(parse(allSortSites).capsHash(algo) == QStringLiteral("i8lk1mJrEJv0SHTfnVWU5Upaulo="),
+          "Caps identity, feature, form or field ordering is not octet-based");
     const auto malformed = QStringLiteral("<x xmlns='jabber:x:data' type='result'>"
                                          "<field var='FORM_TYPE' type='hidden'><value>a</value><value>b</value></field></x>");
     check(parse(identity + features + malformed).capsHash(algo).isEmpty(), "Conflicting FORM_TYPE accepted");
@@ -110,12 +142,91 @@ static void checkCapsVectors()
           "Nonhidden FORM_TYPE was not ignored");
 }
 
+class MemoryCapsRegistry : public XMPP::CapsRegistry {
+public:
+    QByteArray bytes;
+
+protected:
+    void saveData(const QByteArray &data) override { bytes = data; }
+    QByteArray loadData() override { return bytes; }
+};
+
+static void checkPersistentCaps()
+{
+    using namespace XMPP;
+    QDomDocument doc;
+    check(XMLHelper::parseDocument(doc, QStringLiteral(
+        "<query xmlns='http://jabber.org/protocol/disco#info'>"
+        "<identity category='client' type='pc' xml:lang='en' name='Iris'/>"
+        "<feature var='urn:iris:test:cache'/>"
+        "<x xmlns='jabber:x:data' type='result'>"
+        "<field var='FORM_TYPE' type='hidden'><value>urn:xmpp:dataforms:softwareinfo</value></field>"
+        "<field var='software_version'><value>2.0</value></field></x></query>")), "Cannot parse cached disco");
+    const auto item = DiscoItem::fromDiscoInfoResult(doc.documentElement());
+    const auto node = QStringLiteral("https://iris.test/caps#fragment");
+    const CapsSpec spec(node, QCryptographicHash::Sha256, item.capsHash(QCryptographicHash::Sha256));
+    const CapsSpec falseAlgorithm(node, QCryptographicHash::Sha1, spec.version());
+
+    MemoryCapsRegistry writer;
+    writer.registerCaps(falseAlgorithm, item);
+    check(!writer.isRegistered(falseAlgorithm), "Direct registration bypassed hash verification");
+    writer.registerCaps(spec, item);
+    check(writer.isRegistered(spec) && !writer.isRegistered(falseAlgorithm),
+          "Cache mixed verification algorithms for the same wire node");
+    writer.save();
+
+    MemoryCapsRegistry reader;
+    reader.bytes = writer.bytes;
+    reader.load();
+    check(reader.isRegistered(spec) && !reader.isRegistered(falseAlgorithm)
+              && reader.features(spec).test("urn:iris:test:cache"),
+          "Verified caps were not recovered after cache restart");
+    const auto restored = reader.disco(spec);
+    check(restored.identities().first().lang == QStringLiteral("en")
+              && restored.registeredExtension(QStringLiteral("urn:xmpp:dataforms:softwareinfo"))
+                     .getField(QStringLiteral("software_version")).value().value(0) == QStringLiteral("2.0"),
+          "Cached identity language or data-form namespace was lost");
+
+    QDomDocument cache;
+    check(XMLHelper::parseDocument(cache, writer.bytes), "Cannot parse serialized cache");
+    auto entry = cache.documentElement().firstChildElement(QStringLiteral("info"));
+    entry.removeAttribute(QStringLiteral("hash"));
+    const auto atime = entry.firstChildElement(QStringLiteral("atime"));
+    const auto observed = QDateTime::currentDateTimeUtc().addMonths(-2).toString(Qt::ISODate);
+    atime.firstChild().setNodeValue(observed);
+
+    MemoryCapsRegistry legacy;
+    legacy.bytes = cache.toByteArray();
+    legacy.load();
+    check(legacy.isRegistered(spec), "Verified old-format cache was not migrated");
+    legacy.save();
+    check(legacy.bytes.contains(observed.toUtf8()), "Loading changed the persisted last-seen timestamp");
+    legacy.touch(spec);
+    legacy.save();
+    check(!legacy.bytes.contains(observed.toUtf8()), "Observing a cached capability did not refresh last-seen");
+
+    atime.firstChild().setNodeValue(QDateTime::currentDateTimeUtc().addMonths(-4).toString(Qt::ISODate));
+    MemoryCapsRegistry expired;
+    expired.bytes = cache.toByteArray();
+    expired.load();
+    check(!expired.isRegistered(spec), "Expired caps were restored");
+
+    atime.firstChild().setNodeValue(observed);
+    entry.firstChildElement(QStringLiteral("query")).firstChildElement(QStringLiteral("feature"))
+        .setAttribute(QStringLiteral("var"), QStringLiteral("urn:iris:test:forged"));
+    MemoryCapsRegistry corrupted;
+    corrupted.bytes = cache.toByteArray();
+    corrupted.load();
+    check(!corrupted.isRegistered(spec), "Cache restored unverified modified data");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
     checkFormType();
     checkCapsVectors();
+    checkPersistentCaps();
     XMPP::Client     client;
     client.start(QStringLiteral("example.test"), QStringLiteral("owner"), QString(), QStringLiteral("desktop"));
     auto *caps = client.capsManager();
@@ -137,6 +248,10 @@ int main(int argc, char **argv)
     check(!caps->features(peer).test(transport), "Unverified disco poisoned the capabilities cache");
     caps->updateDisco(peer, item);
     check(caps->features(peer).test(transport), "Verified own-resource disco was not cached");
+    const XMPP::CapsSpec wrongAlgorithm(spec.node(), QCryptographicHash::Sha1, spec.version());
+    const XMPP::Jid wrongPeer(QStringLiteral("owner@example.test/wrong-algorithm"));
+    caps->observeCaps(wrongPeer, wrongAlgorithm);
+    check(!caps->features(wrongPeer).test(transport), "Caps manager reused a hash under another algorithm");
     XMPP::Jingle::Session session(client.jingleManager(), peer, XMPP::Jingle::Origin::Initiator);
     check(session.checkPeerCaps(transport), "Jingle cannot select a transport for another own resource");
     const XMPP::Jid occupant(QStringLiteral("room@conference.example.test/nick"));

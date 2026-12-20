@@ -102,6 +102,7 @@ public:
     QByteArray photo;
     QString    photoURI;
 
+    QString            gender;
     QString            bday;
     VCard::AddressList addressList;
     VCard::LabelList   labelList;
@@ -147,7 +148,7 @@ bool VCardPrivate::isEmpty() const
 {
     return !(!version.isEmpty() || !fullName.isEmpty() || !familyName.isEmpty() || !givenName.isEmpty()
              || !middleName.isEmpty() || !prefixName.isEmpty() || !suffixName.isEmpty() || !nickName.isEmpty()
-             || !photo.isEmpty() || !photoURI.isEmpty() || !bday.isEmpty() || !addressList.isEmpty()
+             || !photo.isEmpty() || !photoURI.isEmpty() || !gender.isEmpty() || !bday.isEmpty() || !addressList.isEmpty()
              || !labelList.isEmpty() || !phoneList.isEmpty() || !emailList.isEmpty() || !jid.isEmpty()
              || !mailer.isEmpty() || !timezone.isEmpty() || !geo.lat.isEmpty() || !geo.lon.isEmpty() || !title.isEmpty()
              || !role.isEmpty() || !logo.isEmpty() || !logoURI.isEmpty() || (agent && !agent->isEmpty())
@@ -210,6 +211,9 @@ QDomElement VCard::toXml(QDomDocument *doc) const
 
         v.appendChild(w);
     }
+
+    if (!d->gender.isEmpty())
+        v.appendChild(textTag(doc, "GENDER", d->gender));
 
     if (!d->bday.isEmpty())
         v.appendChild(textTag(doc, "BDAY", d->bday));
@@ -498,6 +502,8 @@ VCard VCard::fromXml(const QDomElement &q)
             static QRegularExpression newlines("[\r\n]+");
             v.d->photo    = QCA::Base64().stringToArray(subTagText(i, "BINVAL").replace(newlines, "")).toByteArray();
             v.d->photoURI = subTagText(i, "EXTVAL");
+        } else if (tag == "GENDER") {
+            v.d->gender = i.text().trimmed();
         } else if (tag == "BDAY")
             v.d->bday = i.text().trimmed();
         else if (tag == "ADR") {
@@ -778,6 +784,10 @@ void VCard::setPhoto(const QByteArray &i) { d->photo = i; }
 const QString &VCard::photoURI() const { return d->photoURI; }
 
 void VCard::setPhotoURI(const QString &p) { d->photoURI = p; }
+
+const QString &VCard::gender() const { return d->gender; }
+
+void VCard::setGender(const QString &gender) { d->gender = gender; }
 
 const QDate VCard::bday() const { return QDate::fromString(d->bday); }
 

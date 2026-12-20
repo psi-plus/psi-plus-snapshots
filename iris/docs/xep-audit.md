@@ -6,8 +6,8 @@ The DOAP is a library capability inventory, not Psi's client compliance list.
 ## Method
 
 - Read the official XEP revision, including wire elements, business rules and revision changes; compare with implementation and public APIs, not just namespace strings.
-- `complete`: all necessary library-side codecs, protocol behavior and reusable helpers are present. Caller-owned UI, history, contact/conversation policy, network/media backends and service-side duties are not failures of the library.
-- `partial`: name missing protocol capabilities or reusable helpers. Optional limitations do not automatically make an implementation partial.
+- `complete`: the reviewed library-side profile implements the XEP's applicable mandatory protocol behavior. An optional operation or an extra convenience API is not required for completeness. Caller-owned UI, history, contact/conversation policy, network/media backends and service-side duties are not failures of the library. The note identifies the role/profile supported.
+- `partial`: name concrete missing protocol capabilities, mandatory behavior in the implemented role, or a distinct partially implemented protocol role. Optional limitations and missing convenience helpers alone do not make the reviewed profile partial. A consuming XEP that fails to use an available prerequisite as required is assessed under the consuming XEP; the prerequisite is reviewed against its own specification.
 - `deprecated`: retained legacy compatibility; not simply the XSF lifecycle status. Do not invent `planned` or `wontfix` without a project decision.
 - `xmpp:version` is the XEP document revision, not the namespace suffix or Iris release. `xmpp:since` is the first supporting Iris release and requires separate history evidence.
 - An unversioned DOAP entry is preliminary; do not report it as a completed revision audit.
@@ -47,15 +47,15 @@ All four processing hints can be parsed and serialized. Routing and storage enfo
 
 ### [XEP-0393](https://xmpp.org/extensions/xep-0393.html) — 1.1.1 — partial
 
-Supports the unstyled opt-out element. No reusable parser for message styling blocks/spans in Iris; rendering belongs to the application.
+The unstyled opt-out element is supported. The message styling block/span grammar is not interpreted by Iris; application rendering is separate.
 
-**Evidence / follow-up:** types.cpp stylingDisabled; tests/message/styling.cpp. The marker alone does not implement the text syntax. A headless parser/tokenizer could provide reusable styling semantics without rendering.
+**Evidence / follow-up:** XEP-0393 defines actual formatting grammar, including mandatory span boundaries and block quote interpretation. The unstyled marker alone cannot implement that grammar. A host may implement styling itself; rendering is not expected of a GUI-free library. Reviewed source: `types.cpp`, `tests/message/styling.cpp`.
 
-### [XEP-0424](https://xmpp.org/extensions/xep-0424.html) — 0.6.0 — partial
+### [XEP-0424](https://xmpp.org/extensions/xep-0424.html) — 0.6.0 — complete
 
-Retraction action ID and store hint supported. Missing typed ordinary retraction reason and non-moderated tombstone fields (ID, timestamp and reason). History updates and age policy belong to the application.
+Ordinary retraction action ID, message IDs and store hint are supported. The optional human-readable reason and server-generated tombstone metadata are not exposed in the ordinary typed model; history and display belong to the caller.
 
-**Evidence / follow-up:** types.cpp setRetraction/toStanza/fromStanza and moderatedRetraction path. Revision 0.6.0 (2026-11-12) includes reason handling; ordinary action only stores ID. Optional tombstone generation is a service responsibility, but consuming archived tombstones is relevant for Iris clients. Add typed ordinary metadata and roundtrip tests.
+**Evidence / follow-up:** XEP-0424 sections 3–5 make reason and client display optional; tombstone generation/advertisement is a server option, and retraction actions must remain archived. JT_Message uses UUID-based Client::genUniqueId for outgoing ID when absent; ordinary retract action and store are represented. No claim of the optional tombstone metadata feature. Reviewed source: `types.cpp`.
 
 ### [XEP-0426](https://xmpp.org/extensions/xep-0426.html) — 0.3.0 — complete
 
@@ -115,21 +115,21 @@ Reply ID/JID codec, stable IDs and fallback range helpers. Application selects t
 
 ### [XEP-0004](https://xmpp.org/extensions/xep-0004.html) — 2.13.2 — partial
 
-All form and field types, field validation, options and media fields are supported. Multi-item results are read-only; reported field types and multiple values in result cells are lost, and reported/item serialization is missing.
+Data forms and field types, validation, options and media fields are supported. Multi-item result tables lose reported field types and multiple values per cell, and cannot be serialized.
 
-**Evidence / follow-up:** xmpp_xdata.h/.cpp: XData::Field supports the ten field types, required/optional values and basic validation. ReportField only retains label/name; ReportItem is QMap<QString, QString>; fromXml uses one subTagText value per cell. toXml emits fields but not reported/item. Add a lossless result-table model and output support. Presentation and workflow remain caller-owned.
+**Evidence / follow-up:** XEP-0004 result tables are valid protocol data, not an unrelated application feature: the reported/item model must represent the values received. XData ReportItem flattens cells and has no corresponding serializer. Reviewed source: `xmpp_xdata.h/.cpp`.
 
 ### [XEP-0030](https://xmpp.org/extensions/xep-0030.html) — 2.5.0 — partial
 
-Disco info/items requests, item publication, identities, features, extended forms and capability-node info responses. Explicit node requests cannot reuse a different cached node. No reusable responder for disco#items (including an empty result).
+Disco info/items requests, identities, features, extended forms and capability-node info responses are supported. No reusable disco#items responder, including the required empty result for an entity without items.
 
-**Evidence / follow-up:** xmpp_discoinfotask.cpp, xmpp_tasks.cpp and client.cpp; live Prosody disco-caps case checks a missing node with a populated cache. The application owns the contents of its advertised nodes.
+**Evidence / follow-up:** XEP-0030 requires an empty items result when no children exist; requesting items does not implement that receiving role. xmpp_tasks.cpp and client.cpp expose the info responder but no equivalent items responder. Reviewed source: `xmpp_discoinfotask.cpp`, `xmpp_tasks.cpp`, `client.cpp`.
 
 ### [XEP-0049](https://xmpp.org/extensions/xep-0049.html) — 1.2 — partial
 
-Private XML storage used for legacy bookmarks and roster group delimiters. Missing public generic get/set task for arbitrary application XML namespaces.
+Private XML storage exchanges for legacy bookmarks and roster group delimiters are supported; no reusable arbitrary-namespace storage retrieval and update workflow is exposed.
 
-**Evidence / follow-up:** xmpp_bookmarkmanager.cpp private XML task is internal; xmpp_tasks.cpp roster delimiter methods hard-code their payload. Generic Task permits manual IQ construction but does not provide a reusable private storage abstraction. Extract a generic task rather than duplicating these two implementations.
+**Evidence / follow-up:** XEP-0049 defines storage and retrieval for arbitrary application XML. The existing protocol-specific consumers do not expose that generic storage capability; generic IQ/XML construction alone is not a Private XML implementation. Reviewed source: `xmpp_bookmarkmanager.cpp`, `xmpp_tasks.cpp`.
 
 ### [XEP-0055](https://xmpp.org/extensions/xep-0055.html) — 1.3 — complete
 
@@ -139,21 +139,21 @@ Legacy search field requests/submission and results, plus extended XData search 
 
 ### [XEP-0066](https://xmpp.org/extensions/xep-0066.html) — 1.6 — partial
 
-Message OOB URLs and descriptions supported; no typed jabber:iq:oob request/response task.
+Message jabber:x:oob URLs and descriptions are parsed and serialized. Presence OOB data is not exposed; the separate jabber:iq:oob file-transfer exchange is not implemented.
 
-**Evidence / follow-up:** types.cpp Message::urlList and message serialization; tests/message/simsfallback.cpp. The separate IQ interaction has not been implemented in the Iris reusable API. File retrieval and user consent are application policy.
+**Evidence / follow-up:** XEP-0066 sections 2–4 permit separate IQ and message/presence namespace support (and/or discovery). An IQ implementation is not required to claim jabber:x:oob; the latter explicitly supports both message and presence. Iris exposes only the message profile, and does not automatically advertise jabber:x:oob. The host can advertise only what it supports. Reviewed source: `types.cpp`, `tests/message/simsfallback.cpp`.
 
 ### [XEP-0068](https://xmpp.org/extensions/xep-0068.html) — 1.3.0 — partial
 
-Standardized FORM_TYPE and field-name/value representation. Missing validation of repeated or malformed FORM_TYPE fields before interpreting a form.
+Standardized FORM_TYPE and field-name/value representation; duplicate fields and conflicting hidden FORM_TYPE values are detected. A typeless FORM_TYPE in a submit form is treated as an ordinary field instead of a context indicator.
 
-**Evidence / follow-up:** xmpp_xdata.cpp setFields/fromXml/toXml, registrarType(), findField(). Parser retains the first value of a hidden FORM_TYPE but does not reject duplicate FORM_TYPE fields or multiple conflicting values. Caller selects the actual registered form schema. This is a library validation gap, not a missing registry of every application field.
+**Evidence / follow-up:** XEP-0068 section 5 explicitly requires treating FORM_TYPE as a context indicator in submit forms even when the type attribute is omitted. The remaining issue is in XData's own standardized-form handling. Reviewed source: `xmpp_xdata.cpp`, `tests/jingle/ownresourcecaps.cpp`.
 
 ### [XEP-0077](https://xmpp.org/extensions/xep-0077.html) — 2.4 — partial
 
-Account registration, legacy and XData form submission, password change, removal and registered flag. No typed registration stream-feature detection or out-of-band registration redirect parsing.
+Account registration, legacy and XData submission, password change and removal are supported. Registration redirects encoded in jabber:x:oob are not exposed; optional stream-feature detection is absent.
 
-**Evidence / follow-up:** xmpp_tasks.cpp JT_Register/JT_UnRegister support standard operations, legacy key, XData and embedded BoB. JT_Register::take has no jabber:x:oob branch; stream feature parsing in protocol.cpp has no registration feature branch. Generic raw feature/XML handling is not a dedicated registration helper.
+**Evidence / follow-up:** XEP-0077 sections 10–11 require the applicable processing of namespace combinations, including presenting a redirect URL with instructions when the receiving implementation understands OOB. JT_Register::take drops the OOB URL even though Iris supports message OOB. This integration gap belongs to registration, not XEP-0066. Stream-feature advertisement is optional and is not a reason for partial. Reviewed source: `xmpp_tasks.cpp`, `protocol.cpp`.
 
 ### [XEP-0078](https://xmpp.org/extensions/xep-0078.html) — 2.5 — deprecated
 
@@ -169,9 +169,9 @@ Software version queries and replies with application-provided name, version and
 
 ### [XEP-0115](https://xmpp.org/extensions/xep-0115.html) — 1.6.0 — partial
 
-Capabilities advertisement, discovery, verification and shared cache implemented. Duplicate wire features, duplicate identities and conflicting FORM_TYPE values are rejected; outgoing identity language uses xml:lang with legacy read compatibility.
+Capabilities advertisement, discovery, verification and shared cache; duplicate features/identities, conflicting FORM_TYPE and identity xml:lang are handled. UTF-16 sorting can differ from required UTF-8 octet ordering for supplementary characters (#238).
 
-**Evidence / follow-up:** xmpp_discoitem.cpp and xmpp_caps.cpp; tests/jingle/ownresourcecaps.cpp includes official simple and extended vectors, invalid forms and duplicate cases. Live stanza-prosody checks language and node handling. Review remaining collation/form edge cases before claiming full verification coverage.
+**Evidence / follow-up:** XEP-0115 verification string construction requires i;octet collation; Qt UTF-16 code-unit ordering is not equivalent for supplementary characters. See issue #238; xml:lang itself is not the identified defect. Reviewed source: `xmpp_discoitem.cpp`, `xmpp_caps.cpp`, `tests/jingle/ownresourcecaps.cpp`.
 
 ### [XEP-0128](https://xmpp.org/extensions/xep-0128.html) — 1.0.1 — complete
 
@@ -185,17 +185,17 @@ Legacy zlib stream-compression negotiation and codec retained; XEP is obsolete a
 
 **Evidence / follow-up:** xmpp-core/protocol.cpp compression feature/negotiation, stream.cpp, compressionhandler.cpp and zlib compressor/decompressor. Zlib is the mandatory algorithm; optional algorithms not required. Legacy status does not mean removed.
 
-### [XEP-0198](https://xmpp.org/extensions/xep-0198.html) — 1.6.3 — partial
+### [XEP-0198](https://xmpp.org/extensions/xep-0198.html) — 1.6.3 — complete
 
-SM v3 enable/ack/resume, queue, replay and resumption location implemented. Acknowledgements are range-checked modulo 2^32 before queue mutation; rejected enable continues without SM and failed resume accounts for optional h. SASL2/BIND2 inline SM and resumption lifetime policy remain outside the current implementation.
+SM v3 enable/ack/resume, queue, replay and resumption location; acknowledgement ranges, failed-resume h and rejected enable are handled. Optional server max tracking and inline SASL2/BIND2 are absent; checking echoed previd would be defensive validation.
 
-**Evidence / follow-up:** xmpp-core/sm.cpp, protocol.cpp and stream.cpp; deterministic queue and protocol negotiation tests in tests/jingle/coreprotocolerrors.cpp. Preserve host reconnect policy; live resume and resumption lifetime still need validation. Inline SM depends on SASL2/BIND2.
+**Evidence / follow-up:** XEP-0198 sections 3–6 require the server, not the client, to include the former ID in resumed; client handling uses h to replay unhandled stanzas. Tracking max is optional and inline SASL2/BIND2 applies only when those profiles are used. CoreProtocol does not verify echoed previd; this is a hardening opportunity, not an explicit receiver MUST in this revision. Reviewed source: `xmpp-core/sm.cpp`, `protocol.cpp`, `stream.cpp`, `tests/jingle/coreprotocolerrors.cpp`, `tests/integration/stanza-prosody/smreconnect.cpp`.
 
-### [XEP-0199](https://xmpp.org/extensions/xep-0199.html) — 2.0.1 — partial
+### [XEP-0199](https://xmpp.org/extensions/xep-0199.html) — 2.0.1 — complete
 
-Incoming ping responder and advertised support. No reusable outgoing XMPP ping task found; whitespace keepalive and SM acknowledgements are not XEP-0199 pings.
+Incoming XMPP ping responder and service-discovery feature advertisement. Application-initiated ping scheduling and a dedicated outgoing request convenience task are not provided.
 
-**Evidence / follow-up:** xmpp_tasks.cpp JT_PongServer::take and client.cpp feature advertisement. Repository search for urn:xmpp:ping returned these two production references only. Application can construct an IQ manually; add a reusable request task with result/error handling. Peer selection and ping schedule remain caller-owned.
+**Evidence / follow-up:** XEP-0199 sections 2–4 require a supporting recipient to return an IQ result (or service-unavailable when appropriate) and advertise support. JT_PongServer and Client's ping feature implement the responder role. The XEP does not require a client to initiate pings periodically or define an outgoing helper API. Reviewed source: `xmpp_tasks.cpp`, `client.cpp`.
 
 ### [XEP-0202](https://xmpp.org/extensions/xep-0202.html) — 2.0 — complete
 
@@ -203,11 +203,11 @@ Entity Time request and response, UTC and timezone-offset conversion.
 
 **Evidence / follow-up:** xmpp_tasks.cpp JT_EntityTime::get/take and JT_ServInfo::take; client.cpp advertises urn:xmpp:time. Corrects erroneous prior mapping to XEP-0319 (Last User Interaction in Presence).
 
-### [XEP-0203](https://xmpp.org/extensions/xep-0203.html) — 2.0 — partial
+### [XEP-0203](https://xmpp.org/extensions/xep-0203.html) — 2.0 — complete
 
-Modern delay timestamps in message/presence and forwarding; legacy timestamp compatibility. No complete typed delayed-delivery metadata preserving optional sender and reason.
+Modern delayed-delivery UTC timestamps in message/presence and forwarding; historical timestamp compatibility. Optional sender and human-readable reason are not preserved in the typed model.
 
-**Evidence / follow-up:** types.cpp Message timestamp serializer emits stamp only and legacy delay, xmpp_tasks.cpp presence timestamps, xmpp_forwarding.cpp forwarded timestamps. Caller owns display and trust policy; an independent metadata object could preserve from and reason where present. Timestamp use itself is implemented.
+**Evidence / follow-up:** XEP-0203 section 2 requires stamp in UTC, which the outgoing serializer emits; from and reason are optional and the recipient is not required to display or retain them. A consumer extension with additional timestamp requirements is responsible for satisfying them. Reviewed source: `types.cpp`, `xmpp_tasks.cpp`, `xmpp_forwarding.cpp`.
 
 ### [XEP-0221](https://xmpp.org/extensions/xep-0221.html) — 1.0 — complete
 
@@ -239,9 +239,9 @@ Reference revisions are the published XSF documents linked below, checked 2026-1
 
 ### [XEP-0045](https://xmpp.org/extensions/xep-0045.html) — 1.35.6 — partial
 
-Room discovery, join/leave, password/history requests, nickname/status changes, presence reconciliation, mediated invitations and declines, role/affiliation/status metadata and encrypted echo handling. Missing generic room administration/owner IQ tasks (configuration, role/affiliation management and destruction), and direct-invitation fields tracked under XEP-0249.
+Regular occupant workflow, discovery, join/leave, mediated invitations, history and role/affiliation metadata are supported. Room admin/owner workflows (configuration, listing/managing affiliations and roles, destruction) are not covered by reusable MUC tasks.
 
-**Evidence / follow-up:** Client::groupChat* and MucManager lifecycle; JT_Presence and JT_PushPresence in xmpp_tasks.cpp; Message/MUCInvite/MUCDecline/MUCItem/MUCDestroy in types.cpp; generic disco and XData APIs. No muc#admin or muc#owner IQ task in inspected Iris client facade/tasks. Application chooses room settings, permissions and presentation; the missing request/response codecs are reusable protocol functionality, not UI. Audit revision 1.35.6; do not confuse service obligations with client requirements.
+**Evidence / follow-up:** XEP-0045 distinguishes occupant, moderator, administrator and owner operations. Basic occupant support is not the missing part; admin and owner IQ exchanges are actual additional client roles (sections 9–11). Direct invitations belong to XEP-0249. Other protocols requiring affiliation queries must perform them in their own workflow. Reviewed source: `xmpp_tasks.cpp`, `types.cpp`.
 
 ### [XEP-0048](https://xmpp.org/extensions/xep-0048.html) — 1.2 — deprecated
 
@@ -263,15 +263,15 @@ Generic RSM client helper for count-only, first/last, forward/backward and index
 
 ### [XEP-0060](https://xmpp.org/extensions/xep-0060.html) — 1.30.0 — partial
 
-Item retrieval, publish with options, retract, node creation/configuration and notifications. Missing reusable subscribe/unsubscribe, subscription/affiliation listing and management, node deletion/purge and authorization workflows, generic RSM item paging and typed publisher metadata.
+PubSub retrieval, publishing, retracting, node creation/configuration and notifications are supported. Explicit subscriber and owner workflows (subscriptions, affiliations, authorization, node purge/deletion) are not covered; optional RSM paging and publisher metadata are additional limitations.
 
-**Evidence / follow-up:** xmpp_pubsub.h/.cpp lists PubSubItemsTask, PublishTask, RetractTask, CreateTask, ConfigureTask, NodeConfigTask. PubSubItem retains ID and payload only; PubSubEvent preserves raw event XML, including subscription/configuration/collection forms. Generic disco supports discovering nodes. Do not require server-side PubSub implementation. Distinguish optional service features from client-side APIs that are not available. Add operations when consumers need them, sharing the existing Task and XData infrastructure.
+**Evidence / follow-up:** XEP-0060 defines subscriber, publisher and owner use cases, not merely PEP event delivery. Missing subscriber and owner workflows delimit the implemented roles. Support for XEP-0059 itself is separate; optional paging in PubSub does not determine XEP-0059 status. Reviewed source: `xmpp_pubsub.h/.cpp`.
 
 ### [XEP-0153](https://xmpp.org/extensions/xep-0153.html) — 1.1.1 — partial
 
-vCard photo retrieval and SHA-1 hash helpers, presence hash/no-avatar indication. Cannot distinguish an absent update extension from the empty update extension (hash unknown/not ready); no explicit reset-only presence API.
+vCard photo retrieval, SHA-1 and presence hash/no-avatar indication. The absent update extension and an empty update extension (hash not ready) cannot be distinguished or emitted as distinct states.
 
-**Evidence / follow-up:** JT_Presence::pres and JT_PushPresence in xmpp_tasks.cpp, Status::photoHash in types.cpp, JT_VCard and Hash. Outgoing optional hash produces an update with photo; nullopt omits the extension. Incoming empty x without photo and absent x both leave the optional unset. XEP distinguishes these states for multi-resource synchronization. Caller owns cache and image restrictions; adding a tri-state announcement model would cover the missing wire state.
+**Evidence / follow-up:** XEP-0153 section 4 requires an empty update element while the client is not ready, an empty photo when no avatar exists, and special handling when another resource lacks the extension. The status model collapses two protocol states needed for this behavior. Reviewed source: `xmpp_tasks.cpp`, `types.cpp`.
 
 ### [XEP-0163](https://xmpp.org/extensions/xep-0163.html) — 1.2.2 — complete
 
@@ -293,9 +293,9 @@ Generic publish-options, node configuration, retrieval and event handling suppor
 
 ### [XEP-0249](https://xmpp.org/extensions/xep-0249.html) — 1.2 — partial
 
-Direct invitation room JID is parsed and serialized. Optional password, reason, continue and thread attributes have no direct invitation model and are lost.
+Direct invitation room JID is parsed and serialized. Optional supplied password, reason, continue and thread attributes are discarded, including the credential needed to honor an invitation to a protected room.
 
-**Evidence / follow-up:** types.cpp Message::invite stores only the jid attribute of jabber:x:conference in both directions. Mediated MUCInvite/mucPassword are separate representations and do not cover these direct invitation attributes. Add a typed direct invitation model; acceptance/decline and joining remain caller policy.
+**Evidence / follow-up:** XEP-0249 section 2 makes these attributes optional on the wire but specifies joining the room when the invitation is accepted. Dropping a supplied password prevents this workflow for a protected room. The direct invitation codec belongs here; the mediated invitation and room join protocol belong to XEP-0045. Reviewed source: `types.cpp`.
 
 ### [XEP-0280](https://xmpp.org/extensions/xep-0280.html) — 1.0.1 — complete
 
@@ -311,15 +311,15 @@ vCard4 XML value model, serialization, legacy conversion and generic PEP publica
 
 ### [XEP-0297](https://xmpp.org/extensions/xep-0297.html) — 1.0 — partial
 
-Forwarding codec and dispatch for messages with timestamps; no typed forwarding of IQ or presence stanzas.
+Forwarding codec and dispatch for message stanzas with timestamps. The generic forwarding format cannot represent forwarded IQ or presence via the typed API.
 
-**Evidence / follow-up:** xmpp_forwarding.h/.cpp Forwarding stores Message and QDateTime, fromXml only handles message/delay, toXml uses Message::toStanza. XEP schema allows all three stanza kinds. Generic Stanza is available but no generic forwarded-stanza representation; delay sender/reason limitations tracked under XEP-0203.
+**Evidence / follow-up:** XEP-0297 defines generic forwarding of XML stanzas, including IQ/presence, not just MAM/carbon messages. The typed Forwarding object discards the other stanza classes. A consumer such as MAM only requires messages; its coverage must be assessed under that consumer XEP. Reviewed source: `xmpp_forwarding.h/.cpp`.
 
-### [XEP-0313](https://xmpp.org/extensions/xep-0313.html) — 1.1.3 — partial
+### [XEP-0313](https://xmpp.org/extensions/xep-0313.html) — 1.1.3 — complete
 
-MAM v2 archive queries, date/JID/ID bounds, RSM paging, flipped pages, include-groupchat, stable/complete metadata and full-text extension. Missing explicit ids-list queries and archive start/end metadata task; archive query-form discovery not exposed.
+MAM v2 client archive queries, JID/date/ID bounds, RSM paging, flipped pages, include-groupchat, stable/complete metadata and full-text extension. Optional client ids-list, archive start/end metadata and query-form discovery are not exposed.
 
-**Evidence / follow-up:** xmpp_mamtask.h/.cpp MAMTask::get/getAtIndex/getBeforePage/getAfterPage, archive feature gating, resultReceived, stable/complete handling, xmpp_mammanager.cpp. before-id/after-id and RSM cursor filters are not equivalent to ids selection. XEP-0313 section 7 includes ids and metadata in extended support. Preferences belong to XEP-0441, not this revision; no deficiency assigned here for preferences. Storage, merging and local history remain application concerns.
+**Evidence / follow-up:** XEP-0313 sections 3–4 and 7 distinguish mandatory RSM support for both roles from optional client filter and extended metadata use. MAMTask gates extended fields/flip-page on the advertised feature and supports baseline RSM fallback. Archive hosting is a server role; MAM preferences belong to XEP-0441. Reviewed source: `xmpp_mamtask.h/.cpp`, `xmpp_mammanager.cpp`.
 
 ### [XEP-0359](https://xmpp.org/extensions/xep-0359.html) — 0.7.0 — complete
 
@@ -329,9 +329,9 @@ Origin IDs and multiple assigning-entity stanza IDs, per-issuer lookup, invalid/
 
 ### [XEP-0402](https://xmpp.org/extensions/xep-0402.html) — 1.2.0 — partial
 
-Native item codec, opaque extensions, PEP fetch/publish/retract, push reconciliation and Private XML fallback. Native manager requires #compat and publish-options, excluding native-only servers and servers requiring explicit private node configuration; no compat-pep backend selection.
+Native bookmark XML, extensions, PEP fetch/publish/retract, push reconciliation and Private XML fallback. Native manager requires optional #compat and publish-options, excluding valid native-only servers and servers requiring explicit private-node configuration.
 
-**Evidence / follow-up:** xmpp_bookmarks.cpp NativeBookmark codec/options; xmpp_bookmarkmanager.cpp nativeCandidate() requires server hasPEP, account #compat and publish-options. XEP-0402 sections 5.3/6 make #compat an optional server unification feature, not a prerequisite to native bookmarks. Section 8 permits configuring the node before use when publish-options is absent. Generic PubSub config APIs already exist. Preserve deliberate legacy migration safety; document current restricted manager and consider explicit native-only policy rather than blindly changing fallback. Autojoin/UI are not gaps.
+**Evidence / follow-up:** XEP-0402 sections 7–8 make #compat optional server-side unification and describe configuring a node first if publish-options is unavailable. BookmarksManager::nativeCandidate applies both as mandatory gates even though PubSub config exists. This is the XEP-0402 workflow's use of XEP-0060, not a deficiency in the latter's configuration support. Reviewed source: `xmpp_bookmarks.cpp`, `xmpp_bookmarkmanager.cpp`.
 
 ### [XEP-0421](https://xmpp.org/extensions/xep-0421.html) — 1.0.1 — complete
 
@@ -376,15 +376,15 @@ hash and hash-used XML codec, algorithm identifiers, disco advertisement, peer a
 
 ### [XEP-0380](https://xmpp.org/extensions/xep-0380.html) — 0.4.0 — partial
 
-EME markers for OMEMO and legacy OpenPGP and incoming encryption metadata. Generic Task helper recognizes OMEMO 1/2 and preserves optional nonempty names for unknown methods. No common outbound codec or default EME feature advertisement.
+EME markers for OMEMO and legacy OpenPGP and incoming encryption metadata, including OMEMO 1/2 and names for unknown methods. No baseline EME feature advertisement from Iris despite its built-in marker emitters.
 
-**Evidence / follow-up:** xmpp_task.cpp, xmpp_forwarding.cpp, types.cpp, xmpp_omemo.cpp and mucmanager.cpp. tests/message/bobeme.cpp checks method labels. No cryptographic behavior changed.
+**Evidence / follow-up:** XEP-0380 section 4 mandates announcing urn:xmpp:eme:0 when supported. Existing emitters and Task decoding provide basic interoperability; a common outbound helper is convenience, not a normative requirement. Client's base features do not include EME; an application can supply the feature but library emitters do not ensure it. Failure-report display is host-owned. Reviewed source: `xmpp_task.cpp`, `xmpp_forwarding.cpp`, `types.cpp`, `xmpp_omemo.cpp`, `mucmanager.cpp`, `tests/message/bobeme.cpp`.
 
 ### [XEP-0384](https://xmpp.org/extensions/xep-0384.html) — 0.9.1 — partial
 
-OMEMO 2 (0.9.1 wire profile with signed device labels) and historical legacy 0.3.0 (eu.siacs.conversations.axolotl) for 1:1 chats and key transport. OMEMO 2 supports SCE and MUC encryption, PEP lifecycle, recovery, archive/carbon integration and trust/storage APIs. Missing typed opt-out signaling/notification and automatic signed prekey rotation. MUC member/admin/owner lists must be supplied by the host; Iris lacks the reusable affiliation query tasks (XEP-0045). No OMEMO 1 profile claimed.
+OMEMO 2 (0.9.1 wire profile with signed device labels) and historical legacy 0.3.0 (eu.siacs.conversations.axolotl). OMEMO 2 supports SCE, MUC encryption with host-supplied member/admin/owner lists, PEP lifecycle, recovery, archive/carbon integration and trust/storage. Incoming opt-out notification and mandatory confirmation gate are absent; automatic signed prekey rotation is not implemented. No OMEMO 1 profile claimed.
 
-**Evidence / follow-up:** Published XEP-0384 0.9.1, dated 2026-04-06, and archived 0.3.0, dated 2018-07-31 (https://xmpp.org/extensions/attic/xep-0384-0.3.0.html). See docs/omemo.md, xmpp_omemo.h/.cpp, xmpp_omemostorage.h/.cpp, encryption trust/session framework, MucManager, tests/message OMEMO and Jingle integration. Modern code signs/verifies labels (0.9.0), uses positive device/key IDs and separate device/bundle PEP nodes, supports prekey replenishment, key exchange acknowledgements and heartbeat, manual recovery and trust decisions via host. Section 4.2 recommends periodic signed-prekey rotation and delayed retirement: ensureSignedPreKey returns immediately while the latest key exists; no age-based rotation found. Section 5.7 opt-out is an encrypted SCE extension; generic SCE can carry it but no typed codec/event or dedicated transition helper found. The host must own consent and plaintext policy, not Iris UI. Section 5.8 requires affiliation lists including offline members; the encryption engine accepts real recipient JIDs rather than inferring from online presence, which is appropriate, but generic affiliation-list tasks are missing in the library. Legacy profile uses the original namespace, per-device bundle node, historical payload and key-only packets; separate modern and legacy sessions, shared identity/trust infrastructure. No legacy MUC or OMEMO 1 namespace support is claimed. Optional IRIS_ENABLE_OMEMO requires libomemo-c/QCA; provider availability is not an implementation gap. Legacy 0.3.0 is recorded in the note rather than duplicating a single XEP URI in the inventory. This static review is not an independent crypto or interoperability certification.
+**Evidence / follow-up:** XEP-0384 opt-out handling requires blocking outgoing messages until plaintext switch has been confirmed. No typed opt-out or gate found. MUC recipients must comprise all three affiliation lists; the OMEMO caller supplies them, and must perform XEP-0045 queries on joining. The lack of reusable MUC admin/owner queries is recorded under XEP-0045; failure to use available queries or track recipients in an OMEMO consumer belongs to XEP-0384. Do not infer cryptographic certification. Reviewed source: `docs/omemo.md`, `xmpp_omemo.h/.cpp`, `xmpp_omemostorage.h/.cpp`.
 
 ### [XEP-0391](https://xmpp.org/extensions/xep-0391.html) — 0.1.2 — complete
 
@@ -398,11 +398,11 @@ Published legacy OMEMO key-transport mapping with AES-128-GCM and discovery, whe
 
 **Evidence / follow-up:** XEP-0396 sections 2–5 specify the historical OMEMO key-only message and cipher limitation. jingle-jet-omemo.cpp JetOmemo::encryptSecret/decryptSecret and OmemoEncryption::encryptElement/decryptElement; docs/jingle-e2e.md and docs/xsf-proposals/xep-0396-jet-omemo2.md. Code distinguishes legacy 16-byte transport key and modern 32-byte key. Note the common discovery feature is advertised when either mapping is available; a modern-only runtime therefore does not necessarily implement the legacy mapping. Consider distinct discovery of the experimental mapping as standards work progresses; no assertion that the XSF has adopted the proposal.
 
-### [XEP-0414](https://xmpp.org/extensions/xep-0414.html) — 0.4.0 — partial
+### [XEP-0414](https://xmpp.org/extensions/xep-0414.html) — 0.4.0 — complete
 
-All mandatory SHA-256, SHA3-256 and BLAKE2b-512 algorithms and all recommended optional modern algorithms are available via Hash. Legacy SHA-1 remains for compatibility; generic fastestHash prioritizes speed and can select SHA-1 before modern SHA-2/SHA-3 algorithms. No distinct security-preferred hash selector.
+Hash provides all mandatory SHA-256, SHA3-256 and BLAKE2b-512 and the recommended modern algorithms. Legacy SHA-1 is retained for historical protocols; callers select algorithms according to the consuming specification and security use case.
 
-**Evidence / follow-up:** XEP-0414 section 5 and use-case guidance on selecting hashes for verification. xmpp_hash.h/.cpp implements all required algorithms and advertises supported names; Hash::fastestHash follows hashTypes order and is not a security ranking. Existing XEPs requiring SHA-1 retain their historical behavior. A security-preferred selection helper would make the recommendation reusable without changing performance-specific selection. The informational XEP is relevant to Iris and was absent from the initial inventory.
+**Evidence / follow-up:** XEP-0414 section 5 specifies implementation recommendations for algorithms, not a required selector API. Hash::fastestHash is a speed selector; it does not claim to select secure hashes. An extension choosing an unsuitable algorithm contrary to applicable requirements must be assessed in that extension. Reviewed source: `xmpp_hash.h/.cpp`.
 
 ### [XEP-0420](https://xmpp.org/extensions/xep-0420.html) — 0.5.0 — complete
 
@@ -433,29 +433,29 @@ Direct and proxied SOCKS5 bytestream negotiation, proxy discovery/activation tas
 
 **Evidence / follow-up:** s5b.cpp S5BConnection, S5BManager, JT_S5B and proxy connector; modes Stream/Datagram, proxy activation and incoming/outgoing connections. The client can choose proxy configuration and bind addresses. Operating a third-party public proxy service is outside Iris scope. Verify external interoperability separately.
 
-### [XEP-0166](https://xmpp.org/extensions/xep-0166.html) — 1.1.2 — partial
+### [XEP-0166](https://xmpp.org/extensions/xep-0166.html) — 1.1.2 — complete
 
-Generic Jingle session and content state machines, application/transport registry, session/content/transport negotiation, error and tie-break handling. Generic security-info action dispatch is not implemented.
+Jingle core session/content state machines, application/transport registry, negotiation, information messages, errors and tie-break handling. Optional security-info payload dispatch is not implemented; unsupported actions return feature-not-implemented.
 
-**Evidence / follow-up:** jingle-session.cpp handles SessionInitiate/Accept/Terminate/Info, ContentAdd/Accept/Modify/Reject/Remove, DescriptionInfo and TransportInfo/Replace/Accept/Reject, with staged updates, per-content identity and tie-break transactions. The Action::SecurityInfo branch breaks without dispatch; docs/jingle.md also notes populateOutgoing hook is not invoked by core. XEP-0166 defines security-info as an extensibility action; current DTLS/JET profiles carry their security signaling elsewhere, so their support does not prove generic security-info support. Host chooses recipient, consent and providers.
+**Evidence / follow-up:** XEP-0166 section 7.2.7 and the security discussion define security-info for security methods that need it, not a mandatory independent security handshake. Session::updateFromXml returns feature-not-implemented for this unsupported action. DTLS/JET have independent security signaling; a particular security method requiring security-info must be assessed in its own XEP. Reviewed source: `jingle-session.cpp`, `docs/jingle.md`.
 
-### [XEP-0167](https://xmpp.org/extensions/xep-0167.html) — 1.2.3 — partial
+### [XEP-0167](https://xmpp.org/extensions/xep-0167.html) — 1.2.3 — complete
 
-RTP audio/video descriptions, initial offer/answer, payload negotiation, direction changes, advisory description-info, session-info notifications and packet/media-provider interfaces. No complete dynamic codec/track renegotiation or generic SDES-SRTP negotiation; active RTP transport replacement is restricted.
+RTP audio/video description and initial offer/answer, payload negotiation, direction changes, advisory description-info, session-info and packet/media-provider interfaces. DTLS-SRTP is integrated; optional SDES-SRTP and dynamic codec/track renegotiation are not implemented.
 
-**Evidence / follow-up:** jingle-rtp-description.h/.cpp, jingle-rtp-negotiation.cpp, jingle-rtp.cpp, jingle-rtp-info.*, jingle-rtp-directions.*, docs/jingle-rtp-design.md. Pad handles ringing/active/hold/unhold/mute/unmute; incoming direction updates use negotiated senders. Backend supplies codec/device and RTP/SRTP behavior, including RFC4733 DTMF if supported; that alone does not make Iris partial. However, description-info is advisory and cannot fully renegotiate codecs; the current secure packet path requires authenticated RTP mux and does not expose a general SDES crypto offer/answer API. XEP-0167 sections 7–9. RTP replacement is explicitly disabled from Connecting onward. Separate missing signaling from backend capabilities.
+**Evidence / follow-up:** XEP-0167 section 9 explicitly makes description-info advisory; it is not a requirement for arbitrary live codec/track replacement. Section 7 offers SDES-SRTP and alternative responses to SDES offers, not mandatory support of SDES credentials. Iris uses DTLS-SRTP; transport restart/replacement restrictions belong to transport/session negotiation rather than RTP description coverage. This does not claim interoperability with SDES-only peers. No claim is made that every possible SDP/SRTP interoperability profile is supported. Reviewed source: `jingle-rtp-description.h/.cpp`, `jingle-rtp-negotiation.cpp`, `jingle-rtp.cpp`, `docs/jingle-rtp-design.md`.
 
 ### [XEP-0176](https://xmpp.org/extensions/xep-0176.html) — 1.1.1 — partial
 
-Standard ice-udp:1 wire codec and shared ICE agent for UDP candidates, STUN/TURN connectivity, nomination and transport-info updates. Full active-session ICE restart/recovery is not established; active RTP replacement is restricted.
+Standard ice-udp:1 wire codec, UDP ICE, STUN/TURN, nomination and trickle updates. Full handling of peer-initiated ICE restart during an established session is not established.
 
-**Evidence / follow-up:** jingle-ice-udp.h/.cpp UdpTransportCodec, conversion to internal ice:0, jingle-ice.cpp and existing ICE agent. Candidate and remote-candidate fields, credentials, generation and transport-info are represented. XEP-0176 section 5.9 describes restart with new generation and credentials. docs/jingle-rtp-design.md explicitly restricts active RTP transport replacement and group restart; no complete independent in-place ICE restart workflow was established in inspected code. Avoid equating a new transport generation with in-place restart. Raw UDP fallback is a separate XEP-0177 and not required for baseline support.
+**Evidence / follow-up:** XEP-0176 section 5.9 allows either peer to restart an established ICE negotiation with new generation and credentials; initiation is optional, but the peer can send that valid exchange. No complete in-place restart workflow was established. Active RTP media constraints alone are not proof of a core ICE codec defect. This is a static review finding, not a reproduced restart regression. Reviewed source: `jingle-ice-udp.h/.cpp`, `jingle-ice.cpp`, `docs/jingle-rtp-design.md`.
 
 ### [XEP-0215](https://xmpp.org/extensions/xep-0215.html) — 1.0.0 — partial
 
-Extdisco v2 service and credential queries, type filtering, service cache and push parsing. Trusted server pushes are independently processed and acknowledged, credential replies may omit port and expiry keeps timezone/precision.
+Extdisco v2 service and credential queries, cache, type filtering, trusted pushes and IQ acknowledgements. Credential replies can omit port; ordinary service descriptions without the recommended but non-mandatory port are discarded.
 
-**Evidence / follow-up:** xmpp_externalservicediscovery.cpp and tests/jingle/extdiscoaddress.cpp, #228. Existing normal service port and cache policy preserved; live STUN/TURN discovery still needs external validation.
+**Evidence / follow-up:** XEP-0215 section 2 lists port as recommended rather than required. ExternalService::fromXml rejects a valid service notification/list entry when it omits port (credentials fixed in #228). This is not a request to invent a default port or to require optional fields; keep the advertised service representable. Expiry handling is separate from XEP-0082. Reviewed source: `xmpp_externalservicediscovery.cpp`, `tests/jingle/extdiscoaddress.cpp`.
 
 ### [XEP-0234](https://xmpp.org/extensions/xep-0234.html) — 0.19.1 — complete
 
@@ -477,9 +477,9 @@ Jingle IBB sid/block-size negotiation, manager-scoped connections and incoming s
 
 ### [XEP-0284](https://xmpp.org/extensions/xep-0284.html) — 0.1.4 — partial
 
-One-to-one shared XML editing with Jingle host negotiation, document snapshots, record edits, ordering/conflict resolution and permissions. Multi-party session joining/host coordination is not implemented.
+One-to-one shared XML editing with Jingle negotiation, snapshots, record edits, ordering/conflict resolution and permissions. Multi-user joining and host coordination are not covered.
 
-**Evidence / follow-up:** jingle-sxe.cpp SXE::Transport and Application, Document API, state-offer and document-begin/end snapshot handling; docs/jingle.md and docs/jingle-sxe.md describe the one-to-one limit. XEP-0284 defines multi-endpoint collaboration; generalized session membership/host coordination is missing at the library boundary. SVG whiteboard rendering belongs to the host; the SVG Jingle description and OMEMO transport protection are extension profiles, not claims of standard XEP-0284 features.
+**Evidence / follow-up:** XEP-0284 defines distinct one-to-one and multi-user procedures; its state exchange requires offers from host and inviter in a multi-user session. Iris implements the first profile but not the latter; no claim of multi-user SXE. Reviewed source: `jingle-sxe.cpp`, `docs/jingle.md`, `docs/jingle-sxe.md`.
 
 ### [XEP-0293](https://xmpp.org/extensions/xep-0293.html) — 1.0.2 — complete
 
@@ -511,17 +511,17 @@ Source-specific SSRC attributes, source parameters and SSRC grouping XML models;
 
 **Evidence / follow-up:** jingle-rtp-description.h/.cpp Source, SourceGroup, source/group parser and serializer, duplicate-source validation. XEP-0339 is a signaling mapping, not a dynamic source-add protocol or RTP mixer. Backend supplies source generation and packet behavior.
 
-### [XEP-0343](https://xmpp.org/extensions/xep-0343.html) — 0.3.1 — partial
+### [XEP-0343](https://xmpp.org/extensions/xep-0343.html) — 0.3.1 — complete
 
-DTLS/SCTP mapping and in-band WebRTC DataChannel association, reliable ordered channel creation and lifecycle. Explicit channel serialization now uses the same namespace as parsing; sctpmap streams and requested reliability configuration remain incomplete.
+DTLS/SCTP map and in-band WebRTC DataChannel association, reliable ordered channel creation/lifecycle. Explicit channel XML round-trips negotiated/ordered flags; optional out-of-band channel establishment and alternative reliability settings are not wired end-to-end.
 
-**Evidence / follow-up:** jingle-sctp.cpp MapElement and ChannelElement; tests/jingle/sctplifecycle.cpp adds namespace/field roundtrip. jingle-ice.cpp addDataChannel still uses reliable ordered deferred channels; optional explicit negotiated/unreliable behavior is separate.
+**Evidence / follow-up:** XEP-0343 the negotiation and channel-signaling sections allows in-band WebRTC Data Channel Protocol negotiation, with no explicit channel element needed unless a particular use requires it. SCTP map streams and explicit negotiated/unreliable channels are optional. #229 fixed explicit-channel XML namespace; the working in-band profile is not incomplete merely because optional parameters are absent. Reviewed source: `jingle-sctp.cpp`, `tests/jingle/sctplifecycle.cpp`, `jingle-ice.cpp`.
 
 ### [XEP-0353](https://xmpp.org/extensions/xep-0353.html) — 0.8.0 — partial
 
-JMI:0 propose/ringing/proceed/reject/retract/finish codec, typed application description callbacks, reason, tie-break and migration extensions. Missing reusable JMI proposal lifecycle/tie-break coordinator and outgoing message helper enforcing chat/store and response routing.
+JMI:0 propose/ringing/proceed/reject/retract/finish, descriptions, reasons, tie-break and migration codecs. Outgoing JMI serialization does not enforce chat/store; required proposal collision resolution is not implemented in a shared workflow.
 
-**Evidence / follow-up:** xmpp_jinglemessage.cpp and types.cpp Message::jingleMessageInitiation, app-manager proposal parser/serializer. All current action elements are represented. XEP-0353 version 0.8.0 (2026-02-19) changes response/finish routing to full JID; Message supports all necessary addressing, and caller must choose recipient. Current Message serializer only appends element; caller must set chat and store explicitly. Generic Message and Carbons/MAM are sufficient for manual composition, but simultaneous proposal resolution and multi-resource lifecycle are reusable protocol state currently left entirely to host. Consent and UI remain host-owned. No claim of a separate automatic manager.
+**Evidence / follow-up:** XEP-0353 the protocol and business rules require type chat and store, define mandatory simultaneous-proposal tie-break handling and require Carbons/MAM for multi-device delivery. Message::toStanza serializes JMI independently of type/store; a host must fulfill those requirements. This is a JMI integration issue, not an incomplete XEP-0334, 0280 or 0313 implementation. Reviewed source: `xmpp_jinglemessage.cpp`, `types.cpp`.
 
 ### [XEP-0358](https://xmpp.org/extensions/xep-0358.html) — 0.4 — complete
 
@@ -531,16 +531,16 @@ Jingle publication and metadata codec, XMPP start URI parser/generator, publicat
 
 ### [XEP-0371](https://xmpp.org/extensions/xep-0371.html) — 0.3.1 — partial
 
-ice:0 transport and UDP candidate negotiation, trickle ICE, DTLS/SCTP integration. ICE-TCP candidate type signaling and connection establishment are not implemented; active-session restart/recovery restrictions remain.
+ice:0 UDP ICE, trickle handling and DTLS/SCTP integration. ICE-TCP is not supported; peer-initiated established-session ICE restart handling is not established.
 
-**Evidence / follow-up:** jingle-ice.cpp candidate parser/serializer has explicit TODO tcptype; candidateToElement never emits tcptype. XEP-0371 expands ICE-UDP with TCP candidates and tcptype active/passive/so (section 5.3). UDP-oriented ICE implementation and standard ice-udp adapter do not establish end-to-end ICE-TCP support. Trickle ICE and UDP path are present. Keep ICE-TCP separate from TURN over TCP/TLS, which is a different relay transport property.
+**Evidence / follow-up:** XEP-0371 sections 5.3 and 5.9 define tcptype and restart exchanges. Optional TCP candidate generation alone is not a reason for partial; jingle-ice.cpp has no tcptype handling and a complete peer restart workflow was not established. TURN over TCP is not ICE-TCP. This is a static review finding, not a reproduced restart regression. Reviewed source: `jingle-ice.cpp`.
 
 ### Additional inventory findings
 
 - Do not list ICE-TCP merely because SOCKS5/TURN can use TCP.
 - Standard XEP-0338 1.1.1 includes the active BUNDLE addition exchange developed for Iris; older design docs referring to an unpublished proposal are stale. Unbundling accepted content is not standardized by this revision.
 - Explicit XEP-0343 channel signaling is separate from working DCEP negotiation. Cover the codec and transport feature propagation with focused tests.
-- The extdisco push acknowledgement, origin scoping, per-push state reset and optional credential port are concrete follow-up issues.
+- Extdisco push acknowledgement, origin scoping, per-push state reset and optional credential port were addressed in #228; ordinary service announcements still require an explicit port.
 - JMI current wire representation is distinct from the application-level consent policy and from reusable protocol coordination; no generic proposal coordinator claimed.
 
 ## Pass 6 — legacy, auxiliary messaging, CAPTCHA, BoB and file sharing
@@ -567,9 +567,9 @@ Message extended addresses including to/cc/bcc, replyto/replyroom/noreply and or
 
 ### [XEP-0070](https://xmpp.org/extensions/xep-0070.html) — 1.0.3 — partial
 
-HTTP authorization confirmation value type and Message request codec (method, URL, transaction ID). No typed IQ confirmation request/response workflow or shared success/denial task.
+HTTP authorization confirmation value type and message codec for method, URL and transaction ID. IQ confirmation requests are not dispatched by a reusable receiver; the confirmation/denial workflow is not implemented for both stanza types.
 
-**Evidence / follow-up:** types.cpp HttpAuthRequest::fromXml/toXml and Message::httpAuthRequest; denyError helper. XEP-0070 section 4.5/4.6 includes both IQ and message flows; generic Task can construct IQ manually, but no dedicated IQ lifecycle was found. Caller obtains user consent and compares the request with the originating HTTP transaction. HTTP server and UI are outside Iris.
+**Evidence / follow-up:** XEP-0070 section 3 requires the client to answer using the stanza type selected by the requesting service (IQ for full JID, message for bare JID). Missing IQ confirmation handling is a concrete receiver-path gap; user consent and HTTP transaction policy are host responsibilities. Reviewed source: `types.cpp`.
 
 ### [XEP-0071](https://xmpp.org/extensions/xep-0071.html) — 1.5.4 — deprecated
 
@@ -577,11 +577,11 @@ XHTML-IM message model, language-specific bodies and wrapper serialization/parsi
 
 **Evidence / follow-up:** types.cpp message XHTML-IM parsing/serialization and HTML value model. XEP-0071 deprecated by XSF in 2018. No claim of complete browser/CSS support, and raw XHTML must be treated as untrusted by rendering application.
 
-### [XEP-0082](https://xmpp.org/extensions/xep-0082.html) — 1.1.1 — partial
+### [XEP-0082](https://xmpp.org/extensions/xep-0082.html) — 1.1.1 — complete
 
-Date/time representations are available through Qt and protocol-specific ISO timestamp handling, including UTC, timezone offsets and fractional seconds. No shared strict XMPP timestamp parser across extensions; some paths discard timezone/precision.
+Qt ISO date/time handling covers seconds, UTC and explicit timezone offsets and supports millisecond fractions. Fractional seconds may be ignored under XEP-0082; extensions with stricter requirements are assessed separately.
 
-**Evidence / follow-up:** types.cpp delayed delivery, xmpp_tasks.cpp Entity Time, xmpp_sce.cpp time affix, xmpp_externalservicediscovery.cpp expires parsing. Qt ISO helpers cover most syntax; extdisco currently truncates expires to 19 characters (see XEP-0215). A shared XEP-0082 helper could consistently enforce timezone requirements while retaining compatibility with older extensions. Do not claim strict conformance of every timestamp field.
+**Evidence / follow-up:** XEP-0082 sections 3.1–3.3 define lexical profiles, not a required shared parser API. DateTime requires a timezone; fractions may be ignored unless an extension specifies otherwise. Qt date/time facilities provide the relevant representation and conversions in Iris; ExtDisco offsets and milliseconds are preserved. A consuming extension that emits or accepts inappropriate timestamp forms must be reviewed under that extension. Reviewed source: `types.cpp`, `xmpp_tasks.cpp`, `xmpp_sce.cpp`, `xmpp_externalservicediscovery.cpp`.
 
 ### [XEP-0085](https://xmpp.org/extensions/xep-0085.html) — 2.1 — complete
 
@@ -615,27 +615,27 @@ Gateway discovery, legacy registration/unregistration and translated JID lookup 
 
 ### [XEP-0104](https://xmpp.org/extensions/xep-0104.html) — 0.3.1 — partial
 
-URL-data target URI and lossless optional HTTP request XML preservation for SFS. No typed auth/auth-param, cookie or header model or reusable conversion into an HTTP request.
+URL-data target URI and lossless HTTP extension XML are preserved. HTTP authentication parameters, cookies and request headers are not interpreted by reusable Iris HTTP-scheme handling.
 
-**Evidence / follow-up:** xmpp_file-sharing.cpp Source::fromXml/toXml and rawElement: copies the subtree into an owning document. Caller can inspect raw XML, but no reusable typed handling of optional request metadata or safe request policy. HTTP client, credential consent and network policy remain host responsibilities.
+**Evidence / follow-up:** XEP-0104 defines the HTTP-scheme metadata itself (sections 3–5), including semantics of cookies and headers. Source::rawElement is a lossless escape hatch, not an implementation of these semantics. Host HTTP/network policy is distinct; any required use of URL-data by a different protocol is assessed in that protocol. Reviewed source: `xmpp_file-sharing.cpp`.
 
 ### [XEP-0144](https://xmpp.org/extensions/xep-0144.html) — 1.1.1 — partial
 
-Roster exchange add/delete/modify items, JID/name/groups and Message codec. No reusable IQ roster exchange task/receiver; mixed-action stanza rules not enforced.
+Roster exchange add/delete/modify items, JID/name/groups and message codec. IQ roster exchange is not handled by a reusable receiver; outgoing mixed-action stanzas are not prevented.
 
-**Evidence / follow-up:** types.cpp RosterExchangeItem::fromXml/toXml and Message::rosterExchangeItems. XEP-0144 section 5 defines both IQ and message transports; current typed handling is message-only. Section 6 disallows mixed actions within one stanza. App decides whether to trust/approve suggested roster changes and applies roster operations; the missing IQ flow is a library protocol gap.
+**Evidence / follow-up:** XEP-0144 sections 3–5 permit IQ or message requests; section 7 explicitly forbids the sender from mixing add/delete/modify in a single stanza. Host controls consent and roster edits; both wire paths and sender rule belong here. Reviewed source: `types.cpp`.
 
 ### [XEP-0158](https://xmpp.org/extensions/xep-0158.html) — 1.0.1 — partial
 
-Incoming CAPTCHA forms, media/BoB support and IQ submission task. Challenge issuer task exists but response validation is unimplemented: CaptchaChallenge::validateResponse always returns Unavailable.
+Incoming CAPTCHA forms, media/BoB and IQ submission are supported. The optional challenger role has an exposed implementation but its response validation is a stub (always Unavailable).
 
-**Evidence / follow-up:** types.cpp CaptchaChallenge::validateResponse sets state Fail and returns Unavailable (TODO); xmpp_tasks.cpp JT_CaptchaChallenger and JT_CaptchaSender, XData/BoB support. The challenger currently calls setSuccess after sending either a success or error response; do not infer that a challenge was actually passed. Client-side form response works; custom challenge generation/validation and optional hashcash challenge handling are not provided as reusable functionality. Rendering and human response collection remain host-owned.
+**Evidence / follow-up:** XEP-0158 sections 3–4 distinguish challenger and challenged sender. Issuing challenges is optional; responder form processing is available. JT_CaptchaChallenger actually exists but CaptchaChallenge::validateResponse never validates the response. Do not claim that implemented role works; optional challenge types and rendering are not independent mandatory gaps. Reviewed source: `types.cpp`, `xmpp_tasks.cpp`.
 
-### [XEP-0174](https://xmpp.org/extensions/xep-0174.html) — 2.0.1 — partial
+### [XEP-0174](https://xmpp.org/extensions/xep-0174.html) — 2.0.1 — complete
 
-JDNS DNS-SD service discovery and advertisement, peer resolution, TCP XML stream and integration with Client. Current transport explicitly supports unauthenticated/plaintext operation only; capability metadata, peer security negotiation and full avatar/discovery integration are incomplete.
+DNS-SD discovery and advertisement, peer resolution, TCP XML streams, close/goodbye and Client integration. Explicitly opt-in unauthenticated/plaintext profile; TLS/SASL, optional avatar/capabilities metadata and multi-link aggregation are not provided.
 
-**Evidence / follow-up:** docs/linklocal.md, LinkLocalStream and link-local service implementation. DNS PTR/SRV/TXT and A/AAAA, normal stanza dispatch, legacy headers and required-TLS rejection documented. XEP-0174 section 13.1 permits explicitly configured plain communication, so absence of TLS alone is not a violation of the mandatory plaintext profile; it remains a significant library limitation. Capability and avatar metadata/discovery are not fully integrated. Caller handles peer visibility, UI and security warning; do not describe unauthenticated link-local peers as verified identities.
+**Evidence / follow-up:** XEP-0174 sections 3–6 and 13.1 allow an explicitly configured unauthenticated/unencrypted channel. LinkLocalService/LinkLocalStream implement the discovery, stream and closure workflow documented in docs/linklocal.md. TXT capability/avatar fields are optional or recommended, not mandatory; the host owns privacy settings, user warning and roster presentation. Do not claim authenticated identities or insecure fallback from a peer requiring TLS. Reviewed source: `docs/linklocal.md`.
 
 ### [XEP-0191](https://xmpp.org/extensions/xep-0191.html) — 1.3 — complete
 
@@ -645,9 +645,9 @@ Blocking list query, block/unblock selected JIDs, unblock all, server-origin pus
 
 ### [XEP-0231](https://xmpp.org/extensions/xep-0231.html) — 1.1 — partial
 
-BoB XML, CID/hash model, payload and max-age, IQ retrieval/serving, configurable cache and file-backed publication. Known-hash content is verified before use/caching; SHA-1 CIDs use historical sha1 with legacy sha-1 accepted. Unknown CID forms remain unsupported.
+BoB data, known-hash CID verification, IQ retrieval/serving, cache and file-backed publication. Historical sha1 CIDs emitted and sha-1 accepted; valid non-hash CIDs and unsupported-algorithm CIDs are rejected.
 
-**Evidence / follow-up:** xmpp_bitsofbinary.cpp and xmpp_tasks.cpp reject invalid payloads and mismatched IQ results; tests/message/bobeme.cpp covers digest and alias compatibility. Unknown-algorithm sender-scoped cache is not implemented; expiry policy belongs to supplied cache.
+**Evidence / follow-up:** XEP-0231 sections 2.4–2.5 recommend hashed CIDs but require only a valid Content-ID; they permit not caching data. Rejecting valid other CIDs is the actual interoperable input gap, not the lack of an optional sender-scoped cache. Reviewed source: `xmpp_bitsofbinary.cpp`, `xmpp_tasks.cpp`, `tests/message/bobeme.cpp`.
 
 ### [XEP-0264](https://xmpp.org/extensions/xep-0264.html) — 0.4.2 — complete
 
@@ -683,7 +683,7 @@ SIMS:1 media-sharing reference, Jingle file metadata and source URI list; Messag
 
 - Added XEP-0070 HTTP confirmation, XEP-0082 date/time profiles, XEP-0100 gateway interaction and XEP-0264 thumbnails, based on production implementation.
 - HTTP Upload 1.2.0 adds optional purposes; baseline messaging upload is complete. Missing profile/ephemeral/permanent support is an extension improvement, not a baseline failure.
-- CAPTCHA challenge validation is an explicit stub; BoB has concrete validation and interoperability defects. These should be tracked as separate implementation work.
+- CAPTCHA challenge validation is an explicit stub. #229 addressed the BoB known-hash validation and SHA-1 CID spelling defects; unsupported hash algorithms and other CID forms remain follow-up work.
 - XEP-0453 section 4.2 confirms the RDF vocabulary (SupportedXep, xep/status/version/since/note); legal status tokens include complete, partial, planned, deprecated, removed and wontfix. Do not invent unsupported status.
 - No implementation claim is inferred from namespace recognition or generic XML APIs alone. Generic operations count as implementation only when the necessary reusable workflow is actually possible.
 
@@ -735,16 +735,36 @@ The initial functional inventory review is complete: **105 entries, 56 complete,
 - Historical introduction versions (`xmpp:since`) remain intentionally absent until supported by commit/tag evidence. The version property identifies the reviewed specification revision; partial does not assert complete conformance.
 - This is a static source/API review, not fresh execution of existing tests, formal conformance certification or an independent cryptographic audit. Published PPA series/architectures and installation smoke testing remain unverified due to restricted network access.
 
+## Release follow-up review (2026-12-20)
+
+Rechecked the 37 partial entries against the released source tags `v1.6.8` (f15ef5d9) and `v1.6.9` (1c08d7e0), comparing the original inventory merge (887acacd, #225) with both tags. #228 and #229 fixed defects originally recorded in this inventory; the protocol fixes are already present in v1.6.7 (01fc5def). #233 changed the roster delimiter workflow but did not add a generic Private XML task. No other protocol changes in the release delta remove the documented missing capabilities.
+
+- Reconciled XEP-0030, 0068, 0082, 0115, 0198, 0215, 0231, 0343 and 0380 with source and the existing regression tests. Relevant test targets: own_resource_caps_test, core_protocol_errors_test, jingle_extdiscoaddress_test, message_bobeme_test, and SCTP lifecycle. No new C++ tests run in this documentation-only pass.
+- The other 28 partial entries (0004, 0045, 0049, 0060, 0066, 0070, 0077, 0104, 0144, 0153, 0158, 0166, 0167, 0174, 0176, 0199, 0203, 0249, 0284, 0297, 0313, 0353, 0371, 0384, 0393, 0402, 0414, 0424) retain the original API/implementation gaps. Checked the prior evidence and relevant source changes; this is not a new exhaustive XEP conformance audit.
+- That release-delta pass retained the previous statuses pending the normative review below; it is superseded by the following status reassessment.
+
+## Normative status review (2026-12-20)
+
+Reassessed all 37 previously partial entries against their own published XEPs and the v1.6.9 source. The updated headings and DOAP describe the implemented library role/profile, not every optional capability of a client or server. In particular, an optional field on the wire does not excuse discarding a valid value if its semantics are necessary to complete the implemented workflow (e.g. a supplied direct-invitation password).
+
+**Updated result: 105 entries, 67 complete, 26 partial, 12 deprecated.**
+
+Promoted to complete: XEP-0082, XEP-0166, XEP-0167, XEP-0174, XEP-0198, XEP-0199, XEP-0203, XEP-0313, XEP-0343, XEP-0414, XEP-0424. See the individual entries for the normative rationale and remaining optional limitations. The 26 retained partial entries have scope/role-specific gaps or missing behavior on valid input; a missing convenience API alone is not a normative deficiency.
+
+Cross-extension attribution: XEP-0077 owns registration redirect processing using OOB; XEP-0249 owns direct invitations, not XEP-0045; XEP-0353 owns use of message hints, Carbons and MAM as required by its workflow; XEP-0384 owns recipient-list acquisition/use in its encryption workflow, whereas general MUC affiliation queries belong to XEP-0045; XEP-0402 owns the choice and configuration of its PubSub bookmark backend; timestamp and hash policy required by a consuming XEP is reviewed in that XEP rather than XEP-0082 or XEP-0414.
+
+This is a static review, not a new execution of protocol conformance or integration tests.
+
 ## Suggested implementation follow-up
 
 Priorities are provisional and should be confirmed with focused regression tests before changing behavior.
 
 | Batch | Candidate work |
 | --- | --- |
-| Protocol correctness | XEP-0215 extdisco push acknowledgement, origin validation, cache and expiry handling; XEP-0231 BoB digest verification and CID spelling; XEP-0198 stream management error recovery; XEP-0115 capabilities canonicalization and validation. |
-| Small reusable helpers | XEP-0199 outgoing ping; XEP-0049 generic Private XML task; XEP-0249 direct invitation attributes; XEP-0380 EME helper; XEP-0424 ordinary retraction reason and tombstone model. |
-| Broader API coverage | XEP-0004 result tables; XEP-0045 administration and affiliation queries; XEP-0060 PubSub management operations; XEP-0313 MAM ID queries and metadata; XEP-0402 native bookmark selection. |
-| Encryption lifecycle | XEP-0384 signed-prekey rotation and opt-out handling; review alongside affiliation-query support. |
-| Jingle | XEP-0166 security-info dispatch; XEP-0343 SCTP channel signaling; XEP-0353 proposal coordination; ICE recovery and transport capabilities. |
+| Protocol correctness | XEP-0068 typeless FORM_TYPE; XEP-0115 UTF-8 octet ordering (#238); XEP-0144 mixed actions and IQ receiver; XEP-0153 presence states; XEP-0215 valid portless service entries; XEP-0231 other valid CID forms; XEP-0380 feature advertisement. |
+| Further protocol roles | XEP-0004 result tables; XEP-0030 items response; XEP-0045 administration/affiliation queries; XEP-0049 generic private storage; XEP-0060 subscriber/owner operations; XEP-0066 presence/IQ OOB; XEP-0070 IQ confirmation; XEP-0077 redirect handling; XEP-0158 challenger validation. |
+| Consumer workflows | XEP-0104 HTTP metadata semantics; XEP-0249 password and invitation metadata; XEP-0384 incoming opt-out and confirmation gate (and separately prekey rotation); XEP-0402 native bookmark selection/configuration. |
+| Jingle / other | XEP-0176/0371 peer ICE restart; XEP-0353 required chat/store and tie-break; XEP-0284 multi-user session; XEP-0297 IQ/presence forwarding; XEP-0393 styling grammar. |
+| Optional enhancements, not partial-status blockers | XEP-0198 echoed previd validation/max tracking; XEP-0199 outgoing ping task; XEP-0203 optional metadata; XEP-0313 optional client filters/metadata; XEP-0343 negotiated/unreliable channels; XEP-0424 reason/tombstone metadata; XEP-0166 security-info extension dispatch; XEP-0167 SDES/live codec changes. |
 
 Optional improvements, such as XEP-0363 upload purposes, remain separate from required baseline support. Do not add per-reaction namespace checks merely to broaden validation (maintainer decision for XEP-0444). The audit records evidence and limitations; implementation and regression tests belong in separate changes.

@@ -31,6 +31,7 @@
 #include <QLoggingCategory>
 #include <QPointer>
 #include <QSet>
+#include <QTimer>
 
 #include <algorithm>
 #include <array>
@@ -76,6 +77,8 @@ namespace {
     constexpr auto TransportIvDetail     = "transportIv";
     constexpr int  PreKeyTarget          = 100;
     constexpr int  PreKeyMinimum         = 25;
+    constexpr int  SignedPreKeyRotationDays = 14;
+    constexpr int  SignedPreKeyCheckInterval = 60 * 60 * 1000;
 
     template <typename Callback> void onJobFinished(EncryptionJob *job, QObject *context, const Callback &callback)
     {
@@ -474,6 +477,7 @@ public:
         QPointer<EncryptionJob> bundle;
         QPointer<EncryptionJob> devices;
         QDomDocument            checkedList;
+        uint32_t                publishedSignedPreKeyId = 0;
         bool                    bundlePublished      = false;
         bool                    listPublished        = false;
         bool                    bundleFailed         = false;
@@ -485,6 +489,7 @@ public:
     QMap<OmemoProtocol, Publication> publications;
     Features                         announcedFeatures;
     bool                             replenishmentScheduled = false;
+    QTimer                           signedPreKeyMaintenance;
     // OMEMO 2 identities shared by two devices of one owner: pinned from another device's bundle by an earlier
     // build, for all but one of them. Each is checked against the device's own bundle before it is trusted again.
     QSet<QPair<QString, uint32_t>> ambiguousPins;
@@ -608,7 +613,8 @@ public:
     {
         const bool value = data.ownDevice.has_value() && data.ownDevice->id > 0
             && !data.ownDevice->privateIdentityKey.isEmpty() && !data.ownDevice->publicIdentityKey.isEmpty()
-            && !data.signedPreKeyPairs.isEmpty() && data.preKeyPairs.size() >= PreKeyMinimum;
+            && data.signedPreKeyPairs.contains(data.ownDevice->latestSignedPreKeyId)
+            && data.preKeyPairs.size() >= PreKeyMinimum;
         if (ready == value)
             return;
         ready = value;
@@ -701,6 +707,7 @@ public:
     void invalidatePep()
     {
         cancellingPep = true;
+        signedPreKeyMaintenance.stop();
         queuedWork.reset();
         auto tasks   = std::exchange(pepTasks, {});
         auto waiters = std::exchange(discoveryWaiters, {});
@@ -1031,7 +1038,7 @@ public:
     static int storeSignedPreKey(uint32_t id, uint8_t *record, size_t length, void *userData)
     {
         auto                           d = storeSelf(userData);
-        OmemoStorage::SignedPreKeyPair pair { QDateTime::currentDateTimeUtc(), bytes(record, length) };
+        OmemoStorage::SignedPreKeyPair pair { QDateTime::currentDateTimeUtc(), bytes(record, length), {} };
         if (!d->storage->addSignedPreKeyPair(id, pair))
             return SG_ERR_UNKNOWN;
         d->data.signedPreKeyPairs.insert(id, pair);
@@ -1307,8 +1314,36 @@ public:
     {
         if (!data.ownDevice)
             return false;
-        if (data.signedPreKeyPairs.contains(data.ownDevice->latestSignedPreKeyId))
-            return true;
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto currentId = data.ownDevice->latestSignedPreKeyId;
+        const auto current = data.signedPreKeyPairs.constFind(currentId);
+        if (current != data.signedPreKeyPairs.cend()) {
+            if (current->creationDate.isValid() && current->creationDate.addDays(SignedPreKeyRotationDays) > now)
+                return true;
+            // Do not change the selected key while a bundle IQ (or a retry) is in flight.
+            for (const auto &publication : std::as_const(publications)) {
+                if (publication.bundle)
+                    return true;
+            }
+        }
+
+        // Persist the new record before selecting it, never overwriting a live
+        // key (including an orphan left by a failed metadata write).
+        constexpr uint32_t maxId = INT32_MAX;
+        uint32_t id = currentId;
+        if (!data.signedPreKeyPairs.isEmpty() || data.ownDevice->registeredProtocols
+            || data.ownDevice->registrationAttempts)
+            id = id >= maxId ? 1 : id + 1;
+        id = std::max<uint32_t>(1, std::min(id, maxId));
+        const auto firstId = id;
+        while (data.signedPreKeyPairs.contains(id)) {
+            id = id >= maxId ? 1 : id + 1;
+            if (id == firstId) {
+                if (error)
+                    *error = QStringLiteral("No free OMEMO signed pre-key id");
+                return false;
+            }
+        }
 
         ratchet_identity_key_pair *identity = nullptr;
         int result = signal_protocol_identity_get_key_pair(store(OmemoProtocol::Omemo2).context, &identity);
@@ -1318,7 +1353,6 @@ public:
             return false;
         }
 
-        const uint32_t          id           = std::max<uint32_t>(1, data.ownDevice->latestSignedPreKeyId);
         session_signed_pre_key *signedPreKey = nullptr;
         result                               = signal_protocol_key_helper_generate_signed_pre_key(
             &signedPreKey, identity, id, static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()), signalContext);
@@ -1337,7 +1371,7 @@ public:
                 *error = signalErrorString(QStringLiteral("serialize signed pre-key"), result);
             return false;
         }
-        OmemoStorage::SignedPreKeyPair pair { QDateTime::currentDateTimeUtc(), fromSignalBuffer(serialized) };
+        OmemoStorage::SignedPreKeyPair pair { QDateTime::currentDateTimeUtc(), fromSignalBuffer(serialized), {} };
         signal_buffer_free(serialized);
         if (!storage->addSignedPreKeyPair(id, pair)) {
             if (error)
@@ -1353,6 +1387,65 @@ public:
             return false;
         }
         return true;
+    }
+
+    void retireObsoleteSignedPreKeys()
+    {
+        if (!data.ownDevice)
+            return;
+        const auto currentId = data.ownDevice->latestSignedPreKeyId;
+        const auto advertised = data.ownDevice->registeredProtocols | data.ownDevice->registrationAttempts;
+        bool replacementConfirmed = bool(advertised);
+        for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+            if (advertised.testFlag(protocol)
+                && publications.value(protocol).publishedSignedPreKeyId != currentId)
+                replacementConfirmed = false;
+        }
+
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto ids = data.signedPreKeyPairs.keys();
+        for (const auto id : ids) {
+            if (id == currentId)
+                continue;
+            auto pair = data.signedPreKeyPairs.value(id);
+            if (!pair.retiredAt.isValid()) {
+                if (!replacementConfirmed)
+                    continue;
+                pair.retiredAt = now;
+                if (!storage->addSignedPreKeyPair(id, pair)) {
+                    emit q->warning(QStringLiteral("Could not persist OMEMO signed pre-key retirement"));
+                    continue;
+                }
+                data.signedPreKeyPairs.insert(id, pair);
+            } else if (pair.retiredAt.addDays(SignedPreKeyRotationDays) <= now) {
+                if (!storage->removeSignedPreKeyPair(id)) {
+                    emit q->warning(QStringLiteral("Could not remove a retired OMEMO signed pre-key"));
+                    continue;
+                }
+                data.signedPreKeyPairs.remove(id);
+            }
+        }
+    }
+
+    void maintainSignedPreKeys()
+    {
+        if (!pepConnected() || !ready)
+            return;
+        QString error;
+        if (!ensureSignedPreKey(&error)) {
+            emit q->warning(QStringLiteral("OMEMO signed pre-key rotation failed: %1").arg(error));
+            return;
+        }
+        retireObsoleteSignedPreKeys();
+        const auto id = data.ownDevice->latestSignedPreKeyId;
+        // Also retry an earlier failed publication, even if rotation is no
+        // longer due. Old private keys remain available until it succeeds.
+        for (const auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy }) {
+            const auto publication = publications.value(protocol);
+            if (!publication.bundle && !publication.setup
+                && (!publication.bundlePublished || publication.publishedSignedPreKeyId != id))
+                refreshPublishedBundle(protocol);
+        }
     }
 
     bool ensurePreKeys(QString *error)
@@ -4056,6 +4149,8 @@ OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, Encrypti
         return;
     }
     d->announcedFeatures = features();
+    d->signedPreKeyMaintenance.setInterval(SignedPreKeyCheckInterval);
+    connect(&d->signedPreKeyMaintenance, &QTimer::timeout, this, [this]() { d->maintainSignedPreKeys(); });
     client->encryptionManager()->registerMethod(this);
     connect(this, &OmemoEncryption::readyChanged, this, [this]() { d->updateProfileStates(); });
     connect(client, &Client::disconnected, this, [this]() {
@@ -4338,6 +4433,8 @@ EncryptionJob *OmemoEncryption::setUp(const QString &deviceLabel)
             job->fail(JobError::StorageError, error);
             return;
         }
+        if (!d->signedPreKeyMaintenance.isActive())
+            d->signedPreKeyMaintenance.start();
         d->runProfileJobs(job, [this](OmemoProtocol protocol) { return d->setUpProfile(protocol); });
     };
 
@@ -4429,6 +4526,11 @@ EncryptionJob *OmemoEncryption::publishOwnBundle(OmemoProtocol protocol)
         auto &publication = d->publications[protocol];
         publication.bundle.clear();
         publication.bundlePublished = error == JobError::None;
+        if (publication.bundlePublished && d->data.ownDevice) {
+            // ensureSignedPreKey does not rotate during a bundle publication.
+            publication.publishedSignedPreKeyId = d->data.ownDevice->latestSignedPreKeyId;
+            d->retireObsoleteSignedPreKeys();
+        }
         publication.bundleFailed    = error != JobError::None && error != JobError::Cancelled;
         publication.unsupported |= error == JobError::Unsupported;
         d->updateProfileStates();

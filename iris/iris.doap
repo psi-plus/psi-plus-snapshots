@@ -31,7 +31,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0004.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>2.13.2</xmpp:version>
-        <xmpp:note xml:lang="en">All form and field types, field validation, options and media fields are supported. Multi-item results are read-only; reported field types and multiple values in result cells are lost, and reported/item serialization is missing.</xmpp:note>
+        <xmpp:note xml:lang="en">Data forms and field types, validation, options and media fields are supported. Multi-item result tables lose reported field types and multiple values per cell, and cannot be serialized.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -71,7 +71,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0030.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>2.5.0</xmpp:version>
-        <xmpp:note xml:lang="en">Disco info/items requests, item publication, identities, features, extended forms and capability-node info responses. No reusable responder for disco#items (including an empty result).</xmpp:note>
+        <xmpp:note xml:lang="en">Disco info/items requests, identities, features, extended forms and capability-node info responses are supported. No reusable disco#items responder, including the required empty result for an entity without items.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -87,7 +87,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0045.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.35.6</xmpp:version>
-        <xmpp:note xml:lang="en">Room discovery, join/leave, password/history requests, nickname/status changes, presence reconciliation, mediated invitations and declines, role/affiliation/status metadata and encrypted echo handling. Missing generic room administration/owner IQ tasks (configuration, role/affiliation management and destruction), and direct-invitation fields tracked under XEP-0249.</xmpp:note>
+        <xmpp:note xml:lang="en">Regular occupant workflow, discovery, join/leave, mediated invitations, history and role/affiliation metadata are supported. Room admin/owner workflows (configuration, listing/managing affiliations and roles, destruction) are not covered by reusable MUC tasks.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -111,7 +111,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0049.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.2</xmpp:version>
-        <xmpp:note xml:lang="en">Private XML storage used for legacy bookmarks and roster group delimiters. Missing public generic get/set task for arbitrary application XML namespaces.</xmpp:note>
+        <xmpp:note xml:lang="en">Private XML storage exchanges for legacy bookmarks and roster group delimiters are supported; no reusable arbitrary-namespace storage retrieval and update workflow is exposed.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -143,7 +143,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0060.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.30.0</xmpp:version>
-        <xmpp:note xml:lang="en">Item retrieval, publish with options, retract, node creation/configuration and notifications. Missing reusable subscribe/unsubscribe, subscription/affiliation listing and management, node deletion/purge and authorization workflows, generic RSM item paging and typed publisher metadata.</xmpp:note>
+        <xmpp:note xml:lang="en">PubSub retrieval, publishing, retracting, node creation/configuration and notifications are supported. Explicit subscriber and owner workflows (subscriptions, affiliations, authorization, node purge/deletion) are not covered; optional RSM paging and publisher metadata are additional limitations.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -159,7 +159,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0066.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.6</xmpp:version>
-        <xmpp:note xml:lang="en">Message OOB URLs and descriptions supported; no typed jabber:iq:oob request/response task.</xmpp:note>
+        <xmpp:note xml:lang="en">Message jabber:x:oob URLs and descriptions are parsed and serialized. Presence OOB data is not exposed; the separate jabber:iq:oob file-transfer exchange is not implemented.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -167,7 +167,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0068.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.3.0</xmpp:version>
-        <xmpp:note xml:lang="en">Standardized FORM_TYPE and field-name/value representation. Missing validation of repeated or malformed FORM_TYPE fields before interpreting a form.</xmpp:note>
+        <xmpp:note xml:lang="en">Standardized FORM_TYPE and field-name/value representation; duplicate fields and conflicting hidden FORM_TYPE values are detected. A typeless FORM_TYPE in a submit form is treated as an ordinary field instead of a context indicator.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -175,7 +175,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0070.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.0.3</xmpp:version>
-        <xmpp:note xml:lang="en">HTTP authorization confirmation value type and Message request codec (method, URL, transaction ID). No typed IQ confirmation request/response workflow or shared success/denial task.</xmpp:note>
+        <xmpp:note xml:lang="en">HTTP authorization confirmation value type and message codec for method, URL and transaction ID. IQ confirmation requests are not dispatched by a reusable receiver; the confirmation/denial workflow is not implemented for both stanza types.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -191,7 +191,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0077.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>2.4</xmpp:version>
-        <xmpp:note xml:lang="en">Account registration, legacy and XData form submission, password change, removal and registered flag. No typed registration stream-feature detection or out-of-band registration redirect parsing.</xmpp:note>
+        <xmpp:note xml:lang="en">Account registration, legacy and XData submission, password change and removal are supported. Registration redirects encoded in jabber:x:oob are not exposed; optional stream-feature detection is absent.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -205,9 +205,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0082.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.1.1</xmpp:version>
-        <xmpp:note xml:lang="en">Date/time representations are available through Qt and protocol-specific ISO timestamp handling, including UTC, timezone offsets and fractional seconds. No shared strict XMPP timestamp parser across extensions; some paths discard timezone/precision.</xmpp:note>
+        <xmpp:note xml:lang="en">Qt ISO date/time handling covers seconds, UTC and explicit timezone offsets and supports millisecond fractions. Fractional seconds may be ignored under XEP-0082; extensions with stricter requirements are assessed separately.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -271,7 +271,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0104.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.3.1</xmpp:version>
-        <xmpp:note xml:lang="en">URL-data target URI and lossless optional HTTP request XML preservation for SFS. No typed auth/auth-param, cookie or header model or reusable conversion into an HTTP request.</xmpp:note>
+        <xmpp:note xml:lang="en">URL-data target URI and lossless HTTP extension XML are preserved. HTTP authentication parameters, cookies and request headers are not interpreted by reusable Iris HTTP-scheme handling.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -279,7 +279,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0115.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.6.0</xmpp:version>
-        <xmpp:note xml:lang="en">Capabilities advertisement, discovery, verification and shared cache implemented. Verification does not fully reject invalid duplicate identities/features or malformed FORM_TYPE; identity language is read/written as lang rather than xml:lang.</xmpp:note>
+        <xmpp:note xml:lang="en">Capabilities advertisement, discovery, verification and shared cache; duplicate features/identities, conflicting FORM_TYPE and identity xml:lang are handled. UTF-16 sorting can differ from required UTF-8 octet ordering for supplementary characters (#238).</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -303,7 +303,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0144.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.1.1</xmpp:version>
-        <xmpp:note xml:lang="en">Roster exchange add/delete/modify items, JID/name/groups and Message codec. No reusable IQ roster exchange task/receiver; mixed-action stanza rules not enforced.</xmpp:note>
+        <xmpp:note xml:lang="en">Roster exchange add/delete/modify items, JID/name/groups and message codec. IQ roster exchange is not handled by a reusable receiver; outgoing mixed-action stanzas are not prevented.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -311,7 +311,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0153.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.1.1</xmpp:version>
-        <xmpp:note xml:lang="en">vCard photo retrieval and SHA-1 hash helpers, presence hash/no-avatar indication. Cannot distinguish an absent update extension from the empty update extension (hash unknown/not ready); no explicit reset-only presence API.</xmpp:note>
+        <xmpp:note xml:lang="en">vCard photo retrieval, SHA-1 and presence hash/no-avatar indication. The absent update extension and an empty update extension (hash not ready) cannot be distinguished or emitted as distinct states.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -319,7 +319,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0158.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.0.1</xmpp:version>
-        <xmpp:note xml:lang="en">Incoming CAPTCHA forms, media/BoB support and IQ submission task. Challenge issuer task exists but response validation is unimplemented: CaptchaChallenge::validateResponse always returns Unavailable.</xmpp:note>
+        <xmpp:note xml:lang="en">Incoming CAPTCHA forms, media/BoB and IQ submission are supported. The optional challenger role has an exposed implementation but its response validation is a stub (always Unavailable).</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -333,17 +333,17 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0166.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.1.2</xmpp:version>
-        <xmpp:note xml:lang="en">Generic Jingle session and content state machines, application/transport registry, session/content/transport negotiation, error and tie-break handling. Generic security-info action dispatch is not implemented.</xmpp:note>
+        <xmpp:note xml:lang="en">Jingle core session/content state machines, application/transport registry, negotiation, information messages, errors and tie-break handling. Optional security-info payload dispatch is not implemented; unsupported actions return feature-not-implemented.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0167.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.2.3</xmpp:version>
-        <xmpp:note xml:lang="en">RTP audio/video descriptions, initial offer/answer, payload negotiation, direction changes, advisory description-info, session-info notifications and packet/media-provider interfaces. No complete dynamic codec/track renegotiation or generic SDES-SRTP negotiation; active RTP transport replacement is restricted.</xmpp:note>
+        <xmpp:note xml:lang="en">RTP audio/video description and initial offer/answer, payload negotiation, direction changes, advisory description-info, session-info and packet/media-provider interfaces. DTLS-SRTP is integrated; optional SDES-SRTP and dynamic codec/track renegotiation are not implemented.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -357,9 +357,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0174.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>2.0.1</xmpp:version>
-        <xmpp:note xml:lang="en">JDNS DNS-SD service discovery and advertisement, peer resolution, TCP XML stream and integration with Client. Current transport explicitly supports unauthenticated/plaintext operation only; capability metadata, peer security negotiation and full avatar/discovery integration are incomplete.</xmpp:note>
+        <xmpp:note xml:lang="en">DNS-SD discovery and advertisement, peer resolution, TCP XML streams, close/goodbye and Client integration. Explicitly opt-in unauthenticated/plaintext profile; TLS/SASL, optional avatar/capabilities metadata and multi-link aggregation are not provided.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -367,7 +367,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0176.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.1.1</xmpp:version>
-        <xmpp:note xml:lang="en">Standard ice-udp:1 wire codec and shared ICE agent for UDP candidates, STUN/TURN connectivity, nomination and transport-info updates. Full active-session ICE restart/recovery is not established; active RTP replacement is restricted.</xmpp:note>
+        <xmpp:note xml:lang="en">Standard ice-udp:1 wire codec, UDP ICE, STUN/TURN, nomination and trickle updates. Full handling of peer-initiated ICE restart during an established session is not established.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -389,17 +389,17 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0198.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.6.3</xmpp:version>
-        <xmpp:note xml:lang="en">SM v3 enable/ack/resume, queue, replay and resumption location implemented. Incomplete failure recovery: failed resume ignores optional h acknowledgement; enable failure does not explicitly continue without SM. Excessive acknowledgement count is not rejected; SASL2/BIND2 inline SM absent.</xmpp:note>
+        <xmpp:note xml:lang="en">SM v3 enable/ack/resume, queue, replay and resumption location; acknowledgement ranges, failed-resume h and rejected enable are handled. Optional server max tracking and inline SASL2/BIND2 are absent; checking echoed previd would be defensive validation.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0199.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>2.0.1</xmpp:version>
-        <xmpp:note xml:lang="en">Incoming ping responder and advertised support. No reusable outgoing XMPP ping task found; whitespace keepalive and SM acknowledgements are not XEP-0199 pings.</xmpp:note>
+        <xmpp:note xml:lang="en">Incoming XMPP ping responder and service-discovery feature advertisement. Application-initiated ping scheduling and a dedicated outgoing request convenience task are not provided.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -413,9 +413,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0203.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>2.0</xmpp:version>
-        <xmpp:note xml:lang="en">Modern delay timestamps in message/presence and forwarding; legacy timestamp compatibility. No complete typed delayed-delivery metadata preserving optional sender and reason.</xmpp:note>
+        <xmpp:note xml:lang="en">Modern delayed-delivery UTC timestamps in message/presence and forwarding; historical timestamp compatibility. Optional sender and human-readable reason are not preserved in the typed model.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -423,7 +423,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0215.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.0.0</xmpp:version>
-        <xmpp:note xml:lang="en">Extdisco v2 service and credential queries, type filtering, service cache and push parsing. Missing push IQ acknowledgement and reliable service-origin scoping; credential results without optional port are rejected; expiry parser does not preserve full timezone/precision.</xmpp:note>
+        <xmpp:note xml:lang="en">Extdisco v2 service and credential queries, cache, type filtering, trusted pushes and IQ acknowledgements. Credential replies can omit port; ordinary service descriptions without the recommended but non-mandatory port are discarded.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -447,7 +447,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0231.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.1</xmpp:version>
-        <xmpp:note xml:lang="en">BoB XML, CID/hash model, payload and max-age, IQ retrieval/serving, configurable cache and file-backed publication. Missing digest verification on received data before caching; SHA-1 CID output uses sha-1 instead of required historical sha1 label, and unknown CID forms are unsupported.</xmpp:note>
+        <xmpp:note xml:lang="en">BoB data, known-hash CID verification, IQ retrieval/serving, cache and file-backed publication. Historical sha1 CIDs emitted and sha-1 accepted; valid non-hash CIDs and unsupported-algorithm CIDs are rejected.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -471,7 +471,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0249.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.2</xmpp:version>
-        <xmpp:note xml:lang="en">Direct invitation room JID is parsed and serialized. Optional password, reason, continue and thread attributes have no direct invitation model and are lost.</xmpp:note>
+        <xmpp:note xml:lang="en">Direct invitation room JID is parsed and serialized. Optional supplied password, reason, continue and thread attributes are discarded, including the credential needed to honor an invitation to a protected room.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -511,7 +511,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0284.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.1.4</xmpp:version>
-        <xmpp:note xml:lang="en">One-to-one shared XML editing with Jingle host negotiation, document snapshots, record edits, ordering/conflict resolution and permissions. Multi-party session joining/host coordination is not implemented.</xmpp:note>
+        <xmpp:note xml:lang="en">One-to-one shared XML editing with Jingle negotiation, snapshots, record edits, ordering/conflict resolution and permissions. Multi-user joining and host coordination are not covered.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -543,7 +543,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0297.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.0</xmpp:version>
-        <xmpp:note xml:lang="en">Forwarding codec and dispatch for messages with timestamps; no typed forwarding of IQ or presence stanzas.</xmpp:note>
+        <xmpp:note xml:lang="en">Forwarding codec and dispatch for message stanzas with timestamps. The generic forwarding format cannot represent forwarded IQ or presence via the typed API.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -573,9 +573,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0313.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.1.3</xmpp:version>
-        <xmpp:note xml:lang="en">MAM v2 archive queries, date/JID/ID bounds, RSM paging, flipped pages, include-groupchat, stable/complete metadata and full-text extension. Missing explicit ids-list queries and archive start/end metadata task; archive query-form discovery not exposed.</xmpp:note>
+        <xmpp:note xml:lang="en">MAM v2 client archive queries, JID/date/ID bounds, RSM paging, flipped pages, include-groupchat, stable/complete metadata and full-text extension. Optional client ids-list, archive start/end metadata and query-form discovery are not exposed.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -621,9 +621,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0343.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>0.3.1</xmpp:version>
-        <xmpp:note xml:lang="en">DTLS/SCTP mapping and in-band WebRTC DataChannel association, reliable ordered channel creation and channel lifecycle. Explicit channel signaling is incomplete: sctpmap streams absent, channel serializer uses the SCTP mapping namespace rather than WebRTC DataChannel namespace, and transport feature selection does not configure requested channel reliability.</xmpp:note>
+        <xmpp:note xml:lang="en">DTLS/SCTP map and in-band WebRTC DataChannel association, reliable ordered channel creation/lifecycle. Explicit channel XML round-trips negotiated/ordered flags; optional out-of-band channel establishment and alternative reliability settings are not wired end-to-end.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -631,7 +631,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0353.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.8.0</xmpp:version>
-        <xmpp:note xml:lang="en">JMI:0 propose/ringing/proceed/reject/retract/finish codec, typed application description callbacks, reason, tie-break and migration extensions. Missing reusable JMI proposal lifecycle/tie-break coordinator and outgoing message helper enforcing chat/store and response routing.</xmpp:note>
+        <xmpp:note xml:lang="en">JMI:0 propose/ringing/proceed/reject/retract/finish, descriptions, reasons, tie-break and migration codecs. Outgoing JMI serialization does not enforce chat/store; required proposal collision resolution is not implemented in a shared workflow.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -671,7 +671,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0371.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.3.1</xmpp:version>
-        <xmpp:note xml:lang="en">ice:0 transport and UDP candidate negotiation, trickle ICE, DTLS/SCTP integration. ICE-TCP candidate type signaling and connection establishment are not implemented; active-session restart/recovery restrictions remain.</xmpp:note>
+        <xmpp:note xml:lang="en">ice:0 UDP ICE, trickle handling and DTLS/SCTP integration. ICE-TCP is not supported; peer-initiated established-session ICE restart handling is not established.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -687,7 +687,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0380.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.4.0</xmpp:version>
-        <xmpp:note xml:lang="en">EME markers for OMEMO and legacy OpenPGP and incoming encryption metadata. Missing consistent generic marker/name handling: Task::encryptionProtocol() does not recognize OMEMO 1/2 and its optional-name fallback condition is inverted. Generic disco API permits advertising EME but Iris does not add it by default.</xmpp:note>
+        <xmpp:note xml:lang="en">EME markers for OMEMO and legacy OpenPGP and incoming encryption metadata, including OMEMO 1/2 and names for unknown methods. No baseline EME feature advertisement from Iris despite its built-in marker emitters.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -695,7 +695,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0384.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.9.1</xmpp:version>
-        <xmpp:note xml:lang="en">OMEMO 2 (0.9.1 wire profile with signed device labels) and historical legacy 0.3.0 (eu.siacs.conversations.axolotl) for 1:1 chats and key transport. OMEMO 2 supports SCE and MUC encryption, PEP lifecycle, recovery, archive/carbon integration and trust/storage APIs. Missing typed opt-out signaling/notification and automatic signed prekey rotation. MUC member/admin/owner lists must be supplied by the host; Iris lacks the reusable affiliation query tasks (XEP-0045). No OMEMO 1 profile claimed.</xmpp:note>
+        <xmpp:note xml:lang="en">OMEMO 2 (0.9.1 wire profile with signed device labels) and historical legacy 0.3.0 (eu.siacs.conversations.axolotl). OMEMO 2 supports SCE, MUC encryption with host-supplied member/admin/owner lists, PEP lifecycle, recovery, archive/carbon integration and trust/storage. Incoming opt-out notification and mandatory confirmation gate are absent; automatic signed prekey rotation is not implemented. No OMEMO 1 profile claimed.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -719,7 +719,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0393.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.1.1</xmpp:version>
-        <xmpp:note xml:lang="en">Supports the unstyled opt-out element. No reusable parser for message styling blocks/spans in Iris; rendering belongs to the application.</xmpp:note>
+        <xmpp:note xml:lang="en">The unstyled opt-out element is supported. The message styling block/span grammar is not interpreted by Iris; application rendering is separate.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -735,15 +735,15 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0402.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>1.2.0</xmpp:version>
-        <xmpp:note xml:lang="en">Native item codec, opaque extensions, PEP fetch/publish/retract, push reconciliation and Private XML fallback. Native manager requires #compat and publish-options, excluding native-only servers and servers requiring explicit private node configuration; no compat-pep backend selection.</xmpp:note>
+        <xmpp:note xml:lang="en">Native bookmark XML, extensions, PEP fetch/publish/retract, push reconciliation and Private XML fallback. Native manager requires optional #compat and publish-options, excluding valid native-only servers and servers requiring explicit private-node configuration.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0414.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>0.4.0</xmpp:version>
-        <xmpp:note xml:lang="en">All mandatory SHA-256, SHA3-256 and BLAKE2b-512 algorithms and all recommended optional modern algorithms are available via Hash. Legacy SHA-1 remains for compatibility; generic fastestHash prioritizes speed and can select SHA-1 before modern SHA-2/SHA-3 algorithms. No distinct security-preferred hash selector.</xmpp:note>
+        <xmpp:note xml:lang="en">Hash provides all mandatory SHA-256, SHA3-256 and BLAKE2b-512 and the recommended modern algorithms. Legacy SHA-1 is retained for historical protocols; callers select algorithms according to the consuming specification and security use case.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>
@@ -765,9 +765,9 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0424.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>0.6.0</xmpp:version>
-        <xmpp:note xml:lang="en">Retraction action ID and store hint supported. Missing typed ordinary retraction reason and non-moderated tombstone fields (ID, timestamp and reason). History updates and age policy belong to the application.</xmpp:note>
+        <xmpp:note xml:lang="en">Ordinary retraction action ID, message IDs and store hint are supported. The optional human-readable reason and server-generated tombstone metadata are not exposed in the ordinary typed model; history and display belong to the caller.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>

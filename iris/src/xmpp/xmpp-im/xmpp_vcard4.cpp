@@ -564,14 +564,10 @@ public:
         VCardHelper::unserialize(element, "bday", bday);
         VCardHelper::unserialize(element, "anniversary", anniversary);
 
-        QDomElement genderElement = element.firstChildElement(QLatin1String("sex"));
+        QDomElement genderElement = element.firstChildElement(QLatin1String("gender"));
         if (!genderElement.isNull()) {
-            gender = VCardHelper::stringToGender(genderElement.text());
-        }
-
-        QDomElement genderCommentElement = genderElement.nextSiblingElement(QLatin1String("identity"));
-        if (!genderCommentElement.isNull()) {
-            genderComment = VCardHelper::extractText(genderCommentElement, "text");
+            gender = VCardHelper::stringToGender(VCardHelper::extractText(genderElement, "sex"));
+            genderComment = VCardHelper::extractText(genderElement, "identity");
         }
 
         uid  = VCardHelper::extractText(element, "uid");
@@ -675,7 +671,7 @@ QDomElement VCard::toXmlElement(QDomDocument &document) const
 
     if (d->gender != VCard4::Gender::Undefined) {
         QDomElement genderElement = document.createElement(QLatin1String("gender"));
-        genderElement.appendChild(document.createTextNode(VCardHelper::genderToString(d->gender)));
+        VCardHelper::addTextElement(document, genderElement, QLatin1String("sex"), VCardHelper::genderToString(d->gender));
         if (!d->genderComment.isEmpty()) {
             VCardHelper::addTextElement(document, genderElement, QLatin1String("identity"), d->genderComment);
         }
@@ -839,6 +835,13 @@ void VCard::fromVCardTemp(const XMPP::VCard &tempVCard)
         setBday(tempVCard.bday());
     } else if (!tempVCard.bdayStr().isEmpty()) {
         setBday(tempVCard.bdayStr());
+    }
+
+    const QString gender = tempVCard.gender();
+    if (gender.startsWith(QLatin1Char('M'), Qt::CaseInsensitive)) {
+        setGender(Gender::Male);
+    } else if (gender.startsWith(QLatin1Char('F'), Qt::CaseInsensitive)) {
+        setGender(Gender::Female);
     }
 
     // Addresses
@@ -1025,6 +1028,13 @@ XMPP::VCard VCard::toVCardTemp() const
         } else {
             tempVCard.setBdayStr(d->bday);
         }
+    }
+
+    // Gender
+    if (d->gender == Gender::Male) {
+        tempVCard.setGender(QLatin1String("Male"));
+    } else if (d->gender == Gender::Female) {
+        tempVCard.setGender(QLatin1String("Female"));
     }
 
     // Email

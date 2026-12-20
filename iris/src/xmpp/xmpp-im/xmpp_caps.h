@@ -23,10 +23,24 @@
 #include <iris/xmpp-im/xmpp_features.h>
 #include <iris/xmpp-im/xmpp_status.h>
 
+#include <QHash>
 #include <QPointer>
 #include <QSet>
 
 namespace XMPP {
+// Keep the complete verification tuple in hashed containers without allocating
+// a concatenated QString for each lookup.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+inline size_t qHash(const CapsSpec &spec, size_t seed = 0)
+#else
+inline uint qHash(const CapsSpec &spec, uint seed = 0)
+#endif
+{
+    seed = ::qHash(spec.node(), seed);
+    seed = ::qHash(spec.version(), seed);
+    return ::qHash(spec.hashAlgorithm() ? int(*spec.hashAlgorithm()) : -1, seed);
+}
+
 class CapsInfo {
 public:
     inline CapsInfo() { }
@@ -36,6 +50,7 @@ public:
     }
     inline bool                   isValid() const { return _lastSeen.isValid(); }
     inline const QDateTime       &lastSeen() const { return _lastSeen; }
+    inline void                   touch() { _lastSeen = QDateTime::currentDateTimeUtc(); }
     inline const XMPP::DiscoItem &disco() const { return _disco; }
     QDomElement                   toXml(QDomDocument *doc) const;
     static CapsInfo               fromXml(const QDomElement &ci);
@@ -57,6 +72,10 @@ public:
     void      registerCaps(const CapsSpec &, const XMPP::DiscoItem &item);
     bool      isRegistered(const QString &) const;
     DiscoItem disco(const QString &) const;
+    bool      isRegistered(const CapsSpec &) const;
+    DiscoItem disco(const CapsSpec &) const;
+    Features  features(const CapsSpec &) const;
+    void      touch(const CapsSpec &);
 
 signals:
     void registered(const XMPP::CapsSpec &);
@@ -70,8 +89,10 @@ protected:
     virtual QByteArray loadData();                       // to have permanent cache
 
 private:
-    static CapsRegistry     *instance_;
-    QHash<QString, CapsInfo> capsInfo_;
+    const CapsInfo *find(const CapsSpec &) const;
+    const CapsInfo *find(const QString &node) const;
+    static CapsRegistry *instance_;
+    QHash<CapsSpec, CapsInfo> capsInfo_;
 };
 
 class CapsManager : public QObject {
@@ -113,11 +134,11 @@ protected slots:
     void capsRegistered(const CapsSpec &);
 
 private:
-    QSet<QString>                 pendingNodes_;
+    QSet<CapsSpec>                pendingSpecs_;
     Client                       *client_;
     bool                          isEnabled_;
     QMap<QString, CapsSpec>       capsSpecs_;
-    QMap<QString, QList<QString>> capsJids_;
+    QHash<CapsSpec, QList<QString>> capsJids_;
 };
 } // namespace XMPP
 
