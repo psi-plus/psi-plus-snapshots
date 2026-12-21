@@ -44,6 +44,9 @@ class SpellHighlighter;
 
 class ChatEdit : public QTextEdit {
     void updateBackground();
+    void editLastMessage();
+    void cancelCorrection();
+    void updateCorrectionActions();
 
     Q_OBJECT
 
@@ -54,7 +57,9 @@ public:
     void setDialog(QWidget *dialog);
 
     // reimplemented
-    QSize  sizeHint() const;
+    QSize  minimumSizeHint() const override;
+    QSize  sizeHint() const override;
+    void   setAutoResizeEnabled(bool enabled);
     void   setFont(const QFont &);
     QMenu *createStandardContextMenu(const QPoint &position);
 
@@ -63,12 +68,13 @@ public:
     QString           getTextToSend();
     XMPP::HTMLElement toHTMLElement();
     bool              isCorrection() { return !_correctionId.isEmpty(); }
-    void              setLastMessageId(const QString &id) { lastId = id; }
+    void              setLastMessageId(const QString &id);
     const QString    &correctionId() const { return _correctionId; }
     const QString    &lastMessageId() { return lastId; }
     void              resetCorrection()
     {
         _correctionId.clear();
+        correctionDraft_.clear();
         updateBackground();
     }
     CapitalLettersController *capitalizer();
@@ -107,6 +113,7 @@ protected:
     void keyPressEvent(QKeyEvent *);
     bool event(QEvent *event);
     void contextMenuEvent(QContextMenuEvent *e);
+    void resizeEvent(QResizeEvent *e) override;
     void showMessageHistory();
     void initActions();
     void setShortcuts();
@@ -117,8 +124,11 @@ protected:
 private:
     void setOverlayText(int value);
     void setRecButtonIcon();
+    void scheduleAutoResize();
 
 private:
+    bool                      autoResizeEnabled_ = false;
+    bool                      autoResizePending_ = false;
     bool                      fileSharingEnabled_ = true;
     QWidget                  *dialog_           = nullptr;
     bool                      check_spelling_   = false;
@@ -127,6 +137,8 @@ private:
     int                       previous_position_ = 0;
     QStringList               typedMsgsHistory;
     int                       typedMsgsIndex       = 0;
+    QAction                  *act_editLastMessage  = nullptr;
+    QAction                  *act_cancelCorrection = nullptr;
     QAction                  *act_showMessagePrev  = nullptr;
     QAction                  *act_showMessageNext  = nullptr;
     QAction                  *act_showMessageFirst = nullptr;
@@ -134,6 +146,7 @@ private:
     QAction                  *act_changeCase       = nullptr;
     QAction                  *actPasteAsQuote_     = nullptr;
     QString                   currentText;
+    QString                   correctionDraft_;
     EmojiSupport::ClassicSmileyConversion classicSmileyConversion_;
     HTMLTextController       *controller_  = nullptr;
     CapitalLettersController *capitalizer_ = nullptr;
@@ -146,25 +159,6 @@ private:
     QPointer<QTimer>               timer_;
     std::unique_ptr<AudioRecorder> recorder_;
     int                            timeout_;
-};
-
-class LineEdit : public ChatEdit {
-    Q_OBJECT
-public:
-    LineEdit(QWidget *parent);
-    ~LineEdit();
-
-    // reimplemented
-    QSize minimumSizeHint() const;
-    QSize sizeHint() const;
-
-protected:
-    // reimplemented
-    void resizeEvent(QResizeEvent *);
-
-private slots:
-    void recalculateSize();
-    void updateScrollBar();
 };
 
 #endif // MSGMLE_H

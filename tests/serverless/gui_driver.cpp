@@ -32,6 +32,7 @@
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest>
@@ -272,6 +273,57 @@ public:
         }
         return false;
     }
+    bool checkComposerHistoryShortcuts(QWidget *widget)
+    {
+        auto *edit = composer(widget);
+        if (!edit || !edit->document()->isEmpty())
+            return false;
+        QApplication::setActiveWindow(edit->window());
+        edit->setFocus();
+
+        const auto sent = QStringLiteral("serverless-ui-test");
+        auto isCorrection = [edit] { return edit->property("correction").toBool(); };
+
+        QTest::keyClick(edit, Qt::Key_Up);
+        if (edit->toPlainText() != sent || !isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down);
+        if (!edit->document()->isEmpty() || isCorrection())
+            return false;
+
+        QTest::keyClick(edit, Qt::Key_Up);
+        QTest::keyClick(edit, Qt::Key_Up, Qt::ControlModifier);
+        if (edit->toPlainText() != sent || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
+        if (!edit->document()->isEmpty() || isCorrection())
+            return false;
+
+        // Ordinary arrows navigate a multiline draft, and Ctrl+Up/Down recall
+        // sent text without turning it into a correction or losing the draft.
+        const auto draft = QStringLiteral("Unsent first line\nUnsent second line");
+        edit->setPlainText(draft);
+        edit->moveCursor(QTextCursor::End);
+        const int end = edit->textCursor().position();
+        QTest::keyClick(edit, Qt::Key_Up);
+        const int upper = edit->textCursor().position();
+        if (upper >= end || edit->toPlainText() != draft || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down);
+        if (edit->textCursor().position() <= upper || edit->toPlainText() != draft || isCorrection())
+            return false;
+
+        QTest::keyClick(edit, Qt::Key_Up, Qt::ControlModifier);
+        if (edit->toPlainText() != sent || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
+        if (edit->toPlainText() != draft || isCorrection())
+            return false;
+        edit->clear();
+        qInfo("UI-PROBE COMPOSER: arrow correction and Ctrl+arrow history shortcuts are distinct");
+        return true;
+    }
+
     void disable()
     {
         auto *enabled = options->findChild<QCheckBox *>("serverlessEnabled");
@@ -439,6 +491,77 @@ public:
                 if (editor->inherits("ChatEdit") && !editor->isReadOnly())
                     return editor;
         return nullptr;
+    }
+
+    bool checkComposerAutoResize(QWidget *widget)
+    {
+        QPointer<QTextEdit> editor = composer(widget);
+        if (!editor || !options)
+            return false;
+        QPointer<QTextDocument> document = editor->document();
+
+        // A draft containing emoji exercises the always-active syntax highlighter,
+        // even on builds without spelling dictionaries.
+        const auto initial = QStringLiteral("Draft 🙂");
+        const auto suffix = QStringLiteral(" with more text");
+        editor->setPlainText(initial);
+        editor->moveCursor(QTextCursor::End);
+        editor->insertPlainText(suffix);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(0);
+        cursor.setPosition(5, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        if (!document->isUndoAvailable())
+            return false;
+
+        // Visit Messages -> Input and use the actual Apply button, just as a user
+        // would while a chat with an unsent draft is open.
+        for (auto *list : options->findChildren<QListWidget *>())
+            for (int row = 0; row < list->count(); ++row)
+                if (list->item(row)->data(Qt::UserRole).toString() == "chat")
+                    list->setCurrentRow(row);
+        for (auto *tabs : options->findChildren<QTabWidget *>())
+            for (int index = 0; index < tabs->count(); ++index)
+                if (tabs->tabText(index) == "Input")
+                    tabs->setCurrentIndex(index);
+
+        auto *resize = options->findChild<QCheckBox *>("isAutoResize");
+        auto *buttons = options->findChild<QDialogButtonBox *>("buttonBox");
+        auto *apply = buttons ? buttons->button(QDialogButtonBox::Apply) : nullptr;
+        if (!resize || !apply)
+            return false;
+
+        const bool original = resize->isChecked();
+        for (bool enabled : { !original, original }) {
+            resize->setChecked(enabled);
+            if (!apply->isEnabled())
+                return false;
+            apply->click();
+            if (!editor || !document || composer(widget) != editor.data()
+                || editor->document() != document.data()
+                || editor->toPlainText() != initial + suffix
+                || editor->textCursor().anchor() != 0 || editor->textCursor().position() != 5
+                || !document->isUndoAvailable()
+                || editor->wordWrapMode() != (enabled ? QTextOption::WrapAtWordBoundaryOrAnywhere : QTextOption::WordWrap)
+                || (editor->maximumHeight() != QWIDGETSIZE_MAX) != enabled)
+                return false;
+        }
+
+        editor->undo();
+        if (editor->toPlainText() != initial || !document->isRedoAvailable())
+            return false;
+        editor->redo();
+        if (editor->toPlainText() != initial + suffix)
+            return false;
+        editor->clear();
+
+        // Restore the page used by the remaining serverless settings checks.
+        for (auto *list : options->findChildren<QListWidget *>())
+            for (int row = 0; row < list->count(); ++row)
+                if (list->item(row)->data(Qt::UserRole).toString() == "accounts")
+                    list->setCurrentRow(row);
+        qInfo("UI-PROBE COMPOSER: auto-resize Apply preserves editor, document, selection and undo/redo");
+        return true;
     }
 
     QWidget *fileShareDialog() const
@@ -951,6 +1074,11 @@ public:
                 chat = widget;
                 const bool otrTest = qEnvironmentVariableIsSet("PSI_UI_OTR_TEST");
                 const bool incoming = otrTest && qEnvironmentVariableIsSet("PSI_UI_OTR_INCOMING_TEST");
+                if (!otrTest && !qEnvironmentVariableIsSet("PSI_UI_DELETE_TEST")
+                    && !checkComposerAutoResize(widget)) {
+                    fail("Auto-resize Apply did not preserve the live composer and draft");
+                    return;
+                }
                 if (otrTest) {
                     auto *menu = encryptionMenu(widget);
                     if (!menu || !QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection)
@@ -1102,6 +1230,10 @@ public:
                 deletionStarted = elapsed.elapsed();
                 stage           = 8;
             } else {
+                if (!checkComposerHistoryShortcuts(chat)) {
+                    fail("Composer correction/history shortcut behavior is incorrect");
+                    return;
+                }
                 disable();
             }
         } else if (stage == 8) {
