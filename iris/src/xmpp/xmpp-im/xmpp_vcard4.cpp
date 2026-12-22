@@ -825,7 +825,8 @@ void VCard::fromVCardTemp(const XMPP::VCard &tempVCard)
 
     // Photo
     if (!tempVCard.photo().isEmpty()) {
-        setPhoto(UriValue(tempVCard.photo(), QLatin1String("image/jpeg")));
+        const auto type = image2type(tempVCard.photo());
+        setPhoto(UriValue(tempVCard.photo(), type.isEmpty() ? QStringLiteral("application/octet-stream") : type));
     } else if (!tempVCard.photoURI().isEmpty()) {
         setPhoto(UriValue(tempVCard.photoURI()));
     }

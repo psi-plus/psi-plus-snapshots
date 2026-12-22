@@ -170,6 +170,58 @@ VCard &VCard::operator=(const VCard &from)
 
 VCard::~VCard() { }
 
+static QDomElement photoElement(QDomDocument *doc, const QByteArray &bytes, const QString &uri = {})
+{
+    auto photo = doc->createElementNS("vcard-temp", "PHOTO");
+    if (!bytes.isEmpty()) {
+        photo.appendChild(::textTagNS(doc, "vcard-temp", "TYPE", image2type(bytes)));
+        photo.appendChild(::textTagNS(doc, "vcard-temp", "BINVAL", foldString(QCA::Base64().arrayToString(bytes))));
+    } else {
+        photo.appendChild(::textTagNS(doc, "vcard-temp", "EXTVAL", uri));
+    }
+    return photo;
+}
+
+QDomElement VCard::photoOf(const QDomElement &card)
+{
+    return childElementsByTagNameNS(card, "vcard-temp", "PHOTO").item(0).toElement();
+}
+
+static QDomElement withoutPhoto(const QDomElement &source)
+{
+    auto card = source.cloneNode(true).toElement();
+    const auto photos = childElementsByTagNameNS(card, "vcard-temp", "PHOTO");
+    for (int i = 0; i < photos.size(); ++i)
+        card.removeChild(photos.item(i));
+    return card;
+}
+
+QDomElement VCard::withPhoto(const QDomElement &original, const QByteArray &bytes)
+{
+    if (!isElementNS(original, "vcard-temp", "vCard"))
+        return {};
+    if (bytes.isEmpty() && photoOf(original).isNull())
+        return original;
+
+    auto card = withoutPhoto(original);
+    if (!bytes.isEmpty()) {
+        auto doc = card.ownerDocument();
+        card.appendChild(photoElement(&doc, bytes));
+    }
+    return card;
+}
+
+QDomElement VCard::withProfile(const QDomElement &original, const QDomElement &fields)
+{
+    if (!isElementNS(original, "vcard-temp", "vCard") || !isElementNS(fields, "vcard-temp", "vCard"))
+        return {};
+    auto card = withoutPhoto(fields);
+    const auto photo = photoOf(original);
+    if (!photo.isNull())
+        card.appendChild(card.ownerDocument().importNode(photo, true));
+    return card;
+}
+
 QDomElement VCard::toXml(QDomDocument *doc) const
 {
     QDomElement v = doc->createElementNS("vcard-temp", "vCard");
@@ -200,17 +252,8 @@ QDomElement VCard::toXml(QDomDocument *doc) const
     if (!d->nickName.isEmpty())
         v.appendChild(textTag(doc, "NICKNAME", d->nickName));
 
-    if (!d->photo.isEmpty() || !d->photoURI.isEmpty()) {
-        QDomElement w = doc->createElement("PHOTO");
-
-        if (!d->photo.isEmpty()) {
-            w.appendChild(textTag(doc, "TYPE", image2type(d->photo)));
-            w.appendChild(textTag(doc, "BINVAL", foldString(QCA::Base64().arrayToString(d->photo))));
-        } else if (!d->photoURI.isEmpty())
-            w.appendChild(textTag(doc, "EXTVAL", d->photoURI));
-
-        v.appendChild(w);
-    }
+    if (!d->photo.isEmpty() || !d->photoURI.isEmpty())
+        v.appendChild(photoElement(doc, d->photo, d->photoURI));
 
     if (!d->gender.isEmpty())
         v.appendChild(textTag(doc, "GENDER", d->gender));
@@ -498,7 +541,7 @@ VCard VCard::fromXml(const QDomElement &q)
             v.d->suffixName = subTagText(i, "SUFFIX");
         } else if (tag == "NICKNAME")
             v.d->nickName = i.text().trimmed();
-        else if (tag == "PHOTO") {
+        else if (tag == "PHOTO" && (i.namespaceURI().isEmpty() || i.namespaceURI() == QLatin1String("vcard-temp"))) {
             static QRegularExpression newlines("[\r\n]+");
             v.d->photo    = QCA::Base64().stringToArray(subTagText(i, "BINVAL").replace(newlines, "")).toByteArray();
             v.d->photoURI = subTagText(i, "EXTVAL");

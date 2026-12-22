@@ -29,6 +29,7 @@
 #include <QList>
 #include <QString>
 #include <QtXml>
+#include <functional>
 
 namespace XMPP {
 class BoBData;
@@ -243,6 +244,12 @@ public:
     void set(const VCard &);
     void set(const Jid &, const VCard &, bool isTarget = false);
 
+    // Fetch our current card and write the transformed XML. Return the
+    // original node to skip the write or a null element to abort. Only
+    // item-not-found is treated as an empty card on a failed GET.
+    void edit(std::function<QDomElement(const QDomElement &)> transform, std::function<bool()> current = {});
+    QDomElement vcardXml() const;
+
     const Jid   &jid() const;
     const VCard &vcard() const;
 
@@ -250,7 +257,8 @@ public:
     bool take(const QDomElement &x);
 
 private:
-    int type;
+    enum Phase { Idle, Get, Set } phase = Idle;
+    void prepareSet(const QString &target, const QString &requestId);
 
     class Private;
     Private *d = nullptr;

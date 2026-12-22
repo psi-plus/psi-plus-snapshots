@@ -32,6 +32,7 @@
 #include <QList>
 #include <QRegularExpression>
 #include <QTimer>
+#include <utility>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 #include <QTimeZone>
 #endif
@@ -1048,51 +1049,59 @@ bool JT_PushMessage::take(const QDomElement &e)
 //----------------------------------------------------------------------------
 class JT_VCard::Private {
 public:
-    Private() = default;
-
     QDomElement iq;
+    QDomElement xml;
     Jid         jid;
     VCard       vcard;
+
+    std::function<QDomElement(const QDomElement &)> transform;
+    std::function<bool()> current;
 };
 
-JT_VCard::JT_VCard(Task *parent) : Task(parent)
+JT_VCard::JT_VCard(Task *parent) : Task(parent), d(new Private)
 {
-    type = -1;
-    d    = new Private;
+    connect(this, &Task::finished, this, [this] { phase = Idle; });
 }
 
 JT_VCard::~JT_VCard() { delete d; }
 
-void JT_VCard::get(const Jid &_jid)
+void JT_VCard::get(const Jid &jid)
 {
-    type          = 0;
-    d->jid        = _jid;
-    d->iq         = createIQ(doc(), "get", type == 1 ? Jid().full() : d->jid.full(), id());
-    QDomElement v = doc()->createElementNS("vcard-temp", "vCard");
-    d->iq.appendChild(v);
+    phase  = Get;
+    d->jid = jid;
+    d->iq  = createIQ(doc(), "get", jid.full(), id());
+    d->iq.appendChild(doc()->createElementNS("vcard-temp", "vCard"));
+}
+
+void JT_VCard::edit(std::function<QDomElement(const QDomElement &)> transform, std::function<bool()> current)
+{
+    get({});
+    d->transform = std::move(transform);
+    d->current   = std::move(current);
 }
 
 const Jid &JT_VCard::jid() const { return d->jid; }
 
 const VCard &JT_VCard::vcard() const { return d->vcard; }
 
-void JT_VCard::set(const VCard &card)
-{
-    type     = 1;
-    d->vcard = card;
-    d->jid   = "";
-    d->iq    = createIQ(doc(), "set", d->jid.full(), id());
-    d->iq.appendChild(card.toXml(doc()));
-}
+QDomElement JT_VCard::vcardXml() const { return d->xml; }
 
-// isTarget is when we setting target's vCard. for example in case of muc own vCard
+void JT_VCard::set(const VCard &card) { set({}, card); }
+
+// isTarget is when we set a target's vCard, for example a MUC room.
 void JT_VCard::set(const Jid &j, const VCard &card, bool isTarget)
 {
-    type     = 1;
     d->vcard = card;
     d->jid   = j;
-    d->iq    = createIQ(doc(), "set", isTarget ? j.full() : "", id());
-    d->iq.appendChild(card.toXml(doc()));
+    d->xml   = card.toXml(doc());
+    prepareSet(isTarget ? j.full() : QString(), id());
+}
+
+void JT_VCard::prepareSet(const QString &target, const QString &requestId)
+{
+    phase = Set;
+    d->iq = createIQ(doc(), "set", target, requestId);
+    d->iq.appendChild(d->xml);
 }
 
 void JT_VCard::onGo() { send(d->iq); }
@@ -1102,35 +1111,70 @@ bool JT_VCard::take(const QDomElement &x)
     Jid to = d->jid;
     if (to.bare() == client()->jid().bare())
         to = client()->host();
-    if (!iqVerify(x, to, id()))
+    if (phase == Idle || !iqVerify(x, to, d->iq.attribute("id")))
         return false;
 
-    if (x.attribute("type") == "result") {
-        if (type == 0) {
-            for (QDomNode n = x.firstChild(); !n.isNull(); n = n.nextSibling()) {
-                QDomElement q = n.toElement();
-                if (q.isNull())
-                    continue;
-
-                if (q.tagName().toUpper() == "VCARD") {
-                    d->vcard = VCard::fromXml(q);
-                    if (d->vcard) {
-                        setSuccess();
-                        return true;
-                    }
-                }
-            }
-
-            setError(ErrDisc + 1, tr("No vCard available"));
-            return true;
-        } else {
-            setSuccess();
-            return true;
-        }
-    } else {
-        setError(x);
+    const auto reply = x.attribute("type");
+    if (reply != "result" && reply != "error")
+        return false;
+    if (d->current && !d->current()) {
+        setError(0, tr("vCard edit superseded"));
+        return true;
     }
 
+    QDomElement original;
+    if (reply == "error") {
+        const auto error = x.firstChildElement("error");
+        if (error.isNull()) {
+            setError(0, tr("Invalid vCard error response"));
+            return true;
+        }
+        const auto missing = error.firstChildElement("item-not-found");
+        if (phase != Get || !d->transform
+            || missing.namespaceURI() != QLatin1String("urn:ietf:params:xml:ns:xmpp-stanzas")) {
+            setError(x);
+            return true;
+        }
+        original = doc()->createElementNS("vcard-temp", "vCard");
+    } else if (phase == Set) {
+        setSuccess();
+        return true;
+    } else if (!d->transform) {
+        // Keep ordinary reads tolerant of older servers. An edit requires
+        // an unambiguous, namespaced payload before a write is possible.
+        for (auto card = x.firstChildElement(); !card.isNull(); card = card.nextSiblingElement()) {
+            d->vcard = VCard::fromXml(card);
+            if (d->vcard) {
+                d->xml = card;
+                setSuccess();
+                return true;
+            }
+        }
+        setError(ErrDisc + 1, tr("No vCard available"));
+        return true;
+    } else {
+        const auto card = x.firstChildElement();
+        if (!isElementNS(card, "vcard-temp", "vCard") || !card.nextSiblingElement().isNull()) {
+            setError(0, tr("No vCard available"));
+            return true;
+        }
+        original = card;
+    }
+
+    d->xml = d->transform(original);
+    if (!isElementNS(d->xml, "vcard-temp", "vCard")) {
+        setError(0, tr("Invalid vCard edit"));
+        return true;
+    }
+    d->vcard = VCard::fromXml(d->xml);
+    if (d->xml == original) {
+        setSuccess();
+    } else {
+        // A delayed copy of the GET response must never acknowledge the SET.
+        d->xml = doc()->importNode(d->xml, true).toElement();
+        prepareSet(QString(), genUniqueID());
+        send(d->iq);
+    }
     return true;
 }
 

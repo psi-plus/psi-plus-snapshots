@@ -46,6 +46,11 @@ public:
     inline       operator bool() const { return !!d; }
     static VCard makeEmpty();
 
+    // Lossless XEP-0054 edits. Preserve other namespaces and unrecognized fields.
+    static QDomElement photoOf(const QDomElement &card);
+    static QDomElement withPhoto(const QDomElement &original, const QByteArray &bytes);
+    static QDomElement withProfile(const QDomElement &original, const QDomElement &fields);
+
     const QString &version() const;
     void           setVersion(const QString &);
 

@@ -142,13 +142,7 @@ void CapsRegistry::load()
 
     // keep unseen info for last 3 month. adjust if required
     QDateTime validTime = QDateTime::currentDateTime().addMonths(-3);
-    for (QDomNode n = caps.firstChild(); !n.isNull(); n = n.nextSibling()) {
-        QDomElement i = n.toElement();
-        if (i.isNull()) {
-            qWarning("capsregistry.cpp: Null element");
-            continue;
-        }
-
+    for (auto i = caps.firstChildElement(); !i.isNull(); i = i.nextSiblingElement()) {
         if (i.tagName() == "info") {
             const auto node = i.attribute("node");
             const auto sep = node.lastIndexOf(QLatin1Char('#'));
