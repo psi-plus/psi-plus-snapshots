@@ -83,8 +83,8 @@ UpdateRepo()
     echo "Updating ${MAIN_DIR}/${MOD}"
     cd "${MAIN_DIR}/${MOD}"
     git checkout -f -q master
-    git fetch --prune origin
-    git reset --hard "origin/master"
+    git fetch -q --prune origin
+    git reset --hard -q "origin/master"
     echo
 }
 
@@ -92,7 +92,6 @@ UpdateSubmodules()
 {
     cd "${MAIN_DIR}/${MOD}"
     git submodule update --init --recursive --filter=blob:none
-    echo
 }
 
 UpdateOrDownloadRepo()
@@ -111,7 +110,7 @@ UpdateRepoAtCommit()
         echo "Error! Commit ${1} not found in ${MAIN_DIR}/${MOD}"
         exit 1
     fi
-    git -C "${MAIN_DIR}/${MOD}" checkout --detach "${1}"
+    git -C "${MAIN_DIR}/${MOD}" checkout -q --detach "${1}"
 }
 
 CopyGitHubDir()
@@ -304,7 +303,6 @@ echo "* UsrSCTP sources are copied to iris/3rdparty/usrsctp."
 for FILE in .archive-version iris/.archive-version iris/3rdparty/qca/.archive-version; do
     rm -f "${SNAPSHOTS_DIR}/${FILE}"
 done
-echo "* Unexpanded .archive-version templates are removed."
 
 IRIS_TAG=$(git -C "${MAIN_DIR}/psi/iris" describe --tags --abbrev=0 --match "v[0-9]*" 2> /dev/null || true)
 case "${IRIS_TAG}" in
@@ -316,7 +314,6 @@ case "${IRIS_TAG}" in
         ;;
 esac
 printf '%s\n' "${IRIS_TAG}" > "${SNAPSHOTS_DIR}/iris/.version"
-echo "* Iris version file is created: ${IRIS_TAG}"
 
 FROM_STR="option(PSI_PLUS .*\$"
 TO_STR="option(PSI_PLUS \"Build Psi+ client instead of Psi\" ON)"
@@ -342,7 +339,6 @@ echo "* All plugins from Psi project are copied."
 CopyGitHubDir "${MAIN_DIR}/psi" "${SNAPSHOTS_DIR}"
 CopyGitHubDir "${MAIN_DIR}/psi/iris" "${SNAPSHOTS_DIR}/iris"
 CopyGitHubDir "${MAIN_DIR}/psimedia" "${SNAPSHOTS_DIR}/plugins/generic/psimedia"
-echo "* CI scripts and workflows are copied."
 
 rsync -a "${MAIN_DIR}/resources/sound/" "${SNAPSHOTS_DIR}/sound/"
 echo "* Extra sound files from Psi project are copied."
@@ -367,7 +363,7 @@ if [ ! -f "${PSI_VERSION_MODULE}" ]; then
 fi
 cmake -DPROJECT_SOURCE_DIR="${MAIN_DIR}/psi" \
       -DPSI_SNAPSHOT_VERSION_OUTPUT="${SNAPSHOTS_DIR}/.version" \
-      -P "${PSI_VERSION_MODULE}"
+      -P "${PSI_VERSION_MODULE}" > /dev/null
 if [ ! -s "${SNAPSHOTS_DIR}/.version" ]; then
     echo "Error! Version file is not generated"
     exit 1
@@ -377,8 +373,6 @@ if [ -z "${NEW_VER}" ]; then
     echo "Error! Cannot determine the snapshot version"
     exit 1
 fi
-echo "* Version file is created:"
-cat "${SNAPSHOTS_DIR}/.version"
 
 MANIFEST_KEYS=".
 3rdparty/http-parser
@@ -435,7 +429,6 @@ EOF
     printf '  }\n'
     printf '}\n'
 } > "${SNAPSHOTS_DIR}/SOURCE-MANIFEST.json"
-echo "* SOURCE-MANIFEST.json is created."
 
 # Update repo and run an analysis
 git add -A .
@@ -451,7 +444,7 @@ TEST_ALL=$(LC_ALL=C git status | grep ":   " |
 if [ "${TEST_ALL}" = "0" ]; then
     echo "Updating is not required!"
     git reset -q
-    git checkout -f HEAD .
+    git checkout -q -f HEAD .
     git clean -fdq
     echo
     exit 0
@@ -461,6 +454,10 @@ OLD_VER=$(cd "${SNAPSHOTS_DIR}" && git tag -l | sort -V | tail -n1)
 
 echo "OLD_VER = ${OLD_VER}"
 echo "NEW_VER = ${NEW_VER}"
+echo
+
+echo "Version file is created:"
+cat "${SNAPSHOTS_DIR}/.version"
 echo
 
 COMMENT="Current version of Psi+ is ${NEW_VER}
