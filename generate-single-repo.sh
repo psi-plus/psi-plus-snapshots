@@ -3,7 +3,7 @@
 # Author:  Boris Pek <tehnick-8@yandex.ru>
 # License: GPLv2 or later
 # Created: 2012-02-13
-# Updated: 2026-11-14
+# Updated: 2026-12-23
 # Version: N/A
 
 set -e
@@ -37,7 +37,7 @@ DownloadRepo()
 {
     echo "Downloading ${MAIN_DIR}/${MOD}"
     cd "${MAIN_DIR}"
-    git clone "${URL}"
+    git clone --filter=blob:none "${URL}"
     echo
 }
 
@@ -53,8 +53,7 @@ UpdateRepo()
 UpdateSubmodules()
 {
     cd "${MAIN_DIR}/${MOD}"
-    git submodule init
-    git submodule update
+    git submodule update --init --filter=blob:none
     echo
 }
 
