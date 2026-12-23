@@ -1,0 +1,369 @@
+name: Build and test
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: psimedia-rtp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-policy:
+    name: Check automatic CI policy
+    runs-on: ubuntu-latest
+    outputs:
+      run_ci: ${{ steps.policy.outputs.run_ci }}
+    steps:
+      - name: Check commit messages for skip ci
+        id: policy
+        uses: actions/github-script@v7
+        with:
+          script: |
+            let messages = [];
+            if (context.eventName === 'push') {
+              messages = (context.payload.commits || []).map(commit => commit.message);
+              messages.push(context.payload.head_commit?.message || '');
+            } else if (context.eventName === 'pull_request') {
+              // Check the PR head, not GitHub's synthetic merge commit or the PR title.
+              const head = context.payload.pull_request.head;
+              const { data } = await github.rest.repos.getCommit({
+                owner: head.repo.owner.login,
+                repo: head.repo.name,
+                ref: head.sha
+              });
+              messages = [data.commit.message];
+            }
+            // Manual runs deliberately ignore skip instructions.
+            const run = !messages.some(message => message.toLowerCase().includes('skip ci'));
+            core.setOutput('run_ci', String(run));
+            core.info(run ? 'CI enabled' : 'Automatic builds skipped by commit message');
+      - uses: actions/checkout@v4
+        if: steps.policy.outputs.run_ci == 'true'
+      - name: Verify dependency lock and consumers
+        if: steps.policy.outputs.run_ci == 'true'
+        run: python3 -B -m unittest discover -s tests/dependency_lock -p 'test_*.py' -v
+      - name: Verify SDK download and installation control flow
+        if: steps.policy.outputs.run_ci == 'true'
+        shell: pwsh
+        run: ./tests/dependency_lock/windows-installers.ps1
+
+  qt6-gstreamer:
+    needs: ci-policy
+    if: needs.ci-policy.outputs.run_ci == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve dependency lock
+        id: dependencies
+        uses: ./.github/actions/load-dependencies
+
+      - name: Checkout matching Psi plugin API
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.dependencies.outputs.psi_repository }}
+          ref: ${{ steps.dependencies.outputs.psi_ref }}
+          path: _psi
+          fetch-depth: 1
+
+      - name: Verify locked Psi API checkout
+        run: python3 .github/scripts/resolve-dependencies.py --verify-psi-dir _psi
+
+      - name: Install Qt and GStreamer dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            ninja-build \
+            qtbase5-dev \
+            qt6-base-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev \
+            libsrtp2-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-tools
+
+      - name: Configure provider regressions
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=OFF \
+            -DPSIMEDIA_BUILD_TESTS=ON
+
+      - name: Build provider regressions
+        run: cmake --build build --parallel 2
+
+      - name: Test provider regressions
+        env:
+          GST_DEBUG_NO_COLOR: '1'
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j1
+
+      - name: Configure secure RTP regressions with ASan
+        shell: bash
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
+            -DCMAKE_CXX_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
+            -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address' \
+            -DCMAKE_SHARED_LINKER_FLAGS='-fsanitize=address' \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=OFF \
+            -DPSIMEDIA_BUILD_TESTS=ON \
+            -DPSIMEDIA_ENABLE_SRTP=ON
+
+      - name: Build secure RTP regressions with ASan
+        run: cmake --build build-asan --parallel 2
+
+      - name: Test secure RTP regressions with ASan
+        env:
+          ASAN_OPTIONS: abort_on_error=1:detect_leaks=0:strict_string_checks=1
+          GST_DEBUG_NO_COLOR: '1'
+        run: ctest --test-dir build-asan --output-on-failure --no-tests=error -j1
+
+      - name: Configure provider without SRTP
+        shell: bash
+        run: |
+          cmake -S . -B build-no-srtp -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=OFF \
+            -DPSIMEDIA_BUILD_TESTS=OFF \
+            -DPSIMEDIA_ENABLE_SRTP=OFF
+
+      - name: Build provider without SRTP
+        run: cmake --build build-no-srtp --parallel 2
+
+      - name: Configure as CMake subproject
+        shell: bash
+        run: |
+          mkdir -p _subproject
+          cat > _subproject/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          project(psimedia_subproject_smoke LANGUAGES CXX)
+          set(QT_DEFAULT_MAJOR_VERSION 6 CACHE STRING "" FORCE)
+          set(BUILD_DEMO OFF CACHE BOOL "" FORCE)
+          set(BUILD_PSIPLUGIN OFF CACHE BOOL "" FORCE)
+          set(PSIMEDIA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(PSIMEDIA_ENABLE_SRTP ON CACHE BOOL "" FORCE)
+          add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/.." psimedia)
+          EOF
+          cmake -S _subproject -B build-subproject -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build as CMake subproject
+        run: cmake --build build-subproject --parallel 2
+
+      - name: Configure with Psi plugin API
+        shell: bash
+        run: |
+          cmake -S . -B build-psi-plugin -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=ON \
+            -DPSIMEDIA_BUILD_TESTS=OFF \
+            -DPLUGINS_ROOT_DIR="$GITHUB_WORKSPACE/_psi/plugins"
+
+      - name: Build with Psi plugin API
+        run: cmake --build build-psi-plugin --parallel 2
+
+      - name: Configure Qt5 compatibility
+        shell: bash
+        run: |
+          cmake -S . -B build-qt5 -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQT_DEFAULT_MAJOR_VERSION=5 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=OFF \
+            -DPSIMEDIA_BUILD_TESTS=OFF
+
+      - name: Build Qt5 compatibility
+        run: cmake --build build-qt5 --parallel 2
+
+  windows:
+    needs: ci-policy
+    if: needs.ci-policy.outputs.run_ci == 'true'
+    uses: ./.github/workflows/windows.yml
+
+  macos-qt6-srtp:
+    needs: ci-policy
+    if: needs.ci-policy.outputs.run_ci == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve dependency lock
+        id: dependencies
+        uses: ./.github/actions/load-dependencies
+
+      - name: Checkout matching Psi plugin API
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.dependencies.outputs.psi_repository }}
+          ref: ${{ steps.dependencies.outputs.psi_ref }}
+          path: _psi
+          fetch-depth: 1
+
+      - name: Verify locked Psi API checkout
+        run: python3 .github/scripts/resolve-dependencies.py --verify-psi-dir _psi
+
+      - name: Install Qt, GStreamer and libSRTP
+        run: brew install cmake ninja qt gstreamer srtp pkgconf
+
+      - uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: macos-qt6-provider
+
+      - name: Configure secure Psi media plugin
+        shell: bash
+        run: |
+          cmake -S . -B build-macos -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_INSTALL_PREFIX="$PWD/stage" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=ON \
+            -DPSIMEDIA_BUILD_TESTS=OFF \
+            -DPSIMEDIA_BUILD_SCREENCAPTUREKIT_TESTS=ON \
+            -DPSIMEDIA_ENABLE_SRTP=ON \
+            -DPLUGINS_ROOT_DIR="$PWD/_psi/plugins"
+
+      - name: Build and install secure Psi media plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-macos --parallel 2
+          cmake --install build-macos
+
+      - name: Verify installed macOS SRTP runtime link
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin=$(find stage -type f -name '*mediaplugin*.dylib' -print -quit)
+          test -n "$plugin"
+          echo "MACOS_MEDIA_PLUGIN=$plugin"
+          otool -L "$plugin" | tee plugin-dependencies.txt
+          grep -Eiq 'srtp' plugin-dependencies.txt
+
+      - name: Check ScreenCaptureKit source registration without recording permission
+        run: ctest --test-dir build-macos -R '^psimedia_screencapturekit_registration$' --output-on-failure
+
+  ubuntu-deb-package:
+    needs: ci-policy
+    if: needs.ci-policy.outputs.run_ci == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            release: '24.04'
+            qt_major: '5'
+            qt_dev: qtbase5-dev
+          - runner: ubuntu-26.04
+            release: '26.04'
+            qt_major: '6'
+            qt_dev: qt6-base-dev
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve dependency lock
+        id: dependencies
+        uses: ./.github/actions/load-dependencies
+
+      - name: Checkout matching Psi plugin API
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.dependencies.outputs.psi_repository }}
+          ref: ${{ steps.dependencies.outputs.psi_ref }}
+          path: _psi
+          fetch-depth: 1
+
+      - name: Verify locked Psi API checkout
+        run: python3 .github/scripts/resolve-dependencies.py --verify-psi-dir _psi
+
+      - name: Install Debian package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config dpkg-dev fakeroot file \
+            "${{ matrix.qt_dev }}" libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev libsrtp2-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+
+      - name: Configure Debian package
+        run: |
+          cmake -S . -B build-deb -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DQT_DEFAULT_MAJOR_VERSION=${{ matrix.qt_major }} \
+            -DBUILD_DEMO=OFF \
+            -DBUILD_PSIPLUGIN=ON \
+            -DPSIMEDIA_BUILD_TESTS=OFF \
+            -DPSIMEDIA_ENABLE_SRTP=ON \
+            -DPSIMEDIA_BUILD_DEB_PACKAGE=ON \
+            -DPLUGINS_ROOT_DIR="$GITHUB_WORKSPACE/_psi/plugins"
+
+      - name: Build and inspect Debian package
+        run: |
+          set -euo pipefail
+          cmake --build build-deb --parallel 2
+          mkdir -p artifacts
+          cpack --config build-deb/CPackConfig.cmake -G DEB -B artifacts
+          pkg=$(find artifacts -maxdepth 1 -type f -name '*.deb' -print -quit)
+          test -n "$pkg"
+          dpkg-deb -I "$pkg"
+          dpkg-deb -c "$pkg"
+          depends=$(dpkg-deb -f "$pkg" Depends)
+          echo "DEB_DEPENDS=$depends"
+          echo "$depends" | grep -i libsrtp
+          dpkg-deb -c "$pkg" | grep '/psi/plugins/' | grep 'mediaplugin'
+
+      - name: Install package in clean Ubuntu fixture
+        env:
+          UBUNTU_RELEASE: ${{ matrix.release }}
+        run: |
+          set -euo pipefail
+          pkg=$(find artifacts -maxdepth 1 -type f -name '*.deb' -print -quit)
+          cp "$pkg" artifacts/psimedia-test.deb
+          cat > artifacts/verify-package.sh <<'EOF'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y /artifacts/psimedia-test.deb
+          plugin=$(dpkg -L psi-plugin-psimedia | grep '/psi/plugins/' | grep 'mediaplugin' | head -n1)
+          test -n "$plugin"
+          ldd "$plugin"
+          ldd "$plugin" | grep -i srtp
+          EOF
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/artifacts:/artifacts:ro" \
+            "ubuntu:$UBUNTU_RELEASE" \
+            bash /artifacts/verify-package.sh
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: psimedia-${{ matrix.runner }}-qt${{ matrix.qt_major }}-deb
+          path: artifacts/*.deb
+          if-no-files-found: error
+          retention-days: 14

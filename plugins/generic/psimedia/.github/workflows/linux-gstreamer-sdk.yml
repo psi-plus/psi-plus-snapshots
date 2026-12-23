@@ -1,0 +1,97 @@
+name: Linux GStreamer extra SDK
+on:
+  pull_request:
+    paths:
+      - 'ci/linux/**'
+      - '.github/workflows/linux-gstreamer-sdk.yml'
+  create:
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+        description: Publish the SDK from the reviewed master commit
+permissions:
+  contents: read
+jobs:
+  build:
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'create' && github.event.ref_type == 'branch' &&
+       startsWith(github.event.ref, 'release-gstreamer-sdk/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release request
+        id: plan
+        env:
+          REQUEST_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -er .sdk_tag ci/linux/gstreamer-extra.lock.json)
+          [[ "$tag" =~ ^gstreamer-sdk-linux-v[0-9]+$ ]]
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == create ]]; then
+            test "$GITHUB_REF_NAME" = "release-gstreamer-sdk/${tag#gstreamer-sdk-linux-}"
+            test "$(git ls-remote origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+            publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REQUEST_PUBLISH" == true ]]; then
+            publish=true
+          fi
+          if [[ "$publish" == true ]]; then
+            test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
+          fi
+          printf 'tag=%s\npublish=%s\n' "$tag" "$publish" >> "$GITHUB_OUTPUT"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ meson ninja-build pkg-config cmake git curl jq xz-utils patchelf \
+            libabsl-dev libssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base
+      - name: Build and verify AEC and SRTP SDK
+        run: bash ci/linux/build-gstreamer-extra.sh "$RUNNER_TEMP/sdk-assets"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gstreamer-extra-ubuntu-24.04-x86_64
+          path: ${{ runner.temp }}/sdk-assets/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: psimedia-linux-gstreamer-sdk-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gstreamer-extra-ubuntu-24.04-x86_64
+          path: assets
+      - name: Publish immutable SDK
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum --check SHA256SUMS.txt
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::SDK release already exists"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::SDK tag already exists"
+            exit 1
+          fi
+          gh release create "$TAG" * -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Linux GStreamer extra SDK ${TAG#gstreamer-sdk-linux-}" \
+            --notes "Ubuntu 24.04 x86_64 / GStreamer 1.24.2. WebRTC Audio Processing 1.3, webrtcdsp and OpenSSL-backed libSRTP 2.8.2, with checksums and corresponding sources." \
+            --latest=false
