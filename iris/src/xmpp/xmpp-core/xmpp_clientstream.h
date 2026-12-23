@@ -157,6 +157,8 @@ public:
     QDomElement             errorAppSpec() const;
 
     // extra
+    // Raw XML remains unmodified on the wire. With stream management active,
+    // it must be a complete XML fragment so stanzas can be tracked.
     void writeDirect(const QString &s);
     void setNoopTime(int mills);
 

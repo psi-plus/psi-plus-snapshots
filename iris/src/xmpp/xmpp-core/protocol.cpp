@@ -632,7 +632,7 @@ void CoreProtocol::needTimer(int seconds)
     timeout_sec = seconds;
 }
 
-void CoreProtocol::sendStanza(const QDomElement &e)
+void CoreProtocol::trackOutgoingStanza(const QDomElement &e)
 {
     if (sm.isActive()) {
         int len = sm.addUnacknowledgedStanza(e);
@@ -640,7 +640,36 @@ void CoreProtocol::sendStanza(const QDomElement &e)
             if (needSMRequest())
                 event = ESend;
     }
+}
+
+void CoreProtocol::sendStanza(const QDomElement &e)
+{
+    trackOutgoingStanza(e);
     BasicProtocol::sendStanza(e);
+}
+
+void CoreProtocol::sendDirect(const QString &s)
+{
+    if (sm.isActive()) {
+        // Raw XML is used by plugins and the XML console. It is a stream
+        // fragment, so restore the inherited namespaces before parsing.
+        // Keep the wire text unchanged, but retain each actual stanza for
+        // acknowledgement and resumption, just as with sendStanza().
+        const auto framed = QByteArray("<stream xmlns='") + defaultNamespace().toUtf8()
+            + "' xmlns:stream='" NS_ETHERX "'>" + s.toUtf8() + "</stream>";
+        const auto parsed = Parser::parseDocument(framed);
+        const auto root   = parsed.documentElement();
+        if (root.isNull()) {
+            // Partial or malformed XML cannot be accounted for reliably.
+            qWarning("Cannot send incomplete or invalid raw XML with stream management enabled");
+            return;
+        }
+        for (auto e = root.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
+            if (isValidStanza(e))
+                trackOutgoingStanza(e);
+        }
+    }
+    BasicProtocol::sendDirect(s);
 }
 
 void CoreProtocol::startClientOut(const Jid &_jid, bool _oldOnly, bool tlsActive, bool _doAuth, bool _doCompress)

@@ -171,6 +171,44 @@ static void testSMAcknowledgements()
     check(sm.processAcknowledgement(1) && sm.takeAckedCount() == 1, "Final acknowledgement lost");
 }
 
+static void testSMRawStanzas()
+{
+    CoreProtocol protocol;
+    QDomDocument doc;
+    protocol.sm.start(QStringLiteral("raw"));
+    protocol.sm.state().server_last_handled = 32;
+    // Exact counter mismatch from sending a picture with Psi's Image plugin.
+    protocol.sendDirect(QStringLiteral("<message id='raw'><body>Image received.</body>"
+                                       "<html xmlns='http://jabber.org/protocol/xhtml-im'>"
+                                       "<body xmlns='http://www.w3.org/1999/xhtml'>"
+                                       "<img src='data:image/jpeg;base64,/9j/2Q=='/>"
+                                       "</body></html></message>"));
+    check(protocol.sm.state().send_queue.size() == 1, "Raw image stanza not tracked");
+    check(protocol.sm.processAcknowledgement(33) && protocol.sm.takeAckedCount() == 1,
+          "Valid acknowledgement for raw image stanza rejected");
+
+    protocol.sendStanza(doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message")));
+    protocol.sendDirect(QStringLiteral("<message id='raw2'><body> </body></message>"
+                                       "<r xmlns='urn:xmpp:sm:3'/>"
+                                       "<a xmlns='urn:xmpp:sm:3' h='0'/>"
+                                       "<c:presence xmlns:c='jabber:client' id='p'/>"
+                                       "<iq type='get' id='i'><query xmlns='urn:example'/></iq>"
+                                       "<message xmlns='urn:example'/>"));
+    const auto &queue = protocol.sm.state().send_queue;
+    check(queue.size() == 4, "Raw stanza/control frame accounting is wrong");
+    check(queue.at(1).attribute(QStringLiteral("id")) == QStringLiteral("raw2")
+              && queue.at(1).firstChildElement(QStringLiteral("body")).text() == QStringLiteral(" "),
+          "Raw stanza content or queue order lost");
+    check(queue.at(2).localName() == QStringLiteral("presence")
+              && queue.at(3).localName() == QStringLiteral("iq"),
+          "Prefixed or additional raw stanza not tracked");
+    protocol.sendDirect(QStringLiteral("<message>"));
+    check(queue.size() == 4, "Incomplete XML changed SM counters");
+    check(!protocol.sm.processAcknowledgement(38), "Excess ACK accepted after raw stanza");
+    check(protocol.sm.processAcknowledgement(37) && queue.isEmpty() && protocol.sm.takeAckedCount() == 4,
+          "Mixed typed/raw stanza acknowledgement rejected");
+}
+
 static void testSMNegotiation()
 {
     const auto features = QByteArrayLiteral("<stream:features><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/>"
@@ -215,6 +253,7 @@ int main(int argc, char **argv)
     testBinding();
     testStream();
     testSMAcknowledgements();
+    testSMRawStanzas();
     testSMNegotiation();
     return 0;
 }

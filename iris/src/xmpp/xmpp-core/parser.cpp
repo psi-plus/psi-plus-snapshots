@@ -245,7 +245,8 @@ public:
         Q_ASSERT_X(!curElement.isNull(), "xml parser", "XML reader hasn't reported error for invalid element close");
         Q_ASSERT_X(
             curElement.namespaceURI() == reader.namespaceUri()
-                && curElement.tagName() == (documentMode ? reader.qualifiedName() : reader.name()), "xml parser",
+                && (documentMode ? curElement.nodeName() == reader.qualifiedName() : curElement.tagName() == reader.name()),
+            "xml parser",
             qPrintable(
                 QString("XML reader hasn't reported open/close tags mismatch. expected close for <%1 xmlns=\"%2\"> "
                         "but got close for <%3 xmlns=\"%4\">")

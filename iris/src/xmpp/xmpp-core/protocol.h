@@ -270,6 +270,7 @@ public:
 
     // reimplemented to do SM
     void sendStanza(const QDomElement &e);
+    void sendDirect(const QString &s);
 
     void startClientOut(const Jid &jid, bool oldOnly, bool tlsActive, bool doAuth, bool doCompression);
     void startServerOut(const QString &to);
@@ -364,6 +365,7 @@ private:
     bool normalStep(const QDomElement &e);
     bool dialbackStep(const QDomElement &e);
 
+    void trackOutgoingStanza(const QDomElement &e);
     bool needSMRequest();
 
     // reimplemented

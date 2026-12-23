@@ -208,6 +208,15 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         s.appendChild(s.createTextElement(QStringLiteral("jabber:client"), QStringLiteral("body"), id));
         stream.write(s);
     };
+    auto sendRaw = [&](const QString &id) {
+        // The same raw XHTML-IM path used by Psi's Image plugin.
+        stream.writeDirect(QStringLiteral("<message to='%1' type='chat' id='%2'>"
+                                          "<body>Image 4 bytes received.</body>"
+                                          "<html xmlns='http://jabber.org/protocol/xhtml-im'>"
+                                          "<body xmlns='http://www.w3.org/1999/xhtml'>"
+                                          "<br/><img src='data:image/jpeg;base64,/9j/2Q==' alt='img'/>"
+                                          "</body></html></message>").arg(receiver->jid().full(), id));
+    };
     auto requestAck = [&]() {
         stream.writeDirect(QStringLiteral("<r xmlns='urn:xmpp:sm:3'/>"));
     };
@@ -232,6 +241,11 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
     if (!check(waitFor([&]() { return received.value(initial) == 1; }) && drainAck() && ackTotal == 1,
                "Initial message/ACK did not round-trip"))
         return false;
+    const auto rawInitial = QStringLiteral("iris-sm-raw-initial");
+    sendRaw(rawInitial);
+    if (!check(waitFor([&]() { return received.value(rawInitial) == 1; }) && drainAck() && ackTotal == 2,
+               "Raw XHTML-IM message/ACK did not round-trip"))
+        return false;
 
     // Two explicit reconnects after a real TCP close, then one quiet reconnect
     // through the production SM timeout (up to two 40 s intervals).
@@ -244,7 +258,7 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         ++refused;
         ok = check(proxy.listen(QHostAddress::LocalHost, port), "Cannot restore loopback proxy") && ok;
     });
-    QStringList expected { initial };
+    QStringList expected { initial, rawInitial };
     const QRegularExpression ackElement(QStringLiteral("<(?:[\\w-]+:)?a(?:\\s|/|>)"));
     for (int cycle = 0; cycle < 3; ++cycle) {
         const bool blackhole = cycle == 2;
@@ -270,7 +284,11 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         // The first message reached the peer, but its ACK never reached Iris.
         // The second message enters the real Iris send queue but not Prosody.
         pipe->holdClient = true;
-        send(second);
+        // The raw XML path must also retain the full stanza for resumption.
+        if (cycle == 0)
+            sendRaw(second);
+        else
+            send(second);
         if (!check(waitFor([&]() { return pipe && pipe->blockedClient.contains(second.toUtf8()); })
                        && received.value(second) == 0 && ackTotal == previousTotal,
                    "Fault did not isolate the unhandled stanza and the lost ACK"))
