@@ -1,12 +1,12 @@
 {
-  "version": "2.0.36",
+  "version": "2.0.40",
   "revisions": {
-    ".": "c678a180ef521010a8e65ae5fee2be6b4cd593d3",
+    ".": "509f1b906fe18093de6d3ab463299fad072e68d4",
     "3rdparty/http-parser": "ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d",
     "3rdparty/qhttp": "12655cbf310935f9671109c7d213809416d5055c",
     "3rdparty/qite": "b9ff5ff2f8eeb092dd6cd88b622647d2b82dcf1c",
     "3rdparty/qsourcehighlite": "d78f0d4171580a18646b15425c449db3f2bb240a",
-    "iris": "baae4f223afeb7bebacb2d2bb2793c74d2f079f9",
+    "iris": "88169a7f40af45446f3bd2f8b5c7830a924b185c",
     "iris/3rdparty/jdns": "2933d52d00476b2404015167e4719774270d16e6",
     "iris/3rdparty/qca": "9640eb2b292959c3e8f1ade372fc6b0293ec73a7",
     "iris/3rdparty/usrsctp": "fd070e05a7474f38c7fecdf4d4b6005d2547ee00",

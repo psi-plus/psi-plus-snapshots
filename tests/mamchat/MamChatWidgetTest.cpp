@@ -26,6 +26,7 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QBuffer>
 #include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
@@ -2143,6 +2144,15 @@ private slots:
         QVERIFY(download);
         download->click();
         QVERIFY(bool(opener.saveAsFinished));
+        QVERIFY(bool(opener.saveAsProgress));
+        auto *pending = card->findChild<QLabel *>(QStringLiteral("mamFileStatus"));
+        QVERIFY(pending);
+        opener.saveAsProgress(1);
+        QCOMPARE(pending->text(), QStringLiteral("Saving…"));
+        opener.saveAsFinished({}, QStringLiteral("Commit failed"));
+        QCOMPARE(pending->text(), QStringLiteral("Commit failed"));
+        QVERIFY(download->isEnabled());
+        download->click();
         opener.saveAsFinished(saved, {});
 
         // Save As makes Copy file path available in the same materialized row,
@@ -2151,7 +2161,7 @@ private slots:
         QVERIFY(card);
         auto *status = card->findChild<QLabel *>(QStringLiteral("mamFileStatus"));
         QVERIFY(status);
-        QCOMPARE(status->text(), saved);
+        QCOMPARE(status->text(), QStringLiteral("Saved to %1").arg(saved));
         {
             auto menu = openMenu(status);
             QVERIFY(menu);
@@ -2198,6 +2208,47 @@ private slots:
         QCOMPARE(prose.size(), 2);
         QTRY_VERIFY(prose.first()->contentsMargins().left() >= 7);
         QTRY_COMPARE(prose.last()->contentsMargins().left(), prose.first()->contentsMargins().left());
+    }
+
+    void embeddedDataImagesAreProcessedOnce()
+    {
+        QImage source(119, 220, QImage::Format_RGB32);
+        source.fill(Qt::white);
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(source.save(&buffer, "JPEG"));
+        const auto imageTag = QStringLiteral("<img alt=\"img\" src=\"data:image/jpeg;base64,%1\"/>")
+                                  .arg(QString::fromLatin1(jpeg.toBase64()));
+        // XHTML-IM is serialized into a span with its namespace. The first
+        // image starts beyond the length of the generated resource name.
+        const auto prefix = QStringLiteral("<span xmlns=\"http://www.w3.org/1999/xhtml\">\n<br/>\n");
+        const auto html = prefix + imageTag + QStringLiteral("</span>");
+
+        ChatMessageBody body;
+        body.setRichText(html, {});
+        auto *doc = body.text()->document();
+        auto image = doc->find(QString(QChar::ObjectReplacementCharacter));
+        QVERIFY(!image.isNull());
+        QVERIFY(image.charFormat().isImageFormat());
+        QVERIFY(!body.text()->isHidden());
+        const QUrl resource(image.charFormat().toImageFormat().name());
+        QCOMPARE(doc->resource(QTextDocument::ImageResource, resource).value<QImage>().size(), source.size());
+        QVERIFY(body.text()->heightForWidth(300) >= source.height());
+
+        // Rewriting and removing tags must not skip or revisit later images.
+        QTextDocument multiple;
+        PsiRichText::setText(&multiple, prefix + imageTag
+            + QStringLiteral("<img src=\"file:///psi-forbidden-image.png\"/>") + imageTag + QStringLiteral("</span>"));
+        QTextCursor cursor(&multiple);
+        int count = 0;
+        while (!(cursor = multiple.find(QString(QChar::ObjectReplacementCharacter), cursor)).isNull()) {
+            QVERIFY(cursor.charFormat().isImageFormat());
+            const QUrl url(cursor.charFormat().toImageFormat().name());
+            QCOMPARE(multiple.resource(QTextDocument::ImageResource, url).value<QImage>().size(), source.size());
+            ++count;
+        }
+        QCOMPARE(count, 2);
     }
 
     void bodyAppliesItsOptionsToEveryPart()

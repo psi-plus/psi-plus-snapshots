@@ -12,6 +12,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QPointer>
 #include <QTimer>
 #include <qca.h>
@@ -233,6 +234,16 @@ int main(int argc, char **argv)
 {
     QCoreApplication eventLoop(argc, argv);
     QCA::Initializer qca;
+
+    {
+        QDomDocument doc;
+        auto         file = testFile(1);
+        const auto   local = QDateTime::fromString(QStringLiteral("2026-12-23T01:16:38"), Qt::ISODate);
+        file.setDate(local);
+        const auto date = file.toMetadataXml(&doc).firstChildElement(QStringLiteral("date")).text();
+        check(date.endsWith(QLatin1Char('Z')), "shared file date lacks a UTC designator");
+        check(QDateTime::fromString(date, Qt::ISODate) == local, "shared file date changed the instant");
+    }
 
     // A hook can remove or replace itself during a final read. Its capture
     // storage must remain alive until that invocation returns.

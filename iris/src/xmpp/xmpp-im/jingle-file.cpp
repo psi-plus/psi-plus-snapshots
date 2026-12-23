@@ -263,7 +263,7 @@ QDomElement File::toXml(QDomDocument *doc, const QString &ns, bool jingleExtensi
 
     QDomElement el = doc->createElementNS(ns, QStringLiteral("file"));
     if (d->date.isValid())
-        el.appendChild(XMLHelper::textTag(*doc, DATE_TAG, d->date.toString(Qt::ISODate)));
+        el.appendChild(XMLHelper::textTag(*doc, DATE_TAG, d->date.toUTC().toString(Qt::ISODate)));
     if (!d->desc.isEmpty())
         el.appendChild(XMLHelper::textTag(*doc, DESC_TAG, d->desc));
     if (!jingleExtensions) {

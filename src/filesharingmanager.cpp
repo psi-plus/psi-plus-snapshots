@@ -41,7 +41,9 @@
 #include "mediadownloadpolicy.h"
 #include "mediaplaybackpolicy.h"
 #include "messagefileshares.h"
+#include "popupmanager.h"
 #include "psiaccount.h"
+#include "psiiconset.h"
 #include "psicon.h"
 #include "psicontact.h"
 #include "psicontactlist.h"
@@ -207,6 +209,15 @@ FileDownload *FileSharingManager::download(FileSharingItem *item)
     download->setSignaledRanges(std::any_of(urls.cbegin(), urls.cend(), [](const QString &url) {
         return FileSourceSelector::type(url) == FileSourceSelector::Type::Jingle;
     }));
+    connect(cache, &MediaChunkCache::rangesChanged, download,
+            [this, resource, cache](const QString &source, quint64 size) {
+                if (!resource || !resource->account() || resource->fileSize() != size
+                    || source != FileSharingChunkSource::identity(resource))
+                    return;
+                auto *pool = d->mediaSessions.value(resource->account());
+                if (pool && cache->fileState(source, size).complete)
+                    pool->fileCompleted(resource->fileMetadata());
+            });
     download->setLocalFileResolver([resource] { return resource ? resource->localFilePath() : QString(); });
     connect(download, &FileDownload::fullDownloadChanged, this, [resource](bool active) {
         if (!active)
@@ -1149,7 +1160,19 @@ bool FileSharingDeviceOpener::saveAs(const QUrl &url, QWidget *parent, const Sav
     // The dialog runs a nested event loop. Recheck lifetime and concurrent saves.
     if (path.isEmpty() || !item || !state || state->downloading())
         return false;
-    return saveTo(url, path, completed, progress);
+    // Notify only explicit saves, after the destination has been committed.
+    // The initiating chat row or viewer may already have been destroyed.
+    const QPointer<PsiAccount> account(acc);
+    return saveTo(url, path, [account, completed](const QString &saved, const QString &error) {
+        if (completed)
+            completed(saved, error);
+        if (account && error.isEmpty() && !saved.isEmpty()) {
+            account->psi()->popupManager()->doPopup(account, account->jid(), IconsetFactory::iconPtr("psi/file"),
+                                                     QObject::tr("Download complete"), QPixmap(), nullptr,
+                                                     QFileInfo(saved).fileName().toHtmlEscaped(), true,
+                                                     PopupManager::AlertFile);
+        }
+    }, progress);
 }
 
 bool FileSharingDeviceOpener::saveTo(const QUrl &url, const QString &path, const SaveCallback &completed,

@@ -16,6 +16,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Assembled Psi+ snapshots ship generated .version files and intentionally omit
+# the tracked .archive-version template together with its .gitattributes rule.
+# Fall back to canonical fixtures so these tests also run in such source trees.
+FALLBACKS = {
+    ".archive-version": "$Format:%(describe:tags=true,abbrev=0,match=v[0-9]*)$\n",
+    ".gitattributes": "/.archive-version export-subst\n",
+}
+
 
 class SourceArchiveVersion(unittest.TestCase):
     def setUp(self):
@@ -30,7 +38,13 @@ class SourceArchiveVersion(unittest.TestCase):
         for name in (".archive-version", ".gitattributes", "cmake/modules/IrisVersion.cmake"):
             destination = self.repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, destination)
+            source = ROOT / name
+            if source.is_file():
+                shutil.copyfile(source, destination)
+            elif name in FALLBACKS:
+                destination.write_text(FALLBACKS[name])
+            else:
+                self.fail(f"Missing repository file: {name}")
         (self.repo / "CMakeLists.txt").write_text(
             'cmake_minimum_required(VERSION 3.11.0)\n'
             'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/IrisVersion.cmake")\n'
