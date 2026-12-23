@@ -1,0 +1,210 @@
+name: Linux x86_64 AppImage
+
+on:
+  create:
+  pull_request:
+    paths:
+      - '.github/workflows/appimage.yml'
+      - '.github/workflows/appimage-packaging.yml'
+      - '.github/scripts/build-linux-qt6.sh'
+      - 'packaging/source/release_version.py'
+      - '.archive-version'
+      - '.gitattributes'
+      - 'cmake/modules/get-version.cmake'
+      - 'CMakeLists.txt'
+      - 'cmake/modules/psi-plugin-sources.cmake'
+      - 'packaging/source/**'
+      - 'packaging/appimage/**'
+      - 'cmake/modules/psi-cpack.cmake'
+      - 'cmake/modules/psi-linux-deploy.cmake'
+      - 'dependencies.lock.json'
+      - 'tests/appimage/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release version to build (for example 1.6_b2)
+        required: true
+        type: string
+      publish:
+        description: Attach the verified AppImage to the existing release
+        required: false
+        default: false
+        type: boolean
+      replace:
+        description: Replace existing Linux assets (requires publish)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ (github.event_name == 'create' && startsWith(github.event.ref, 'release-appimage/') || github.event_name == 'workflow_dispatch' && inputs.publish) && 'psi-appimage-release' || format('psi-appimage-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'create' && github.event.ref_type == 'branch' &&
+       startsWith(github.event.ref, 'release-appimage/'))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      tag_sha: ${{ steps.resolve.outputs.tag_sha }}
+      publish: ${{ steps.resolve.outputs.publish }}
+      replace: ${{ steps.resolve.outputs.replace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve immutable source and release
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_REPLACE: ${{ inputs.replace }}
+        run: |
+          set -euo pipefail
+          publish=false
+          replace=false
+          tag_sha=
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            source_sha="$GITHUB_SHA"
+            version=$(python3 packaging/source/release_version.py "$source_sha")
+            cmake "-DPSI_RELEASE_VERSION=$version" -P cmake/modules/psi-release-version.cmake
+          else
+            if [[ "$GITHUB_EVENT_NAME" == create ]]; then
+              version="${GITHUB_REF_NAME#release-appimage/}"
+              test "$(git ls-remote origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+              publish=true
+            else
+              version="$INPUT_TAG"
+              publish="$INPUT_PUBLISH"
+              replace="$INPUT_REPLACE"
+              if [[ "$replace" == true && "$publish" != true ]]; then
+                echo "::error::replace requires publish=true"
+                exit 1
+              fi
+            fi
+            [[ "$GITHUB_REF_TYPE" == branch ]]
+            test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
+            cmake "-DPSI_RELEASE_VERSION=$version" -P cmake/modules/psi-release-version.cmake
+            tag_sha=$(git rev-parse "refs/tags/$version^{commit}")
+            source_sha="$tag_sha"
+            if [[ "$version" == 1.6_b2 ]]; then
+              # Pin the reviewed packaging-only revision after the SRTP fix.
+              # Do not include later application changes when rebuilding beta2.
+              test "$tag_sha" = 7a87e74f05c722263fef9775f186edb4286ae062
+              source_sha=081cc6cc702f0a456e6df0b05699501bf41cfd83
+              git merge-base --is-ancestor "$tag_sha" "$source_sha"
+              unexpected=$(comm -23 \
+                <(git diff --name-only "$tag_sha" "$source_sha" | sort) \
+                <(printf '%s\n' \
+                  .github/workflows/appimage.yml \
+                  .github/workflows/psi-1.6-beta1-release.yml \
+                  .github/workflows/psi-1.6-beta2-release.yml \
+                  AGENTS.md cmake/modules/psi-cpack.cmake cmake/modules/psi-linux-deploy.cmake \
+                  dependencies.lock.json docs/appimage-release.md packaging/windows/build_profile_msvc.ps1 \
+                  tests/appimage/pipewire-probe.c tests/appimage/srtp-probe.c | sort))
+              if [[ -n "$unexpected" ]]; then
+                printf 'Unexpected source changes since beta2:\n%s\n' "$unexpected" >&2
+                exit 1
+              fi
+              diff -u <(git show "$tag_sha:dependencies.lock.json" | jq -S .) \
+                <(git show "$source_sha:dependencies.lock.json" | jq -S 'del(.linux_sdks)')
+            fi
+            git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+            gh release view "$version" --json isDraft --jq '.isDraft' | grep -Fx false
+          fi
+          printf 'version=%s\nsource_sha=%s\ntag_sha=%s\npublish=%s\nreplace=%s\n' \
+            "$version" "$source_sha" "$tag_sha" "$publish" "$replace" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: plan
+    uses: ./.github/workflows/appimage-packaging.yml
+    with:
+      release_version: ${{ needs.plan.outputs.version }}
+      source_sha: ${{ needs.plan.outputs.source_sha }}
+      tag_sha: ${{ needs.plan.outputs.tag_sha }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: [plan, package]
+    if: needs.plan.outputs.publish == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+      TAG_SHA: ${{ needs.plan.outputs.tag_sha }}
+      REPLACE: ${{ needs.plan.outputs.replace }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: psi-linux-x86_64-appimage
+          path: release-assets
+      - name: Attach verified assets without moving the release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION")
+          sha=$(jq -r .object.sha <<< "$ref")
+          if [[ "$(jq -r .object.type <<< "$ref")" == tag ]]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
+          fi
+          test "$sha" = "$TAG_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" > "$RUNNER_TEMP/release.json"
+          jq -e '.draft == false' "$RUNNER_TEMP/release.json"
+          cd release-assets
+          sha256sum --check "psi-$VERSION-linux-x86_64.AppImage.sha256"
+          image="psi-$VERSION-linux-x86_64.AppImage"
+          info="psi-$VERSION-linux-x86_64-build-info.txt"
+          checksum="$image.sha256"
+          # Explicit names only. Checksum is uploaded last.
+          assets=("$image" "$info" "$checksum")
+          diff -u <(printf '%s\n' "${assets[@]}" | sort) <(printf '%s\n' * | sort)
+          if [[ "$REPLACE" == true ]]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            jq -e '.immutable != true' "$RUNNER_TEMP/release.json"
+          fi
+          asset_digest() {
+            jq -r --arg name "$1" '.assets[] | select(.name == $name) | .digest // "unknown"' "$2"
+          }
+          # Preflight every asset before changing any. Only explicit manual
+          # replacement may overwrite different bytes under these three names.
+          for asset in "${assets[@]}"; do
+            old=$(asset_digest "$asset" "$RUNNER_TEMP/release.json")
+            new="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            [[ -z "$old" || "$old" == "$new" ]] && continue
+            test "$REPLACE" = true
+            [[ "$old" =~ ^sha256:[0-9a-f]{64}$ ]]
+          done
+          for asset in "${assets[@]}"; do
+            old=$(asset_digest "$asset" "$RUNNER_TEMP/release.json")
+            new="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            [[ "$old" == "$new" ]] && continue
+            if [[ -n "$old" ]]; then
+              gh release upload "$VERSION" "$asset" -R "$GITHUB_REPOSITORY" --clobber
+            else
+              gh release upload "$VERSION" "$asset" -R "$GITHUB_REPOSITORY"
+            fi
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" > "$RUNNER_TEMP/release-after.json"
+          for asset in "${assets[@]}"; do
+            test "$(asset_digest "$asset" "$RUNNER_TEMP/release-after.json")" = "sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+          done
+          other_assets() {
+            jq -S --arg image "$image" --arg info "$info" --arg checksum "$checksum" \
+              '[.assets[] | select(.name != $image and .name != $info and .name != $checksum) | {id,name,digest}] | sort_by(.name)' "$1"
+          }
+          diff -u <(other_assets "$RUNNER_TEMP/release.json") <(other_assets "$RUNNER_TEMP/release-after.json")
+          # Keep existing Windows assets and their SHA256SUMS.txt unchanged.
+          echo "AppImage source: $SOURCE_SHA; release tag: $TAG_SHA"

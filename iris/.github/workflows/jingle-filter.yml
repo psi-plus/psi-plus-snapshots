@@ -1,0 +1,44 @@
+name: Additional test selection
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: Additional test suite
+        type: string
+        default: jingle
+    outputs:
+      run:
+        description: Run the additional suite
+        value: ${{ jobs.select-tests.outputs.run }}
+      extended:
+        description: Run expensive Jingle variants
+        value: ${{ jobs.select-tests.outputs.extended }}
+      jinglepub:
+        description: Run live JinglePub tests
+        value: ${{ jobs.select-tests.outputs.jinglepub }}
+      omemo:
+        description: Run OMEMO tests
+        value: ${{ jobs.select-tests.outputs.omemo }}
+
+permissions:
+  contents: read
+
+jobs:
+  select-tests:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+      extended: ${{ steps.select.outputs.extended }}
+      jinglepub: ${{ steps.select.outputs.jinglepub }}
+      omemo: ${{ steps.select.outputs.omemo }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select additional tests
+        id: select
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: python3 admin/select-ci-tests.py --suite "$SUITE"

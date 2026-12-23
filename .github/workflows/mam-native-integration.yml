@@ -1,0 +1,167 @@
+name: MAM native chat integration
+
+
+# Expensive integration suites are opt-in for ordinary application changes.
+# Only edits to this workflow or its dedicated MUC fixtures run it on a PR.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/mam-native-integration.yml'
+      - 'qa/integration/mam-live/muc_traffic.py'
+      - 'qa/integration/mam-live/rc_runtime.py'
+      - 'qa/integration/mam-live/modules/mod_muc_rc_test.lua'
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only the newest commit of a PR needs expensive build/test runners.
+  # Keep manual dispatches independent and keep master distinct from PRs.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  basic-qt6:
+    name: Ubuntu 24.04 / Qt6 / real Psi MUC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+      - name: Resolve non-Iris submodules
+        run: |
+          git submodule update --init --depth 1 3rdparty/http-parser 3rdparty/qhttp 3rdparty/qite 3rdparty/qsourcehighlite
+      - name: Initialize pinned Iris
+        run: |
+          git submodule update --init --depth 1 iris
+          git -C iris rev-parse HEAD
+      - name: Install Qt6 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ccache cmake ninja-build g++ pkg-config dbus \
+            qt6-base-dev qt6-multimedia-dev qt6-svg-dev libqt6sql6-sqlite \
+            gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libhttp-parser-dev libhunspell-dev libminizip-dev libomemo-c-dev \
+            libprotobuf-c-dev libsm-dev libssl-dev \
+            libsrtp2-dev libtidy-dev libusrsctp-dev libxss-dev zlib1g-dev
+      - name: Install locked QCA3 Qt6
+        uses: ./.github/actions/load-dependencies
+        with:
+          require-iris: 'true'
+          qca-asset: qca3-deb-ubuntu-24.04.zip
+          qca-install-mode: apt
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: psi-mam-basic-qt6-${{ github.sha }}
+          restore-keys: |
+            psi-mam-basic-qt6-
+            psi-ubuntu2404-qt6-gcc-
+      - name: Configure compiler cache
+        run: |
+          ccache --max-size=1G
+          ccache --zero-stats
+      - name: Configure basic chat with bundled Iris
+        run: |
+          cmake -S . -B build-mam-chat -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DPSI_RC_MUC_RUNTIME_TEST=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DUSE_QT6=ON -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DBUNDLED_IRIS=ON -DBUNDLED_IRIS_ALL=OFF \
+            -DIRIS_BUNDLED_QCA=OFF -DIRIS_SYSTEM_QCA=3 \
+            -DIRIS_BUNDLED_USRSCTP=OFF -DIRIS_BUNDLED_OMEMO_C=OFF \
+            -DENABLE_PLUGINS=OFF -DBUILD_PSIMEDIA=OFF \
+            -DUSE_KEYCHAIN=OFF -DUSE_HUNSPELL=ON \
+            -DPSI_DATADIR="$GITHUB_WORKSPACE" -DBUILD_TESTING=ON
+      - name: Build Psi basic with MAM widget timeline
+        run: |
+          cmake --build build-mam-chat --target psi --parallel 4
+          # Fail explicitly if the integration-only invokable is missing from moc.
+          find build-mam-chat -name moc_MamChatWidget.cpp -exec grep -l rcMemoryStats {} + | grep .
+      - name: Build and run account plaintext/encryption regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          cmake --build build-mam-chat --target account_message_receipt_test account_vcard_request_merge_test account_vcard_disk_cache_test history_sync_test history_archive_test filesharing_sims_history_test filesharing_publications_test filesharing_bob_cache_test filesharing_file_cache_test filesharing_message_file_shares_test filesharing_hash_job_test chat_reply_test --parallel 4
+          ctest --test-dir build-mam-chat --output-on-failure -R '^(account_message_receipt|account_vcard_request_merge|account_vcard_disk_cache|history_sync|history_archive|filesharing_sims_history|filesharing_publications|filesharing_bob_cache|filesharing_file_cache|filesharing_message_file_shares|filesharing_hash_job|chat_reply)$'
+      - name: Build runtime Qt probe
+        id: runtime-probe
+        run: |
+          cmake -S qa/integration/mam-live/probe -B build-mds-probe -G Ninja -DQT_DEFAULT_MAJOR_VERSION=6
+          cmake --build build-mds-probe
+      - name: XEP-0490 real MUC synchronization
+        run: |
+          docker run -d --name mds-prosody -p 127.0.0.1:55323:5222 \
+            -v "$PWD/qa/integration/mam-live/muc-prosody.cfg.lua:/etc/prosody/prosody.cfg.lua:ro" prosodyim/prosody:13.0
+          trap 'docker logs mds-prosody || true; docker rm -f mds-prosody || true' EXIT
+          docker exec mds-prosody prosodyctl register user01 localhost ci-pass-01
+          docker exec mds-prosody prosodyctl register user02 localhost ci-pass-02
+          python3 qa/integration/mam-live/mds_runtime.py --psi build-mam-chat/psi/psi \
+            --probe build-mds-probe --output mds-runtime || { tail -n 200 mds-runtime/psi.log; exit 1; }
+      - name: Verify bounded large-room metadata traffic
+        if: always() && steps.runtime-probe.outcome == 'success'
+        run: |
+          docker run -d --name muc-traffic-prosody -p 127.0.0.1:55324:5222 \
+            -v "$PWD/qa/integration/mam-live/muc-prosody.cfg.lua:/etc/prosody/prosody.cfg.lua:ro" prosodyim/prosody:13.0
+          trap 'docker logs muc-traffic-prosody || true; docker rm -f muc-traffic-prosody || true' EXIT
+          docker exec muc-traffic-prosody prosodyctl register user01 localhost ci-pass-01
+          docker exec muc-traffic-prosody prosodyctl register user02 localhost ci-pass-02
+          python3 qa/integration/mam-live/muc_traffic.py --psi build-mam-chat/psi/psi \
+            --probe build-mds-probe --port 55324 --output muc-traffic || { tail -n 200 muc-traffic/*/psi.log || true; exit 1; }
+      - name: MUC traffic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: muc-traffic-logs
+          path: muc-traffic/*/psi.log
+          if-no-files-found: ignore
+      - name: RC MUC recovery and real history memory
+        if: always() && steps.runtime-probe.outcome == 'success'
+        run: |
+          docker run -d --name rc-muc-prosody -p 127.0.0.1:55325:5222 \
+            -e MUC_RC_TEST=1 \
+            -v "$PWD/qa/integration/mam-live/muc-prosody.cfg.lua:/etc/prosody/prosody.cfg.lua:ro" \
+            -v "$PWD/qa/integration/mam-live/modules/mod_muc_rc_test.lua:/usr/lib/prosody/modules/mod_muc_rc_test.lua:ro" \
+            prosodyim/prosody:13.0
+          trap 'docker logs rc-muc-prosody || true; docker rm -f rc-muc-prosody || true' EXIT
+          docker exec rc-muc-prosody prosodyctl register user01 localhost ci-pass-01
+          docker exec rc-muc-prosody prosodyctl register user02 localhost ci-pass-02
+          # Independent processes: a membership failure must not hide the
+          # memory measurements, and neither scenario may mask the other.
+          result=0
+          for mode in recovery forced-removal memory session-only; do
+            python3 qa/integration/mam-live/rc_runtime.py --psi build-mam-chat/psi/psi \
+              --probe build-mds-probe --port 55325 --mode "$mode" --output "rc-runtime/$mode" || { tail -n 200 "rc-runtime/$mode/psi.log" || true; result=1; }
+          done
+          for mode in memory session-only; do
+            python3 qa/integration/mam-live/rc_runtime.py --psi build-mam-chat/psi/psi \
+              --probe build-mds-probe --port 55325 --mode "$mode" --direct --messages 2500 --refill 1000 \
+              --output "rc-runtime/direct-$mode" || { tail -n 200 "rc-runtime/direct-$mode/psi.log" || true; result=1; }
+          done
+          exit "$result"
+      - name: RC runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc-muc-history-runtime
+          path: |
+            rc-runtime/*/*.log
+            rc-runtime/*/lifecycle.csv
+          if-no-files-found: ignore
+      - name: MDS runtime log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mds-runtime-log
+          path: mds-runtime/psi.log
+          if-no-files-found: ignore
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats

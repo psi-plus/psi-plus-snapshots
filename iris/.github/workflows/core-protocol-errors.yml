@@ -1,0 +1,49 @@
+name: XMPP core error regressions
+
+on:
+  # Covered by the standard Linux CI suite; retain an independent manual run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-errors:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev qt6-base-dev libssl-dev
+
+
+
+      - uses: ./.github/actions/load-dependencies
+        with:
+          qca-asset: qca3-deb-ubuntu-24.04.zip
+          install-mode: apt
+          qca-directory: qca-release
+
+      # Build only the core regression executable. Other historical Jingle
+      # tests may require unrelated API migrations and must not block this check.
+      - name: Configure
+        run: |
+          cmake -S tests/jingle -B build-core -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_QT6=ON \
+            -DIRIS_SYSTEM_QCA=3 \
+            -DIRIS_BUNDLED_QCA=OFF \
+            -DIRIS_ENABLE_OMEMO=OFF \
+            -DIRIS_BUNDLED_USRSCTP=OFF \
+            -DIRIS_ENABLE_JINGLE_SCTP=OFF
+
+      - name: Build core XMPP regression test
+        run: cmake --build build-core --parallel 4 --target core_protocol_errors_test
+
+      - name: Test core XMPP error conditions
+        run: ctest --test-dir build-core --output-on-failure -R '^core_protocol_errors$'

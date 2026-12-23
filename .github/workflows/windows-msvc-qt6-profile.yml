@@ -1,0 +1,362 @@
+name: Windows MSVC Qt6 profile
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Assemble all-in-one ZIP and NSIS (false for ordinary CI)
+        required: false
+        default: false
+        type: boolean
+      release_version:
+        description: Exact Psi version (set only by the packaging workflow)
+        required: false
+        default: ''
+        type: string
+      sdk_tag:
+        description: Dependency SDK release tag
+        required: false
+        default: ''
+        type: string
+      sdk_archive:
+        description: Dependency SDK release asset
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+
+jobs:
+  build:
+    name: MSVC Qt 6.12 x64
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Fetch Psi history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          submodules: false
+
+      - name: Validate PowerShell packaging script syntax
+        shell: pwsh
+        run: |
+          foreach ($path in @(
+            'packaging/windows/build_profile_msvc.ps1',
+            'packaging/windows/invoke_checked.ps1',
+            'tests/dependency_lock/test_windows_native_arguments.ps1',
+            'packaging/windows/smoke_installer.ps1',
+            'tests/windows-update/smoke.ps1'
+          )) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $path).Path, [ref]$tokens, [ref]$parseErrors
+            ) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Host "::error::$($_.Message)" }
+              throw "PowerShell parsing failed: $path"
+            }
+            Write-Host "PowerShell syntax OK: $path"
+          }
+
+      - name: Verify native packaging argument forwarding
+        run: '& tests/dependency_lock/test_windows_native_arguments.ps1'
+
+      - name: Fetch bundled sources shallowly
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth=1
+          bash .github/scripts/ensure-iris-version-history.sh
+
+      - name: Resolve dependency SDK from Psi lock
+        id: deps
+        uses: ./.github/actions/load-dependencies
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: windows-msvc-qt6-ccache-${{ github.sha }}
+          restore-keys: |
+            windows-msvc-qt6-ccache-
+
+      - name: Install Qt 6.12
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.deps.outputs.qt6_version }}
+          arch: win64_msvc2022_64
+          # Pin the merged aqtinstall#1000 Qt 6.11+ Windows repository fix.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          modules: qtmultimedia qtimageformats
+          cache: true
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify Windows 10 compile baseline
+        run: |
+          @'
+          #include <windows.h>
+          #if _WIN32_WINNT != 0x0A00
+          #error _WIN32_WINNT baseline mismatch
+          #endif
+          #if WINVER != 0x0A00
+          #error WINVER baseline mismatch
+          #endif
+          int main() { return 0; }
+          '@ | Set-Content winver-check.cpp -Encoding ascii
+
+          cl.exe /nologo /c /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 winver-check.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install compiler tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Windows images already include Ninja. Only use Chocolatey for the
+          # fallback: its community V2 feed can reject ccache with HTTP 406.
+          if (-not (Get-Command ninja.exe -ErrorAction SilentlyContinue)) {
+            choco install ninja --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Ninja' }
+          }
+
+          # Download an official, versioned ccache build and verify its digest.
+          # Unlike Chocolatey's mutable package feed this is reproducible.
+          $version = '4.14.2'
+          $archive = "ccache-$version-windows-x86_64.zip"
+          $expectedSha256 = '6993ce645e53192cec592ee23186200b574ac4c59097ecde8d9cfd681b47ae84'
+          New-Item -ItemType Directory -Force tools/ccache-download, tools/ccache-unpacked, tools/ccache | Out-Null
+          gh release download "v$version" --repo ccache/ccache --pattern $archive --dir tools/ccache-download
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download official ccache release' }
+          $archivePath = Join-Path 'tools/ccache-download' $archive
+          $sha256 = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha256 -ne $expectedSha256) {
+            throw "ccache archive digest mismatch: $sha256"
+          }
+          Expand-Archive -Path $archivePath -DestinationPath tools/ccache-unpacked -Force
+          $binary = Get-ChildItem tools/ccache-unpacked -Filter ccache.exe -File -Recurse | Select-Object -First 1
+          if (-not $binary) { throw 'The ccache archive contains no ccache.exe' }
+          Copy-Item $binary.FullName tools/ccache/ccache.exe
+          "$(Resolve-Path tools/ccache)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & tools/ccache/ccache.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'ccache binary could not start' }
+
+      - name: Install NSIS for packaging
+        if: inputs.package
+        run: |
+          choco install nsis --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download dependency SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_TAG: ${{ steps.deps.outputs.msvc_sdk_tag }}
+          SDK_ARCHIVE: ${{ steps.deps.outputs.msvc_sdk_archive }}
+          REQUESTED_SDK_TAG: ${{ inputs.sdk_tag }}
+          REQUESTED_SDK_ARCHIVE: ${{ inputs.sdk_archive }}
+        run: |
+          if ($env:REQUESTED_SDK_TAG -and $env:REQUESTED_SDK_TAG -ne $env:SDK_TAG) {
+            throw 'SDK tag disagrees with dependencies.lock.json'
+          }
+          if ($env:REQUESTED_SDK_ARCHIVE -and $env:REQUESTED_SDK_ARCHIVE -ne $env:SDK_ARCHIVE) {
+            throw 'SDK archive disagrees with dependencies.lock.json'
+          }
+          New-Item -ItemType Directory -Force sdk-artifact | Out-Null
+          gh release download $env:SDK_TAG `
+            --repo $env:GITHUB_REPOSITORY `
+            --pattern $env:SDK_ARCHIVE `
+            --dir sdk-artifact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "sdk-artifact\$env:SDK_ARCHIVE")) {
+            throw "SDK asset is missing: $env:SDK_TAG/$env:SDK_ARCHIVE"
+          }
+
+      - name: Extract SDK
+        env:
+          SDK_ARCHIVE: ${{ steps.deps.outputs.msvc_sdk_archive }}
+        run: |
+          New-Item -ItemType Directory -Force sdk | Out-Null
+          Expand-Archive "sdk-artifact\$env:SDK_ARCHIVE" sdk -Force
+          if (-not (Test-Path sdk\SDK-MANIFEST.txt)) {
+            throw 'SDK manifest missing'
+          }
+          if (-not (Test-Path sdk\lib\cmake\Qt6Keychain\Qt6KeychainConfig.cmake)) {
+            throw 'Qt6Keychain package missing from SDK'
+          }
+          if (-not (Test-Path sdk\lib\cmake\Qca3-qt6\Qca3-qt6Config.cmake)) {
+            throw 'Shared QCA package missing from SDK'
+          }
+
+      - name: Check out locked nightly plugins
+        if: inputs.package && !inputs.release_version
+        uses: actions/checkout@v4
+        with:
+          repository: psi-im/plugins
+          ref: ${{ steps.deps.outputs.plugins_ref }}
+          path: nightly-plugins
+          persist-credentials: false
+
+      - name: Build Psi+ plugins against the current API and shared SDK
+        if: inputs.package && !inputs.release_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          source nightly-plugins/.github/scripts/plugin-profile.sh
+          plugin_profile 6 OFF "$PWD/plugins"
+          cmake -S nightly-plugins -B build-nightly-plugins -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PWD/released-plugins" \
+            "-DPLUGINS_INSTALL_PATH=$PWD/released-plugins/plugins" \
+            "-DCMAKE_PREFIX_PATH=$PWD/sdk;$QT_ROOT_DIR" \
+            "-DQca3-qt6_DIR=$PWD/sdk/lib/cmake/Qca3-qt6" "${PLUGIN_PROFILE_ARGS[@]}"
+          cmake --build build-nightly-plugins --parallel 3
+          cmake --install build-nightly-plugins
+          python packaging/windows/nightly_plugins.py
+
+      - name: Download released PsiMedia and stable plugins
+        if: inputs.package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          PLUGINS_RELEASE_TAG: ${{ steps.deps.outputs.plugins_release_tag }}
+          PSIMEDIA_RELEASE_TAG: ${{ steps.deps.outputs.psimedia_release_tag }}
+          PSIMEDIA_SOURCE_SHA: ${{ steps.deps.outputs.psimedia_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Confirm-PinnedTag {
+            param([string]$Repository, [string]$Tag, [string]$Commit)
+            if (-not $Tag -or -not $Commit -or $Commit -notmatch '^[0-9a-f]{40}$') {
+              throw "Missing/invalid source lock for $Repository"
+            }
+            $ref = gh api "repos/$Repository/git/ref/tags/$Tag" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Cannot resolve $Repository tag $Tag" }
+            $actual = $ref.object.sha
+            if ($ref.object.type -eq 'tag') {
+              $annotated = gh api "repos/$Repository/git/tags/$actual" | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw "Cannot peel $Repository tag $Tag" }
+              $actual = $annotated.object.sha
+            } elseif ($ref.object.type -ne 'commit') {
+              throw "Unexpected tag type for $Repository/$Tag"
+            }
+            if ($actual -ne $Commit) {
+              throw "Locked $Repository/$Tag references $actual rather than $Commit"
+            }
+          }
+          # Plugins are selected only by the versioned release tag. PsiMedia
+          # retains its independent source pin until its own policy changes.
+          if (-not $env:PLUGINS_RELEASE_TAG) { throw 'Missing official plugins release tag' }
+          Confirm-PinnedTag psi-im/psimedia $env:PSIMEDIA_RELEASE_TAG $env:PSIMEDIA_SOURCE_SHA
+
+          $pluginsAsset = "psi-plugins-$env:PLUGINS_RELEASE_TAG-qt612-windows-x64.zip"
+          $mediaAsset = 'psimedia-windows-msvc-modern.zip'
+          New-Item -ItemType Directory -Force released-plugins, released-media, release-downloads | Out-Null
+
+          if ($env:RELEASE_VERSION) {
+              gh release download $env:PLUGINS_RELEASE_TAG --repo psi-im/plugins `
+                --pattern $pluginsAsset --dir release-downloads
+              if ($LASTEXITCODE -ne 0) { throw "Could not download $pluginsAsset" }
+              Expand-Archive "release-downloads/$pluginsAsset" released-plugins -Force
+          }
+
+          gh release download $env:PSIMEDIA_RELEASE_TAG --repo psi-im/psimedia `
+            --pattern $mediaAsset --dir release-downloads
+          if ($LASTEXITCODE -ne 0) { throw "Could not download $mediaAsset" }
+          Expand-Archive "release-downloads/$mediaAsset" released-media -Force
+          if ($env:RELEASE_VERSION) {
+            $pluginManifest = Get-Content released-plugins/PLUGINS-MANIFEST.json -Raw | ConvertFrom-Json
+            Confirm-PinnedTag psi-im/plugins $env:PLUGINS_RELEASE_TAG $pluginManifest.plugins_commit
+          }
+          if (-not (Test-Path released-media/stage-msvc-modern)) {
+            throw 'Published PsiMedia artifact lacks the modern Windows stage'
+          }
+
+      - name: Build Psi (package only when explicitly requested)
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          PACKAGE_BUILD: ${{ inputs.package }}
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          try {
+            # PowerShell script parameters must be splatted by *name*. An
+            # array of strings passes positional arguments and misbinds
+            # -OutputDir as an unrelated positional argument.
+            $arguments = @{
+              SdkDir = "$pwd\sdk"
+              OutputDir = "$pwd\artifacts"
+            }
+            if ($env:PACKAGE_BUILD -eq 'true') {
+              if ($env:RELEASE_VERSION) {
+                $arguments['ReleaseVersion'] = $env:RELEASE_VERSION
+              } else {
+                $arguments['PsiPlus'] = $true
+              }
+            } else {
+              $arguments['BuildOnly'] = $true
+              $arguments['RunTests'] = $true
+            }
+            & packaging\windows\build_profile_msvc.ps1 @arguments 2>&1 |
+              Tee-Object -FilePath artifacts\build-modern.log
+            if ($LASTEXITCODE -ne 0) { throw "Psi build failed with exit code $LASTEXITCODE" }
+          } catch {
+            $_ | Out-String | Tee-Object -FilePath artifacts\status-modern.txt
+            throw
+          }
+
+      - name: Smoke test installed NSIS package
+        if: inputs.package
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          $installer = Get-ChildItem artifacts -Filter '*-setup.exe' -File | Select-Object -First 1
+          if (-not $installer) { throw 'Missing built NSIS installer' }
+          & packaging\windows\smoke_installer.ps1 -Installer $installer.FullName -PsiPlus:($env:RELEASE_VERSION -eq '')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Show compiler cache statistics
+        run: |
+          ccache --show-stats
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload all-in-one release packages
+        if: inputs.package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.release_version && 'psi-windows-msvc-qt612-x64' || 'psi-plus-windows-msvc-qt612-x64' }}
+          path: |
+            artifacts/*.zip
+            artifacts/*-setup.exe
+            artifacts/dependencies-*.txt
+            artifacts/version-*.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psi-windows-msvc-qt612-diagnostics
+          path: |
+            artifacts/*.log
+            artifacts/*.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: windows-msvc-qt6-ccache-${{ github.sha }}

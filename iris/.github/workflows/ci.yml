@@ -1,0 +1,269 @@
+name: Build and test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iris-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: 6.12.1
+  ANDROID_QT_VERSION: 6.12.1
+  ANDROID_NDK_VERSION: r27c
+  ANDROID_API: 28
+
+jobs:
+  select-tests:
+    uses: ./.github/workflows/jingle-filter.yml
+    with:
+      suite: omemo
+  linux:
+    needs: select-tests
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qt5-qca2
+            qt_major: 5
+            qca: qca2
+            deps: qtbase5-dev libqca-qt5-2-dev libb2-dev
+            options: -DIRIS_SYSTEM_QCA=2 -DIRIS_BUNDLED_QCA=OFF
+          - name: qt6-qca3-omemo
+            qt_major: 6
+            qca: qca3
+            deps: qt6-base-dev libomemo-c-dev libssl-dev prosody
+            options: -DUSE_QT6=ON -DIRIS_SYSTEM_QCA=3 -DIRIS_BUNDLED_QCA=OFF -DIRIS_ENABLE_OMEMO=ON -DIRIS_BUNDLED_OMEMO_C=OFF
+
+    name: Linux (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Test JSON reader
+        if: matrix.name == 'qt5-qca2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -P cmake/tests/test-json-get.cmake
+          if cmake -DTEST_MISSING=ON -P cmake/tests/test-json-get.cmake > json-error.log 2>&1; then
+            echo "Missing JSON key was accepted" >&2
+            exit 1
+          fi
+          grep -q missing json-error.log
+
+      - name: Test release packaging selection
+        if: matrix.name == 'qt5-qca2'
+        run: python3 -m unittest discover -s tests/workflows -v
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev libusrsctp-dev ${{ matrix.deps }}
+
+
+
+      - name: Stop packaged Prosody service
+        if: matrix.qt_major == 6
+        run: |
+          sudo systemctl stop prosody.service 2>/dev/null || true
+          sudo service prosody stop 2>/dev/null || true
+
+      - uses: ./.github/actions/load-dependencies
+        with:
+          qca-asset: ${{ matrix.qca == 'qca3' && 'qca3-deb-ubuntu-24.04.zip' || '' }}
+          install-mode: ${{ matrix.qca == 'qca3' && 'apt' || 'none' }}
+          qca-directory: qca-release
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: iris-linux-${{ matrix.name }}
+          max-size: 500M
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdk" \
+            -DIRIS_BUNDLED_USRSCTP=OFF \
+            ${{ matrix.options }}
+          grep -Fxq 'IRIS_ENABLE_JDNS:BOOL=ON' build/CMakeCache.txt
+
+      - name: Build and install
+        shell: bash
+        run: |
+          cmake --build build --parallel
+          cmake --install build
+
+      - name: Standard protocol regression tests
+        shell: bash
+        run: |
+          # Reuse the normal library build. Only build the small regression
+          # executables selected here, not the entire Jingle/media suite.
+          cmake -S . -B build -DIRIS_BUILD_TESTS=ON
+          cmake --build build --parallel 4 --target \
+            message_rtt_test message_rttcore_test message_xmlwhitespace_test message_stanzaids_test \
+            message_delay_test message_replies_test message_occupantids_test message_mds_test \
+            message_moderation_test message_moderation_metadata_test message_simsfallback_test message_displayedmarkers_test \
+            message_nativebookmarks_test message_blocking_test message_pubsubreplica_test message_bookmarkmanager_test \
+            message_bookmarkmanagerflow_test message_vcard4_test message_styling_test message_encryptionstream_test \
+            message_carbons_test message_bobeme_test message_rostergroups_test \
+            iris_mamtask_test iris_muc_lifecycle_test core_protocol_errors_test own_resource_caps_test jingle_extdiscoaddress_test
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^(message_|iris_mamtask$|iris_muc_lifecycle$|core_protocol_errors$|own_resource_caps$|jingle_extdiscoaddress$)' \
+            -E '^message_rttomemo$'
+
+      - name: Additional OMEMO regression tests
+        if: matrix.name == 'qt6-qca3-omemo' && needs.select-tests.outputs.omemo == 'true'
+        shell: bash
+        run: |
+          cmake --build build --parallel 4 --target \
+            iris_muc_omemo_test iris_mam_omemo_test omemo_jet_test omemo_dtls_test omemo_bundle_item_test \
+            omemo_element_test omemo_sxe_test message_rttomemo_test
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^(iris_muc_omemo|iris_mam_omemo|omemo_jet|omemo_dtls|omemo_bundle_item|omemo_element|omemo_sxe|message_rttomemo)$'
+
+      - name: Generic live stanza regressions and selected JinglePub cases
+        if: matrix.qt_major == 6
+        shell: bash
+        env:
+          RUN_JINGLEPUB: ${{ needs.select-tests.outputs.jinglepub }}
+        run: |
+          set -euo pipefail
+          dir=build/tests/integration/jinglepub-prosody
+          targets=(iris_stanza_prosody_client)
+          args=(stanza "$dir/iris_stanza_prosody_client")
+          if [[ "$RUN_JINGLEPUB" == true ]]; then
+            targets+=(iris_jinglepub_prosody_client)
+            args+=("$dir/iris_jinglepub_prosody_client")
+          fi
+          cmake --build build --parallel 4 --target "${targets[@]}"
+          bash tests/integration/prosody-common/run.sh "${args[@]}"
+
+      - name: Live OMEMO regression profiles
+        if: matrix.name == 'qt6-qca3-omemo' && needs.select-tests.outputs.omemo == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build --parallel 4 --target iris_omemo_prosody_client
+          bin=build/tests/integration/omemo-prosody/iris_omemo_prosody_client
+          for profile in omemo2 legacy; do
+            bash tests/integration/prosody-common/run.sh "$profile" "$bin"
+          done
+
+      - name: Compile installed CMake consumer
+        shell: bash
+        run: |
+          mkdir consumer
+          cat > consumer/CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          project(iris_consumer LANGUAGES CXX)
+          find_package(Iris CONFIG REQUIRED)
+          add_executable(iris-consumer main.cpp)
+          target_link_libraries(iris-consumer PRIVATE Iris::Iris)
+          CMAKE
+          cat > consumer/main.cpp <<'CPP'
+          #include <iris/jid/jid.h>
+          #include <iris/irisnet/noncore/remotenameprovider.h>
+          int main()
+          {
+              XMPP::Jid jid(QStringLiteral("ci@example.org"));
+              return jid.isValid() && XMPP::RemoteNameProvider::isSupported() ? 0 : 1;
+          }
+          CPP
+          cmake -S consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build consumer-build
+          LD_LIBRARY_PATH="$PWD/sdk/lib:$PWD/sdk/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" \
+            ./consumer-build/iris-consumer
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: ubuntu-24.04
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    name: Desktop (${{ matrix.platform }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build, install and smoke-test Iris
+        uses: ./.github/actions/build-iris-desktop
+        with:
+          qt-version: ${{ env.QT_VERSION }}
+          platform: ${{ matrix.platform }}
+          install-prefix: ${{ github.workspace }}/sdk
+
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            qt_arch: android_arm64_v8a
+          - abi: x86_64
+            qt_arch: android_x86_64
+    name: Android (${{ matrix.abi }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build and install Iris
+        id: build-iris
+        uses: ./.github/actions/build-iris-android
+        with:
+          qt-version: ${{ env.ANDROID_QT_VERSION }}
+          abi: ${{ matrix.abi }}
+          ndk-version: ${{ env.ANDROID_NDK_VERSION }}
+          android-api: ${{ env.ANDROID_API }}
+          install-prefix: ${{ github.workspace }}/sdk
+
+      - name: Compile installed CMake consumer
+        shell: ci-android {0}
+        run: |
+          mkdir consumer
+          cat > consumer/CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          project(iris_consumer LANGUAGES CXX)
+          find_package(Iris CONFIG REQUIRED)
+          add_library(iris-consumer SHARED main.cpp)
+          target_link_libraries(iris-consumer PRIVATE Iris::Iris)
+          CMAKE
+          cat > consumer/main.cpp <<'CPP'
+          #include <iris/jid/jid.h>
+          extern "C" int iris_consumer_smoke()
+          {
+              XMPP::Jid jid(QStringLiteral("ci@example.org"));
+              return jid.isValid() ? 0 : 1;
+          }
+          CPP
+          qt_cmake=$(find "$QT_ROOT_DIR" -type f -name qt-cmake -print -quit)
+          "$qt_cmake" -S consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DANDROID_PLATFORM="android-$ANDROID_API" \
+            "-DIris_DIR=$PWD/sdk/lib/cmake/Iris" \
+            "-DQca3-qt6_DIR=$PWD/qca-sdk/lib/cmake/Qca3-qt6"
+          cmake --build consumer-build --parallel

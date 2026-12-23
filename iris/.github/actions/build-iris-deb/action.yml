@@ -1,0 +1,109 @@
+name: Build Iris deb packages
+description: Build, install and smoke-test distro-native Iris deb packages
+inputs:
+  distribution:
+    description: Artifact distribution suffix, e.g. ubuntu-24.04 or debian-13
+    required: true
+  version:
+    description: Iris package version
+    required: true
+runs:
+  using: composite
+  steps:
+  - name: Configure APT mirrors and download timeouts
+    shell: bash
+    run: |
+      set -euo pipefail
+      # Avoid spending minutes retrying the Azure mirror before fallback.
+      if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+        printf '%s\n' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt
+      fi
+      if [[ -f /etc/apt/apt-mirrors-security.txt ]]; then
+        printf '%s\n' 'https://security.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors-security.txt
+      fi
+      sudo tee /etc/apt/apt.conf.d/99iris-download-timeouts <<'EOF'
+      Acquire::http::Timeout "30";
+      Acquire::https::Timeout "30";
+      Acquire::Retries "2";
+      EOF
+  - name: Install dependencies
+    shell: bash
+    run: |
+      set -euo pipefail
+      sudo timeout 10m apt-get -o APT::Update::Error-Mode=any update
+      sudo timeout 10m apt-get install -y build-essential debhelper cmake ninja-build dpkg-dev pkgconf python3 qt6-base-dev zlib1g-dev libusrsctp-dev libomemo-c-dev
+  - name: Install pinned QCA Debian packages
+    uses: ./.github/actions/load-dependencies
+    with:
+      qca-asset: qca3-deb-${{ inputs.distribution }}.zip
+      install-mode: apt
+      qca-directory: qca-release
+  - name: Build and install locked JDNS packages
+    shell: bash
+    run: |
+      set -euo pipefail
+      jdns_commit=$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["jdns"]["commit"])')
+      jdns_tag=$(python3 -c 'import json; print(json.load(open("dependencies.lock.json"))["jdns"]["tag"])')
+      git clone --branch "$jdns_tag" --depth 1 https://github.com/psi-im/jdns.git "$RUNNER_TEMP/iris-jdns"
+      cd "$RUNNER_TEMP/iris-jdns"
+      test "$(git rev-parse HEAD)" = "$jdns_commit"
+      # The first release predates Debian packaging. Use the reviewed packaging
+      # revision until a subsequent locked release includes these files.
+      if [[ ! -x debian/build-deb ]]; then
+        git fetch --depth 1 origin 2bbdddc98b384e985b332de9e6ce1faf1983edee
+        git archive FETCH_HEAD debian | tar -x
+      fi
+      DEB_BUILD_OPTIONS=parallel=4 debian/build-deb HEAD "$RUNNER_TEMP/jdns-debs"
+      sudo apt-get install -y "$RUNNER_TEMP/jdns-debs/"*.deb
+  - name: Build native split deb packages
+    shell: bash
+    env:
+      IRIS_DEB_VERSION: ${{ inputs.version }}
+      IRIS_DEB_SCRIPT: ${{ github.action_path }}/../../../debian/build-deb
+    run: |
+      set -euo pipefail
+      # The checkout can be owned by the host runner in a Debian container.
+      git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      DEB_BUILD_OPTIONS=parallel=4 "$IRIS_DEB_SCRIPT" HEAD "$GITHUB_WORKSPACE/debs"
+      # Keep the SDK archive self-contained for consumers that install all its
+      # Debian packages together. PPA packages resolve JDNS through APT instead.
+      cp "$RUNNER_TEMP/jdns-debs/"libjdns3_*.deb "$RUNNER_TEMP/jdns-debs/"libqjdns-qt6-3_*.deb debs/
+  - name: Verify actual Debian dependency metadata
+    shell: bash
+    env:
+      IRIS_DEB_CHECK: ${{ github.action_path }}/../../../debian/check-deps.py
+    run: python3 "$IRIS_DEB_CHECK" debs
+  - name: Install package smoke test
+    shell: bash
+    run: |
+      sudo apt-get install -y ./debs/*.deb
+  - name: Compile installed CMake consumer
+    shell: bash
+    run: |
+      mkdir consumer
+      cat > consumer/CMakeLists.txt <<'CMAKE'
+      cmake_minimum_required(VERSION 3.16)
+      project(iris_consumer LANGUAGES CXX)
+      find_package(Iris CONFIG REQUIRED)
+      add_executable(iris-consumer main.cpp)
+      target_link_libraries(iris-consumer PRIVATE Iris::Iris)
+      CMAKE
+      cat > consumer/main.cpp <<'CPP'
+      #include <iris/jid/jid.h>
+      #include <iris/irisnet/noncore/remotenameprovider.h>
+      #include <iris/xmpp_omemo.h>
+      int main()
+      {
+          XMPP::Jid jid(QStringLiteral("package@example.org"));
+          return jid.isValid() && !XMPP::OmemoEncryption::methodId().isEmpty()
+            && XMPP::RemoteNameProvider::isSupported() ? 0 : 1;
+      }
+      CPP
+      cmake -S consumer -B consumer-build -G Ninja
+      cmake --build consumer-build
+      ./consumer-build/iris-consumer
+  - uses: actions/upload-artifact@v4
+    with:
+      name: iris-deb-${{ inputs.distribution }}
+      path: debs/*.deb
+      if-no-files-found: error

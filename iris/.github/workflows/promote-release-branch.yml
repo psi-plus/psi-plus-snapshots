@@ -1,0 +1,158 @@
+name: Promote Iris release branch
+
+# Creating a release/vX.Y.Z branch explicitly requests promotion of the
+# current master commit. The GitHub create event also fires for REST-created
+# branches, which do not necessarily generate a push event.
+on:
+  create:
+
+permissions:
+  contents: write
+  actions: write
+  checks: read
+
+jobs:
+  promote:
+    if: >-
+      (github.event_name == 'create' && github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/v1'))
+    concurrency:
+      group: iris-release-promotion
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Verify master checks and publish release tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_BRANCH#release/}"
+          if [[ ! "$tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid Iris release branch $RELEASE_BRANCH"
+            exit 1
+          fi
+
+          release_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$RELEASE_BRANCH" --jq '.object.sha')
+          test "$release_sha" = "$GITHUB_SHA"
+          RELEASE_SHA="$release_sha"
+          required=(
+            "Linux (qt5-qca2)"
+            "Linux (qt6-qca3-omemo)"
+            "Desktop (windows-x64)"
+            "Desktop (macos-arm64)"
+            "Desktop (macos-x86_64)"
+            "Android (arm64-v8a)"
+            "Android (x86_64)"
+            "transport-sanitizers"
+            "qca3-srtp"
+            "archlinux-jingle-dtls"
+            "Net (qt5-qca2-jdns)"
+            "Net (qt6-qca3-jdns)"
+            "Net (qt6-qca3)"
+          )
+
+          # Path-filtered workflows can legitimately report "skipped" on a
+          # CI-only master commit. Explicitly re-run all release-critical suites
+          # on this exact revision rather than accepting a skipped check.
+          # Manual ci.yml includes both live OMEMO profiles, JinglePub and core
+          # checks in the existing Linux jobs; do not dispatch duplicate builds.
+          master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          if [[ "$master_sha" != "$RELEASE_SHA" ]]; then
+            echo "::error::Release branch $RELEASE_BRANCH is not at current master"
+            exit 1
+          fi
+          baseline_id=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[].id] | max // 0')
+          for workflow in ci.yml jingle.yml net.yml; do
+            echo "Dispatching full release validation: $workflow"
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref master
+          done
+          fresh_checks=(
+            "Linux (qt5-qca2)"
+            "Linux (qt6-qca3-omemo)"
+            "Desktop (windows-x64)"
+            "Desktop (macos-arm64)"
+            "Desktop (macos-x86_64)"
+            "Android (arm64-v8a)"
+            "Android (x86_64)"
+            "transport-sanitizers"
+            "qca3-srtp"
+            "archlinux-jingle-dtls"
+            "Net (qt5-qca2-jdns)"
+            "Net (qt6-qca3-jdns)"
+            "Net (qt6-qca3)"
+          )
+
+          # Release exactly the tip of master, only after the corresponding
+          # complete CI matrix is green. Never retarget an existing version tag.
+          success=false
+          for attempt in $(seq 1 120); do
+            master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+            if [[ "$master_sha" != "$RELEASE_SHA" ]]; then
+              echo "::error::Release branch $RELEASE_BRANCH is not at the current master commit"
+              exit 1
+            fi
+
+            checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/check-runs?per_page=100")
+            missing=()
+            for name in "${required[@]}"; do
+              threshold=0
+              for fresh in "${fresh_checks[@]}"; do
+                if [[ "$fresh" == "$name" ]]; then
+                  threshold=$baseline_id
+                  break
+                fi
+              done
+              status=$(jq -r --arg name "$name" --argjson threshold "$threshold" '
+                ([.check_runs[] | select(.name == $name and .id > $threshold)] | sort_by(.id) | last)
+                | if . == null then "missing"
+                  elif .status != "completed" then "pending"
+                  else (.conclusion // "pending") end
+              ' <<< "$checks")
+              if [[ "$status" == failure || "$status" == cancelled || "$status" == timed_out || "$status" == action_required ]]; then
+                echo "::error::Required check $name concluded $status"
+                exit 1
+              fi
+              [[ "$status" == success ]] || missing+=("$name: $status")
+            done
+            if (( ${#missing[@]} == 0 )); then
+              success=true
+              break
+            fi
+            printf 'Waiting for release checks (%s/120): %s\n' "$attempt" "${missing[*]}"
+            sleep 30
+          done
+
+          if [[ "$success" != true ]]; then
+            echo "::error::Release CI did not complete successfully"
+            exit 1
+          fi
+
+          # Release branches are immutable requests, not moving integration branches.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$RELEASE_BRANCH" --jq '.object.sha')" = "$RELEASE_SHA"
+
+          # A second concurrent release attempt may already have created it.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$RUNNER_TEMP/existing-tag.json" 2>/dev/null; then
+            existing_sha=$(jq -r '.object.sha' "$RUNNER_TEMP/existing-tag.json")
+            if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
+              echo "::error::Existing $tag points at a different revision"
+              exit 1
+            fi
+            echo "Release tag $tag already exists at expected SHA"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$tag" -f "sha=$RELEASE_SHA"
+            echo "Created release tag $tag at $RELEASE_SHA"
+          fi
+
+          # GITHUB_TOKEN-authored ref creation does not trigger push workflows.
+          # Dispatch the existing release pipeline explicitly; it orchestrates
+          # packaging, verifies source/artifact parity, and publishes the release.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already published"
+          else
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref master -f tag="$tag"
+            echo "Dispatched Iris release workflow for $tag"
+          fi

@@ -1,0 +1,61 @@
+name: Screen picker
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/avcall/screenshare*'
+      - 'src/avcall/CMakeLists.txt'
+      - 'src/psimedia/**'
+      - 'plugins/include/psimediascreencapture.h'
+      - 'src/avcall/unittest/CMakeLists.txt'
+      - 'src/avcall/unittest/screenpicker.cpp'
+      - 'tests/avcall/screen-picker/**'
+      - '.github/workflows/screen-sharing.yml'
+  pull_request:
+    paths:
+      - 'src/avcall/screenshare*'
+      - 'src/avcall/CMakeLists.txt'
+      - 'src/psimedia/**'
+      - 'plugins/include/psimediascreencapture.h'
+      - 'src/avcall/unittest/CMakeLists.txt'
+      - 'src/avcall/unittest/screenpicker.cpp'
+      - 'tests/avcall/screen-picker/**'
+      - '.github/workflows/screen-sharing.yml'
+  workflow_dispatch:
+    inputs:
+      native_macos:
+        description: Also run the native macOS screen picker tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  # Only the newest commit of a PR needs expensive build/test runners.
+  # Keep manual dispatches independent and keep master distinct from PRs.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  screen-picker:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.native_macos && '["windows-2022","macos-15"]' || '["windows-2022"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: ${{ runner.os }}-screen-picker
+      - name: Configure picker checks
+        run: cmake -S tests/avcall/screen-picker -B build-screen-picker -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build picker and provider interface checks
+        run: cmake --build build-screen-picker --config Debug --parallel 2
+      - name: Test selection lifecycle without desktop permissions
+        run: ctest --test-dir build-screen-picker -C Debug --output-on-failure

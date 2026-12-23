@@ -1,0 +1,169 @@
+name: macOS Qt6 build profile
+on:
+  workflow_call:
+    inputs:
+      architecture:
+        type: string
+        default: arm64
+      source_sha:
+        type: string
+        default: ''
+      release_version:
+        type: string
+        default: ''
+      package:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    name: macOS ${{ inputs.architecture }} / Qt6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ARCH: ${{ inputs.architecture }}
+      VERSION: ${{ inputs.release_version }}
+      PACKAGE: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+          submodules: false
+      - name: Initialize exact Iris gitlink
+        run: git submodule update --init --depth 1 iris
+      - name: Resolve locked Qt version
+        id: deps
+        uses: ./.github/actions/load-dependencies
+        with:
+          require-iris: 'true'
+      - name: Install locked shared QCA3 SDK
+        uses: ./.github/actions/load-dependencies
+        with:
+          require-iris: 'true'
+          qca-asset: qca3-qt6-macos-${{ inputs.architecture }}.zip
+          qca-install-mode: sdk
+          qca-directory: qca-sdk
+      - name: Verify locked QCA SDK and restore library aliases
+        env:
+          QT_VERSION: ${{ steps.deps.outputs.qt6_version }}
+        run: |
+          set -euo pipefail
+          test "$(tr -d '\r\n' < qca-sdk/QT-SDK-VERSION.txt)" = "$QT_VERSION"
+          versioned="libqca3-qt6.${QCA_TAG#v}.dylib"
+          test -s "qca-sdk/lib/$versioned"
+          for alias in libqca3-qt6.3.dylib libqca3-qt6.dylib; do
+            if [[ ! -e "qca-sdk/lib/$alias" ]]; then
+              ln -s "$versioned" "qca-sdk/lib/$alias"
+            fi
+            cmp "qca-sdk/lib/$versioned" "qca-sdk/lib/$alias"
+          done
+          test -s qca-sdk/lib/libssl.3.dylib
+          test -s qca-sdk/lib/libcrypto.3.dylib
+          test -s qca-sdk/share/licenses/qca3/openssl/OpenSSL-LICENSE.txt
+      - name: Install locked shared OpenSSL SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.macos_sdks.openssl.version' dependencies.lock.json)
+          revision=$(jq -er '.macos_sdks.openssl.revision' dependencies.lock.json)
+          target=$(jq -er '.macos_sdks.openssl.deployment_target' dependencies.lock.json)
+          digest=$(jq -er --arg arch "$ARCH" '.macos_sdks.openssl.sha256[$arch]' dependencies.lock.json)
+          asset="openssl-$version-$revision-macos-$ARCH.tar.gz"
+          archive="$RUNNER_TEMP/$asset"
+          root="$PWD/openssl-sdk"
+          gh release download "deps-openssl-$version-$revision" --repo psi-im/qca -p "$asset" -O "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+          mkdir -p "$root"
+          tar -xzf "$archive" -C "$root"
+          grep -Fx "openssl=$version" "$root/openssl-bundle.txt"
+          grep -Fx "arch=$ARCH" "$root/openssl-bundle.txt"
+          grep -Fx "macos-deployment-target=$target" "$root/openssl-bundle.txt"
+          grep -Fx "linkage=shared" "$root/openssl-bundle.txt"
+          echo "MACOSX_DEPLOYMENT_TARGET=$target" >> "$GITHUB_ENV"
+      - name: Set up Linux Qt tools and macOS target SDK
+        id: cross
+        uses: Ri0n/ci-toolkit/actions/setup-osxcross@9151b49cc30a4231d0108f57cf496ec0a1c6f40a
+        with:
+          qt-version: ${{ steps.deps.outputs.qt6_version }}
+          qt-modules: qtmultimedia qtimageformats
+      - name: Initialize bundled sources
+        run: |
+          git submodule update --init --recursive --depth 1
+          bash .github/scripts/ensure-iris-version-history.sh
+      - name: Prepare all-in-one sources and macOS media SDK
+        if: inputs.package
+        run: |
+          set -euo pipefail
+          python3 packaging/source/create_archive.py --version "$VERSION" --output-dir "$RUNNER_TEMP/source-archive"
+          mkdir archive
+          tar -xJf "$RUNNER_TEMP/source-archive/psi-$VERSION-all-in-one.tar.xz" --strip-components=1 -C archive
+          ref=$(jq -er .macos_sdks.libsrtp.commit dependencies.lock.json)
+          repo=$(jq -er .macos_sdks.libsrtp.repository dependencies.lock.json)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ && "$repo" == https://github.com/cisco/libsrtp.git ]]
+          git init -q libsrtp
+          git -C libsrtp fetch --depth 1 "$repo" "$ref"
+          test "$(git -C libsrtp rev-parse FETCH_HEAD)" = "$ref"
+          git -C libsrtp checkout --detach FETCH_HEAD
+      - name: Resolve locked GStreamer packages
+        if: inputs.package
+        id: gst
+        run: |
+          jq -er '.macos_sdks.gstreamer | "version=\(.version)\nruntime=\(.sha256["gstreamer-1.0"])\ndevel=\(.sha256["gstreamer-1.0-devel"])"' dependencies.lock.json >> "$GITHUB_OUTPUT"
+      - name: Extract the full universal SDK without running target binaries
+        if: inputs.package
+        uses: Ri0n/ci-toolkit/actions/prepare-macos-gstreamer@9151b49cc30a4231d0108f57cf496ec0a1c6f40a
+        with:
+          version: ${{ steps.gst.outputs.version }}
+          runtime-sha256: ${{ steps.gst.outputs.runtime }}
+          devel-sha256: ${{ steps.gst.outputs.devel }}
+          profile: full
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: .ccache
+          key: psi-cross-${{ inputs.architecture }}-${{ steps.cross.outputs.cache-key }}-${{ inputs.package }}-${{ github.sha }}
+          restore-keys: |
+            psi-cross-${{ inputs.architecture }}-${{ steps.cross.outputs.cache-key }}-${{ inputs.package }}-
+      - name: Cross-compile Psi and assemble requested disk image
+        id: build
+        env:
+          IMAGE: ${{ steps.cross.outputs.image }}
+        run: |
+          mkdir -p .ccache
+          mkdir -p .macos-gstreamer/GStreamer.framework
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e CCACHE_DIR=/src/.ccache -e CCACHE_MAXSIZE=2G -e CCACHE_COMPILERCHECK=content \
+            -e ARCH -e MACOSX_DEPLOYMENT_TARGET -e VERSION -e PACKAGE \
+            -v "$PWD/.macos-gstreamer/GStreamer.framework:/Library/Frameworks/GStreamer.framework:ro" \
+            -v "$PWD:/src" -w /src "$IMAGE" bash mac/cross/build.sh
+      - uses: actions/cache/save@v4
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.ccache.outputs.cache-hit != 'true'
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - name: Record package provenance
+        if: inputs.package
+        run: |
+          set -euo pipefail
+          base="psi-$VERSION-macos-$ARCH"
+          cp archive/SOURCE-MANIFEST.json "release-assets/$base-source-manifest.json"
+          {
+            echo "Psi: $(git rev-parse HEAD)"
+            echo "Architecture: $ARCH"
+            echo "QCA: $QCA_COMMIT"
+            echo "GStreamer: $(jq -r .macos_sdks.gstreamer.version dependencies.lock.json)"
+            echo "libSRTP: $(jq -r .macos_sdks.libsrtp.version dependencies.lock.json)"
+          } > "release-assets/$base-build-info.txt"
+          cd release-assets
+          sha256sum "$base.dmg" > "SHA256SUMS-macos-$ARCH.txt"
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: psi-macos-${{ inputs.architecture }}-dmg
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0

@@ -1,0 +1,61 @@
+name: Message protocol regressions
+
+on:
+  # Covered by the standard Linux CI suite; retain an independent manual run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iris-message-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  message:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qt5-qca2
+            deps: qtbase5-dev libqca-qt5-2-dev libb2-dev
+            cmake: -DIRIS_SYSTEM_QCA=2
+          - name: qt6-qca3
+            deps: qt6-base-dev
+            cmake: -DUSE_QT6=ON -DIRIS_SYSTEM_QCA=3
+    name: Message (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev ${{ matrix.deps }}
+      - uses: ./.github/actions/load-dependencies
+        if: matrix.name == 'qt6-qca3'
+        with:
+          qca-asset: qca3-deb-ubuntu-24.04.zip
+          install-mode: apt
+          qca-directory: qca-release
+      - name: Configure
+        run: |
+          cmake -S . -B build-message -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIRIS_BUILD_TESTS=ON \
+            -DIRIS_ENABLE_OMEMO=OFF \
+            -DIRIS_BUNDLED_QCA=OFF \
+            -DIRIS_BUNDLED_USRSCTP=OFF \
+            -DIRIS_ENABLE_JINGLE_SCTP=OFF \
+            ${{ matrix.cmake }}
+      - name: Build message regressions
+        run: |
+          cmake --build build-message --parallel 4 --target \
+            message_rtt_test message_rttcore_test message_xmlwhitespace_test \
+            message_stanzaids_test message_delay_test message_replies_test \
+            message_occupantids_test message_mds_test message_moderation_test \
+            message_moderation_metadata_test message_simsfallback_test \
+            message_displayedmarkers_test message_nativebookmarks_test message_blocking_test message_pubsubreplica_test message_bookmarkmanager_test message_bookmarkmanagerflow_test message_vcard4_test message_styling_test message_encryptionstream_test message_carbons_test message_rostergroups_test
+      - name: Test message regressions
+        run: ctest --test-dir build-message --output-on-failure -R '^message_'

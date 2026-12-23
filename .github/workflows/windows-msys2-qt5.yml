@@ -1,0 +1,59 @@
+name: Windows 7 Qt5 compile/test CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - '*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-legacy-msys2-qt5-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  check-sdk:
+    name: Check legacy dependency SDK
+    uses: ./.github/workflows/windows-sdk-preflight.yml
+    with:
+      profile: msys2-qt5
+
+  build-sdk:
+    name: Build missing legacy dependency SDK
+    needs: check-sdk
+    if: >-
+      github.event_name != 'pull_request' &&
+      needs.check-sdk.outputs.run_ci == 'true' &&
+      needs.check-sdk.outputs.exists != 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/windows-sdk-msys2-qt5.yml
+    with:
+      sdk_tag: ${{ needs.check-sdk.outputs.sdk_tag }}
+      force_rebuild: false
+
+  legacy-win7:
+    name: Compile and test legacy Windows 7 Qt5
+    needs:
+      - check-sdk
+      - build-sdk
+    if: >-
+      always() &&
+      needs.check-sdk.result == 'success' &&
+      needs.check-sdk.outputs.run_ci == 'true' &&
+      (needs.check-sdk.outputs.exists == 'true' || needs.build-sdk.result == 'success')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-msys2-qt5-profile.yml
+    with:
+      profile: legacy-win7
+      allow_failure: false
+      run_tests: true
+      package: false
+      sdk_tag: ${{ needs.check-sdk.outputs.sdk_tag }}
+      sdk_archive: ${{ needs.check-sdk.outputs.sdk_archive }}

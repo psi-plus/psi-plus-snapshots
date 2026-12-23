@@ -1,0 +1,241 @@
+name: MAM native widget regressions
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/widgets/LongListWidget.*'
+      - 'src/widgets/LongListWidgetLayout.cpp'
+      - 'src/long-list/**'
+      - 'src/widgets/OverlayScrollBarManager.*'
+      - 'src/widgets/ThinSplitter.*'
+      - 'src/widgets/MamChatWidget.*'
+      - 'src/widgets/ChatMessageText.*'
+      - 'src/widgets/MessagePreview.*'
+      - 'src/widgets/LinkButton.*'
+      - 'src/chatreply.*'
+      - 'src/desktopcolorpalette.h'
+      - 'src/widgets/psirichtext.*'
+      - 'src/widgets/psitextview.*'
+      - 'src/oobmediapolicy.h'
+      - 'tests/filesharing/oobmedia.cpp'
+      - '3rdparty/qite'
+      - 'src/widgets/NativeChatThemeRegistry.*'
+      - 'src/widgets/nativechat/**'
+      - 'plugins/include/nativechatthemeprovider.h'
+      - 'plugins/include/nativechatrenderer.h'
+      - 'tests/mamchat/**'
+      - 'tests/mamhistory/**'
+      - 'src/historyarchive.*'
+      - 'src/historyarchivevalues.h'
+      - 'src/historylocaldeletion.cpp'
+      - 'src/edbsqlite.*'
+      - 'src/historysqlitepolicy.h'
+      - 'src/historysqlreadworker.h'
+      - 'src/historysqlreadworker.*'
+      - 'src/historymediaqueries.*'
+      - 'src/widgets/MamHistorySourcePolicy.h'
+      - '.github/workflows/mam-native-widgets.yml'
+  pull_request:
+    paths:
+      - 'src/widgets/LongListWidget.*'
+      - 'src/widgets/LongListWidgetLayout.cpp'
+      - 'src/long-list/**'
+      - 'src/widgets/OverlayScrollBarManager.*'
+      - 'src/widgets/ThinSplitter.*'
+      - 'src/widgets/MamChatWidget.*'
+      - 'src/widgets/ChatMessageText.*'
+      - 'src/widgets/MessagePreview.*'
+      - 'src/widgets/LinkButton.*'
+      - 'src/chatreply.*'
+      - 'src/desktopcolorpalette.h'
+      - 'src/widgets/psirichtext.*'
+      - 'src/widgets/psitextview.*'
+      - 'src/oobmediapolicy.h'
+      - 'tests/filesharing/oobmedia.cpp'
+      - '3rdparty/qite'
+      - 'src/widgets/NativeChatThemeRegistry.*'
+      - 'src/widgets/nativechat/**'
+      - 'plugins/include/nativechatthemeprovider.h'
+      - 'plugins/include/nativechatrenderer.h'
+      - 'tests/mamchat/**'
+      - 'tests/mamhistory/**'
+      - 'src/historyarchive.*'
+      - 'src/historyarchivevalues.h'
+      - 'src/historylocaldeletion.cpp'
+      - 'src/edbsqlite.*'
+      - 'src/historysqlreadworker.*'
+      - 'src/historymediaqueries.*'
+      - 'src/widgets/MamHistorySourcePolicy.h'
+      - '.github/workflows/mam-native-widgets.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only the newest commit of a PR needs expensive build/test runners.
+  # Keep manual dispatches independent and keep master distinct from PRs.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  widget-regressions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve qite
+        run: git submodule update --init --depth 1 3rdparty/qite 3rdparty/qsourcehighlite
+      - name: Install Qt6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache cmake ninja-build qt6-base-dev qt6-multimedia-dev qt6-svg-dev libqt6sql6-sqlite
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: psi-mam-widgets-qt6-${{ runner.os }}-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            psi-mam-widgets-qt6-${{ runner.os }}-${{ github.head_ref || github.ref_name }}-
+            psi-mam-widgets-qt6-${{ runner.os }}-
+      - name: Configure compiler cache
+        run: |
+          ccache --max-size=400M
+          ccache --zero-stats
+      - name: Configure
+        run: |
+          cmake -S tests/mamchat -B build-mam-widgets -G Ninja \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build-mam-widgets --parallel 4
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build-mam-widgets --output-on-failure
+
+      - name: Configure SQLite history regressions
+        run: |
+          cmake -S tests/mamhistory -B build-mam-history -G Ninja \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build SQLite history regressions
+        run: cmake --build build-mam-history --parallel 4
+      - name: Test SQLite history regressions
+        run: ctest --test-dir build-mam-history --output-on-failure
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats
+
+
+  widget-regressions-current-qt:
+    # Ubuntu 24.04 ships Qt 6.4. Run the same widget tests against the
+    # current Qt 6 release, where text layout and painting details differ.
+    name: widget-regressions (Fedora latest Qt6)
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    timeout-minutes: 45
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Install Qt6
+        run: |
+          dnf install -y git-core gcc gcc-c++ cmake ninja-build ccache \
+            qt6-qtbase-devel qt6-qtbase-gui qt6-qtmultimedia-devel qt6-qtsvg-devel
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Resolve qite
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --depth 1 3rdparty/qite 3rdparty/qsourcehighlite
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: psi-mam-widgets-fedora-qt6-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            psi-mam-widgets-fedora-qt6-${{ github.head_ref || github.ref_name }}-
+            psi-mam-widgets-fedora-qt6-
+      - name: Configure
+        run: |
+          ccache --max-size=400M
+          ccache --zero-stats
+          qmake6 -query QT_VERSION || true
+          cmake -S tests/mamchat -B build-mam-widgets -G Ninja \
+            -DQT_DEFAULT_MAJOR_VERSION=6 \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build-mam-widgets --parallel 4
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build-mam-widgets --output-on-failure
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats
+
+
+  widget-regressions-windows:
+    name: Native chat (Windows Qt 6.12 DPI)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve qite
+        run: git submodule update --init --depth 1 3rdparty/qite 3rdparty/qsourcehighlite
+      - name: Install Qt 6.12
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          arch: win64_msvc2022_64
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          modules: qtmultimedia
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build native chat test
+        run: |
+          cmake -S tests/mamchat -B build-mam-widgets -G Ninja -DQT_DEFAULT_MAJOR_VERSION=6 -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-mam-widgets --target mam_chat_widget_test --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test native chat
+        id: native-test
+        run: |
+          # QtTest on Windows can write to the debugger instead of captured
+          # stdout. Always use an explicit file and print it before failing.
+          $log = Join-Path $PWD 'native-chat-default.txt'
+          & build-mam-widgets/mam_chat_widget_test.exe -o "$log,txt"
+          $code = $LASTEXITCODE
+          if (Test-Path $log) { Get-Content $log }
+          else { Write-Host "::error::QtTest did not create $log" }
+          Write-Host "Native chat QtTest exit code: $code"
+          if ($code -ne 0) { exit $code }
+          if (-not (Test-Path $log)) { exit 1 }
+      - name: Test fractional and high DPI
+        if: always() && (steps.native-test.outcome == 'success' || steps.native-test.outcome == 'failure')
+        run: |
+          $failed = $false
+          foreach ($scale in @('1.25', '1.5', '2')) {
+            $env:QT_SCALE_FACTOR = $scale
+            $log = Join-Path $PWD "native-chat-dpi-$scale.txt"
+            & build-mam-widgets/mam_chat_widget_test.exe -o "$log,txt" quotesWithinAMessageAreShownAsQuotes deliveryAndDisplayedMarkersUpdateTimestampChecksAndNeverRegress
+            $code = $LASTEXITCODE
+            Write-Host "QtTest scale $scale exit code: $code"
+            if (Test-Path $log) { Get-Content $log }
+            else {
+              Write-Host "::error::QtTest did not create $log"
+              $failed = $true
+            }
+            if ($code -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Upload native Windows test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-chat-windows-qttest
+          path: native-chat-*.txt
+          if-no-files-found: warn

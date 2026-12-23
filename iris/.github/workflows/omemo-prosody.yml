@@ -1,0 +1,55 @@
+name: OMEMO Prosody integration
+
+on:
+  # Automatic runs reuse the main Linux CI library; this is a standalone manual entry point.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iris-omemo-prosody-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select-tests:
+    uses: ./.github/workflows/jingle-filter.yml
+    with:
+      suite: omemo
+  live-omemo:
+    needs: select-tests
+    if: needs.select-tests.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [omemo2, legacy]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install build and Prosody dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build qt6-base-dev libssl-dev zlib1g-dev libomemo-c-dev prosody
+          sudo systemctl stop prosody.service 2>/dev/null || true
+          sudo service prosody stop 2>/dev/null || true
+      - uses: ./.github/actions/load-dependencies
+        with:
+          qca-asset: qca3-deb-ubuntu-24.04.zip
+          install-mode: apt
+          qca-directory: qca-release
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: omemo-prosody-qt6
+          max-size: 500M
+      - name: Build integration client
+        run: |
+          cmake -S tests/integration/omemo-prosody -B build-omemo-prosody -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          cmake --build build-omemo-prosody --target iris_omemo_prosody_client --parallel 4
+      - name: Test real PEP, Carbons and archive replay
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: bash tests/integration/prosody-common/run.sh "$PROFILE" build-omemo-prosody/iris_omemo_prosody_client

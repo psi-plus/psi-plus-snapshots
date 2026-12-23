@@ -1,0 +1,54 @@
+name: macOS DMG packaging
+on:
+  # PR packaging is owned by psi-release.yml to avoid duplicate builds.
+  workflow_dispatch:
+    inputs:
+      release_version:
+        type: string
+        required: true
+      architecture:
+        type: choice
+        options: [arm64, x86_64]
+        default: arm64
+      native_smoke:
+        description: Mount and run the cross-built app on a matching Mac
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      release_version:
+        type: string
+        required: true
+      architecture:
+        type: string
+        default: arm64
+      source_sha:
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  package:
+    uses: ./.github/workflows/macos-profile.yml
+    with:
+      architecture: ${{ inputs.architecture || 'arm64' }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      release_version: ${{ inputs.release_version || '1.6_rc1' }}
+      package: true
+
+  native-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_smoke
+    needs: package
+    runs-on: ${{ inputs.architecture == 'x86_64' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: psi-macos-${{ inputs.architecture }}-dmg
+          path: release-assets
+      - name: Verify signatures, GStreamer factories and TLS on macOS
+        env:
+          ARCH: ${{ inputs.architecture }}
+          VERSION: ${{ inputs.release_version }}
+        run: bash mac/verify-native.sh "release-assets/psi-$VERSION-macos-$ARCH.dmg"

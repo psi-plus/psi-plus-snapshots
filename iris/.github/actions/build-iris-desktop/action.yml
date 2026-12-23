@@ -1,0 +1,292 @@
+name: Build Iris for desktop
+description: Install desktop dependencies, configure, build, install and smoke-test Iris
+
+inputs:
+  qt-version:
+    description: Qt version
+    required: true
+  platform:
+    description: QCA SDK platform name
+    required: true
+  install-prefix:
+    description: CMake install prefix
+    required: true
+  build-parallel:
+    description: Maximum number of parallel build jobs
+    required: false
+    default: '4'
+  iris-build-type:
+    description: Iris library type
+    required: false
+    default: shared
+
+runs:
+  using: composite
+  steps:
+    - name: Install Qt
+      if: runner.os != 'Linux'
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: ${{ inputs.qt-version }}
+        # Windows Qt >=6.11 needs the new architecture-specific repo layout.
+        aqtsource: ${{ runner.os == 'Windows' && 'git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b' || '' }}
+        cache: true
+
+    - name: Set up macOS cross-compilation on Linux
+      if: runner.os == 'Linux'
+      id: osxcross
+      uses: Ri0n/ci-toolkit/actions/setup-osxcross@7f8547215f2aa88d8c6bdd8d09b6f8db130a98bc
+      with:
+        qt-version: ${{ inputs.qt-version }}
+        qt-modules: ''
+
+    - name: Restore macOS cross-compiler cache
+      if: runner.os == 'Linux'
+      uses: hendrikmuhs/ccache-action@v1.2
+      env:
+        CCACHE_DIR: ${{ github.workspace }}/.ccache-osxcross
+      with:
+        key: iris-${{ inputs.platform }}-qt${{ inputs.qt-version }}-osxcross
+        max-size: 1G
+
+    - name: Set up MSVC environment for Ninja
+      if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: Install pinned QCA SDK
+      uses: ./.github/actions/load-dependencies
+      with:
+        qca-asset: qca3-qt6-${{ inputs.platform }}.zip
+        install-mode: sdk
+        qca-directory: qca-sdk
+
+    - name: Require an exactly matched Qt 6.12 QCA SDK
+      shell: bash
+      run: |
+        test -f qca-sdk/QT-SDK-VERSION.txt
+        test "$(tr -d '\r\n' < qca-sdk/QT-SDK-VERSION.txt)" = "${{ inputs.qt-version }}"
+
+    - name: Resolve Windows vcpkg cache key
+      if: runner.os == 'Windows'
+      id: vcpkg-cache-key
+      shell: pwsh
+      run: |
+        $vcpkgRevision = (git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD).Trim()
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+        $toolsetFile = Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+        $toolset = (Get-Content $toolsetFile -Raw).Trim()
+        "vcpkg=$vcpkgRevision" >> $env:GITHUB_OUTPUT
+        "msvc=$toolset" >> $env:GITHUB_OUTPUT
+
+    - name: Restore Windows vcpkg binary cache
+      if: runner.os == 'Windows'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/vcpkg-binary-cache
+        key: iris-vcpkg-zlib-${{ runner.os }}-${{ steps.vcpkg-cache-key.outputs.vcpkg }}-${{ steps.vcpkg-cache-key.outputs.msvc }}-x64-windows-static-md-release-v3
+
+    - name: Install static zlib on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+        New-Item -ItemType Directory -Force -Path $cache | Out-Null
+        $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
+        vcpkg install zlib:x64-windows-static-md-release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Configure Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vcpkgToolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT 'scripts\buildsystems\vcpkg.cmake'
+        if (!(Test-Path $vcpkgToolchain)) {
+          throw "vcpkg CMake toolchain not found: $vcpkgToolchain"
+        }
+        $irisBuildArgs = @()
+        if ("${{ inputs.iris-build-type }}" -eq "static") {
+          $irisBuildArgs += "-DBUILD_SHARED_LIBS=OFF"
+          $irisBuildArgs += "-DIRIS_POSITION_INDEPENDENT_CODE=ON"
+        } else {
+          $irisBuildArgs += "-DBUILD_SHARED_LIBS=ON"
+        }
+        cmake -S . -B build -G Ninja `
+          -DCMAKE_BUILD_TYPE=Release `
+          -DCMAKE_INSTALL_PREFIX="${{ inputs.install-prefix }}" `
+          "-DCMAKE_PREFIX_PATH=$pwd/qca-sdk;$env:QT_ROOT_DIR" `
+          "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" `
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static-md-release `
+          -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON `
+          -DUSE_QT6=ON `
+          @irisBuildArgs `
+          -DIRIS_SYSTEM_QCA=3 -DIRIS_BUNDLED_QCA=OFF `
+          -DIRIS_ENABLE_OMEMO=ON -DIRIS_BUNDLED_OMEMO_C=ON `
+          -DIRIS_BUNDLED_USRSCTP=ON
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Configure macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        iris_build_args=()
+        if [ "${{ inputs.iris-build-type }}" = "static" ]; then
+          iris_build_args+=("-DBUILD_SHARED_LIBS=OFF" "-DIRIS_POSITION_INDEPENDENT_CODE=ON")
+        else
+          iris_build_args+=("-DBUILD_SHARED_LIBS=ON")
+        fi
+        cmake -S . -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="${{ inputs.install-prefix }}" \
+          -DCMAKE_INSTALL_NAME_DIR='@rpath' \
+          "-DCMAKE_PREFIX_PATH=$PWD/qca-sdk;$QT_ROOT_DIR" \
+          -DUSE_QT6=ON \
+          "${iris_build_args[@]}" \
+          -DIRIS_SYSTEM_QCA=3 -DIRIS_BUNDLED_QCA=OFF \
+          -DIRIS_ENABLE_OMEMO=ON -DIRIS_BUNDLED_OMEMO_C=ON \
+          -DIRIS_BUNDLED_USRSCTP=ON
+
+    - name: Build and install Iris
+      if: runner.os != 'Linux'
+      shell: bash
+      run: |
+        grep -Fxq 'IRIS_ENABLE_JDNS:BOOL=ON' build/CMakeCache.txt
+        cmake --build build --config Release --parallel "${{ inputs.build-parallel }}"
+        cmake --install build --config Release
+
+    - name: Prepare installed CMake shared-library consumer
+      shell: bash
+      run: |
+        rm -rf consumer consumer-build
+        mkdir consumer
+        cat > consumer/CMakeLists.txt <<'CMAKE'
+        cmake_minimum_required(VERSION 3.16)
+        project(iris_consumer LANGUAGES CXX)
+        find_package(Iris CONFIG REQUIRED)
+        add_library(iris-consumer SHARED consumer.cpp)
+        target_link_libraries(iris-consumer PRIVATE Iris::Iris)
+        CMAKE
+        cat > consumer/consumer.cpp <<'CPP'
+        #include <iris/jingle-ft.h>
+        #include <iris/jingle-pub.h>
+        #include <iris/jid/jid.h>
+        #include <iris/irisnet/noncore/remotenameprovider.h>
+        #include <iris/tcpportreserver.h>
+        #include <iris/xmpp.h>
+        #include <iris/xmpp_features.h>
+        #include <iris/xmpp_file-sharing.h>
+        #include <iris/xmpp_omemo.h>
+        #include <iris/xmpp_task.h>
+
+        #ifdef _WIN32
+        #define IRIS_CONSUMER_EXPORT __declspec(dllexport)
+        #else
+        #define IRIS_CONSUMER_EXPORT
+        #endif
+
+        extern "C" IRIS_CONSUMER_EXPORT int iris_consumer_smoke()
+        {
+            XMPP::Jid jid(QStringLiteral("ci@example.org"));
+            XMPP::TcpPortReserver reserver;
+            XMPP::AdvancedConnector connector;
+            XMPP::Jingle::JinglePub publication;
+            XMPP::StatelessFileSharing::FileSharing sharing;
+            XMPP::Features features;
+            features.addFeature(QStringLiteral("urn:example:iris-consumer"));
+            const bool publicApiAvailable = XMPP::Task::staticMetaObject.className()[0] != '\0'
+                && XMPP::Connector::staticMetaObject.className()[0] != '\0'
+                && reserver.scope(QStringLiteral("ci")) == nullptr
+                && connector.errorCode() == 0
+                && !XMPP::Jingle::FileTransfer::NS.isEmpty()
+                && !publication.isValid()
+                && !sharing.isValid()
+                && features.test(QStringLiteral("urn:example:iris-consumer"));
+            return jid.isValid() && !XMPP::OmemoEncryption::methodId().isEmpty()
+                && XMPP::RemoteNameProvider::isSupported() && publicApiAvailable ? 0 : 1;
+        }
+        CPP
+    - name: Compile installed CMake shared-library consumer
+      if: runner.os != 'Linux'
+      shell: bash
+      run: |
+        cmake -S consumer -B consumer-build -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          "-DIris_DIR=$PWD/sdk/lib/cmake/Iris" \
+          "-DQca3-qt6_DIR=$PWD/qca-sdk/lib/cmake/Qca3-qt6"
+        cmake --build consumer-build --config Release --parallel
+
+    - name: Cross-compile, install and link the macOS SDK
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        IMAGE: ${{ steps.osxcross.outputs.image }}
+        PLATFORM: ${{ inputs.platform }}
+        IRIS_INSTALL_PREFIX: ${{ inputs.install-prefix }}
+        IRIS_BUILD_TYPE: ${{ inputs.iris-build-type }}
+        BUILD_JOBS: ${{ inputs.build-parallel }}
+      run: |
+        # Keep the workspace path unchanged inside the container, including the
+        # install prefix and CMake's absolute dependency paths.
+        mkdir -p .ccache-osxcross
+        docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp \
+          -e CCACHE_DIR="$PWD/.ccache-osxcross" -e CCACHE_MAXSIZE=1G \
+          -e PLATFORM -e IRIS_INSTALL_PREFIX -e IRIS_BUILD_TYPE -e BUILD_JOBS -e QCA_TAG \
+          -v "$PWD:$PWD" -w "$PWD" "$IMAGE" bash -se <<'BASH'
+        set -euo pipefail
+        case "$PLATFORM" in
+          macos-arm64) arch=arm64 ;;
+          macos-x86_64) arch=x86_64 ;;
+          *) echo "Unsupported cross-compilation platform: $PLATFORM" >&2; exit 1 ;;
+        esac
+        # Match the minimum deployment target of the pinned QCA/OpenSSL SDK.
+        target=14.4
+        toolkit=/opt/ci-toolkit/osxcross
+        qca="$PWD/qca-sdk"
+        versioned="libqca3-qt6.${QCA_TAG#v}.dylib"
+        test -s "$qca/lib/$versioned"
+        for alias in libqca3-qt6.3.dylib libqca3-qt6.dylib; do
+          if [[ ! -e "$qca/lib/$alias" ]]; then
+            ln -s "$versioned" "$qca/lib/$alias"
+          fi
+          cmp "$qca/lib/$versioned" "$qca/lib/$alias"
+        done
+        python3 "$toolkit/macos_macho.py" "$arch" "$target" "$qca/lib/$versioned"
+        iris_build_args=()
+        case "$IRIS_BUILD_TYPE" in
+          static) iris_build_args+=(-DBUILD_SHARED_LIBS=OFF -DIRIS_POSITION_INDEPENDENT_CODE=ON) ;;
+          shared) iris_build_args+=(-DBUILD_SHARED_LIBS=ON) ;;
+          *) echo "Unsupported Iris build type: $IRIS_BUILD_TYPE" >&2; exit 1 ;;
+        esac
+        OSXCROSS_BUILD_DIR="$PWD/build" OSXCROSS_EXTRA_ROOTS="$qca" \
+          bash "$toolkit/configure.sh" "$arch" "$target" \
+            "-DCMAKE_INSTALL_PREFIX=$IRIS_INSTALL_PREFIX" \
+            -DCMAKE_INSTALL_NAME_DIR='@rpath' -DUSE_QT6=ON \
+            "${iris_build_args[@]}" \
+            -DIRIS_SYSTEM_QCA=3 -DIRIS_BUNDLED_QCA=OFF \
+            -DIRIS_ENABLE_OMEMO=ON -DIRIS_BUNDLED_OMEMO_C=ON \
+            -DIRIS_BUNDLED_USRSCTP=ON -DIRIS_BUILD_TESTS=OFF \
+            "-DIRIS_BUNDLED_OMEMO_C_JOBS=$BUILD_JOBS"
+        grep -Fxq 'IRIS_ENABLE_JDNS:BOOL=ON' build/CMakeCache.txt
+        cmake --build build --config Release --parallel "$BUILD_JOBS"
+        cmake --install build --config Release
+
+        # Build the same installed SDK consumer as on native Windows. Include
+        # both installed prefixes in the target-only package search roots.
+        OSXCROSS_SOURCE_DIR="$PWD/consumer" OSXCROSS_BUILD_DIR="$PWD/consumer-build" \
+          OSXCROSS_EXTRA_ROOTS="$qca;$IRIS_INSTALL_PREFIX" \
+          bash "$toolkit/configure.sh" "$arch" "$target" \
+            "-DIris_DIR=$IRIS_INSTALL_PREFIX/lib/cmake/Iris" \
+            "-DQca3-qt6_DIR=$qca/lib/cmake/Qca3-qt6"
+        cmake --build consumer-build --config Release --parallel "$BUILD_JOBS"
+        python3 "$toolkit/macos_macho.py" "$arch" "$target" consumer-build/libiris-consumer.dylib
+        if [[ "$IRIS_BUILD_TYPE" == shared ]]; then
+          mapfile -t libs < <(find "$IRIS_INSTALL_PREFIX/lib" -maxdepth 1 -type f -name 'libiris-qt6*.dylib')
+          test "${#libs[@]}" -gt 0
+          python3 "$toolkit/macos_macho.py" "$arch" "$target" "${libs[@]}"
+        else
+          test -n "$(find "$IRIS_INSTALL_PREFIX/lib" -maxdepth 1 -type f -name 'libiris-qt6*.a' -print -quit)"
+        fi
+        ccache --show-stats
+        BASH

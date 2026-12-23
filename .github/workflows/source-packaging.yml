@@ -1,0 +1,67 @@
+name: All-in-one source packaging
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/source/**'
+      - '.archive-version'
+      - '.gitattributes'
+      - '.github/workflows/source-packaging.yml'
+      - 'dependencies.lock.json'
+      - 'cmake/modules/psi-plugin-sources.cmake'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Public version for the source archive
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      release_version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+      - name: Assemble versioned source archive
+        env:
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive --depth 1
+          VERSION="${VERSION:-$(python3 packaging/source/release_version.py HEAD)}"
+          python3 packaging/source/create_archive.py --version "$VERSION"
+          cd packages
+          sha256sum *.tar.xz > SHA256SUMS-source.txt
+          tar -tf "psi-$VERSION-all-in-one.tar.xz" > contents.txt
+          for path in CMakeLists.txt iris/CMakeLists.txt plugins/include/applicationinfoaccessor.h \
+              plugins/CMakeLists.txt plugins/generic/psimedia/CMakeLists.txt \
+              .archive-version SOURCE-MANIFEST.json; do
+            grep -Fx "psi-$VERSION-all-in-one/$path" contents.txt
+          done
+          if grep -Eq '(^|/)\.git(/|$)' contents.txt; then
+            echo 'Unexpected Git metadata in source archive' >&2
+            exit 1
+          fi
+          test "$(tar -xOf "psi-$VERSION-all-in-one.tar.xz" "psi-$VERSION-all-in-one/.archive-version")" = "$VERSION"
+          if grep -Fxq "psi-$VERSION-all-in-one/version" contents.txt ||
+             grep -Fxq "psi-$VERSION-all-in-one/psi_version" contents.txt; then
+            echo "Unexpected obsolete root version filename" >&2
+            exit 1
+          fi
+          rm contents.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: psi-all-in-one-source
+          path: packages/*
+          if-no-files-found: error

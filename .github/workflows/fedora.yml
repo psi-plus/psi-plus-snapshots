@@ -1,0 +1,83 @@
+name: Fedora latest Qt6 BASIC CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fedora-qt6-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  build:
+    name: Fedora latest / Qt6 / GCC / BASIC
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    timeout-minutes: 85
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Install development dependencies
+        run: |
+          dnf install -y git-core gcc gcc-c++ cmake ninja-build ccache \
+            pkgconf-pkg-config openssl-devel zlib-devel \
+            qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qtsvg-devel \
+            qt6-qttools-devel \
+            glib2-devel gstreamer1-devel hunspell-devel \
+            libXScrnSaver-devel libidn-devel \
+            libomemo-c-devel libsrtp-devel \
+            protobuf-c-devel usrsctp-devel
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+      - name: Mark checkout safe and initialize pinned sources
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --depth 1 \
+            3rdparty/http-parser 3rdparty/qhttp 3rdparty/qite 3rdparty/qsourcehighlite
+          git submodule update --init --depth 1 iris
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: psi-fedora-qt6-basic-gcc-${{ github.sha }}
+          restore-keys: |
+            psi-fedora-qt6-basic-gcc-
+      - name: Resolve locked QCA source
+        uses: ./.github/actions/load-dependencies
+        with:
+          require-iris: 'true'
+      - name: Build shared QCA3 against Fedora Qt6
+        run: |
+          ccache --max-size=1G
+          ccache --zero-stats
+          git clone --depth 1 --branch "$QCA_TAG" https://github.com/psi-im/qca.git _qca
+          test "$(git -C _qca rev-parse HEAD)" = "$QCA_COMMIT"
+          cmake -S _qca -B _qca-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \
+            -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/_qca-sdk" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build _qca-build --parallel 4
+          cmake --install _qca-build
+      - name: Select Iris release SDK or pinned submodule
+        env:
+          IRIS_INSTALL_PREFIX: ${{ runner.temp }}/iris-sdk
+          IRIS_C_COMPILER: gcc
+          IRIS_CXX_COMPILER: g++
+          IRIS_QT_MAJOR: '6'
+        run: bash .github/scripts/select-linux-iris.sh
+      - name: Configure and build Psi
+        run: |
+          bash .github/scripts/build-linux-qt6.sh . build "$GITHUB_WORKSPACE/_qca-sdk;$IRIS_PREFIX" \
+            -DENABLE_PLUGINS=OFF -DBUILD_PSIMEDIA=OFF \
+            -DUSE_KEYCHAIN=OFF -DUSE_HUNSPELL=ON \
+            -DBUILD_TESTING=ON
+      - name: Cache statistics
+        run: ccache --show-stats

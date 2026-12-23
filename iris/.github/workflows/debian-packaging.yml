@@ -1,0 +1,42 @@
+name: Debian packaging
+on:
+  pull_request:
+    paths:
+      - 'debian/**'
+      - 'admin/debbuild.sh'
+      - '.github/actions/build-iris-deb/**'
+      - '.github/workflows/debian-packaging.yml'
+  workflow_dispatch:
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            series: noble
+          - os: ubuntu-26.04
+            series: resolute
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: version
+        shell: bash
+        run: |
+          version=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+          echo "version=${version#v}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build-iris-deb
+        with:
+          distribution: ${{ matrix.os }}
+          version: ${{ steps.version.outputs.version }}
+      - name: Verify source package
+        run: |
+          debian/prepare-source "$(git describe --tags --abbrev=0 --match 'v[0-9]*')" ${{ matrix.series }} 1 source-debs
+          dpkg-source -x source-debs/*.dsc extracted
+          (cd extracted && dpkg-checkbuilddeps)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iris-source-${{ matrix.series }}
+          path: source-debs/
