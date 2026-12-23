@@ -31,6 +31,20 @@ namespace {
         return Media::None;
     }
 
+    QList<TransportProfile> packetTransports(XMPP::Jingle::Manager *manager, const QStringList &preference)
+    {
+        const auto profiles = manager->availableTransportProfiles(
+            TransportFeature::Unreliable | TransportFeature::MessageOriented | TransportFeature::LiveOriented);
+        QList<TransportProfile> result;
+        for (const auto &ns : preference) {
+            for (const auto &profile : profiles) {
+                if (profile.ns == ns)
+                    result.append(profile);
+            }
+        }
+        return result;
+    }
+
     QStringList commonSecureRtpProfiles(const MediaProvider *provider)
     {
         if (!provider)
@@ -450,7 +464,8 @@ Application::Application(Pad *pad, const QString &name, Origin creator, Origin s
     _contentName       = name;
     _creator           = creator;
     _senders           = senders;
-    _transportSelector = std::make_unique<NSTransportsList>(pad->session(), pad->transportNamespaces());
+    _transportSelector = std::make_unique<ProfileTransportSelector>(
+        pad->session(), packetTransports(pad->session()->manager(), pad->transportNamespaces()));
     connect(pad, &Pad::mediaError, this, [this](const MediaError &error) {
         if (_state >= State::Finishing)
             return;
@@ -953,16 +968,7 @@ QStringList Manager::discoFeatures() const
     if (!provider_ || !jingle_ || transports_.isEmpty() || secureRtpProfiles().isEmpty())
         return {};
 
-    const auto packetTransports = jingle_->availableTransports(
-        TransportFeature::Unreliable | TransportFeature::MessageOriented | TransportFeature::LiveOriented);
-    bool hasUsableTransport = false;
-    for (const auto &ns : transports_) {
-        if (packetTransports.contains(ns)) {
-            hasUsableTransport = true;
-            break;
-        }
-    }
-    if (!hasUsableTransport)
+    if (packetTransports(jingle_, transports_).isEmpty())
         return {};
 
     const auto  media = provider_->mediaTypes();

@@ -199,6 +199,9 @@ bool StanzaContentEncryption::isServerProcessedElement(const QDomElement &elemen
     const auto name = localName(element);
     if (ns == QLatin1String("urn:xmpp:carbons:2") && name == QLatin1String("private"))
         return true;
+    // XEP-0203 timestamps are added by the delivering server after encryption.
+    if (ns == QLatin1String("urn:xmpp:delay") && name == QLatin1String("delay"))
+        return true;
     if (ns == QLatin1String(HintsNs))
         return true;
     if (ns == QLatin1String(EmeNs))

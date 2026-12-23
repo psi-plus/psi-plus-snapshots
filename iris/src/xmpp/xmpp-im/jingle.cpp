@@ -48,6 +48,7 @@
 #include <QMap>
 #include <QPointer>
 #include <QTimer>
+#include <algorithm>
 #include <functional>
 #if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
 #include <QRandomGenerator>
@@ -1082,19 +1083,29 @@ namespace XMPP { namespace Jingle {
         return transportManager->second->padForNamespace(session, ns);
     }
 
+    QList<TransportProfile> Manager::availableTransportProfiles(TransportFeatures features) const
+    {
+        QList<TransportProfile> result;
+        for (auto const &[ns, manager] : d->transportManagers) {
+            if (auto *provider = dynamic_cast<ProfiledTransportManager *>(manager.data()))
+                result += provider->profiles(features, ns);
+            else if (manager->canMakeConnection(features, ns))
+                result.append(TransportProfile { ns, manager->features(), {} });
+        }
+        std::stable_sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+            return int(a.features) < int(b.features);
+        });
+        return result;
+    }
+
     QStringList Manager::availableTransports(const TransportFeatures &features) const
     {
-        std::vector<std::pair<int, QString>> prio;
-        prio.reserve(d->transportManagers.size());
-        for (auto const &[ns, m] : d->transportManagers) {
-            if (m->canMakeConnection(features, ns))
-                prio.emplace_back(m->features(), ns);
+        QStringList result;
+        for (const auto &profile : availableTransportProfiles(features)) {
+            if (!result.contains(profile.ns))
+                result.append(profile.ns);
         }
-        std::sort(prio.begin(), prio.end(), [](auto const &a, auto const &b) { return a.first < b.first; });
-        QStringList nss;
-        std::transform(prio.begin(), prio.end(), std::back_inserter(nss), [](auto const &p) { return p.second; });
-        return nss;
-        // sorting by features is totally unreliable, so we have TransportSelector to do better job
+        return result;
     }
 
     QStringList Manager::discoFeatures() const

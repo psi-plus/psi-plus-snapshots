@@ -19,6 +19,8 @@
 #ifndef XMPP_CLIENTSTREAM_H
 #define XMPP_CLIENTSTREAM_H
 
+#define IRIS_CLIENTSTREAM_UNACKNOWLEDGED_STANZAS 1
+
 #include <iris/iris_export.h>
 
 #include <iris/xmpp-core/xmpp_stream.h>
@@ -161,6 +163,9 @@ public:
     // Stream management
     bool isResumed() const;
     void setSMEnabled(bool enable);
+    // Snapshot for delivery warnings before abandoning this stream. Absence
+    // of an acknowledgement does not prove that a stanza was not delivered.
+    QList<QDomElement> unacknowledgedStanzas() const;
 
     // barracuda extension
     QStringList hosts() const;

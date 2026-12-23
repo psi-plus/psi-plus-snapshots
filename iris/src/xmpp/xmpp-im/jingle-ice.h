@@ -113,19 +113,19 @@ namespace Jingle { namespace ICE {
         std::unique_ptr<Private> d;
     };
 
-    class Manager : public TransportManager {
+    class Manager : public ProfiledTransportManager {
         Q_OBJECT
     public:
         Manager(QObject *parent = nullptr);
         ~Manager() override;
 
-        XMPP::Jingle::TransportFeatures   features() const override;
         void                              setJingleManager(XMPP::Jingle::Manager *jm) override;
         QPointer<XMPP::Jingle::Transport> newTransport(TransportManagerPad *pad, Origin creator) override;
         TransportManagerPad              *pad(Session *session) override;
 
-        QStringList ns() const override;
-        QStringList discoFeatures() const override;
+        QStringList             ns() const override;
+        QStringList             discoFeatures() const override;
+        QList<TransportProfile> profiles(TransportFeatures requested, const QString &ns) const override;
 
         // TODO reimplement closeAll to support old protocols
 

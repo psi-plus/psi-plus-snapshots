@@ -275,6 +275,7 @@ int main(int argc, char **argv)
             return false;
         auto [xml, ack] = from->takeOutgoingUpdate(false);
         check(!xml.isNull() && xml.namespaceURI() == transportNs, "wrong ICE wire namespace");
+        check(xml.firstChildElement(QStringLiteral("sctpmap")).isNull(), "RTP-only ICE advertised SCTP");
         if (iceUdpMode) {
             check(!xml.hasAttribute(QStringLiteral("ice2")), "RFC 8445 ice2 leaked into XEP-0176");
             check(xml.firstChildElement(QStringLiteral("gathering-complete")).isNull(),

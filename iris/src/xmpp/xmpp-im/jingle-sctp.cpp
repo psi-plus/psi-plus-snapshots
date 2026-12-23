@@ -41,6 +41,7 @@ namespace XMPP { namespace Jingle { namespace SCTP {
         ret = doc->createElementNS(ns(), QLatin1String("sctpmap"));
         ret.setAttribute(QLatin1String("protocol"), QLatin1String("webrtc-datachannel"));
         ret.setAttribute(QLatin1String("number"), port);
+        ret.setAttribute(QLatin1String("streams"), streams);
         return ret;
     }
 

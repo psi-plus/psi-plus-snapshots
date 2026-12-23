@@ -1,10 +1,13 @@
 #include <QCoreApplication>
 #include <QtCrypto>
+#include <iris/dtls.h>
+#include <iris/jingle-ft.h>
 #include <iris/jingle-ice.h>
 #include <iris/jingle-nstransportslist.h>
 #include <iris/jingle-session.h>
 #include <iris/xmpp-im/jingle-ibb.h>
 #include <iris/xmpp-im/jingle-s5b.h>
+#include <iris/xmpp-im/jingle-sxe.h>
 #include <iris/xmpp_caps.h>
 #include <iris/xmpp_client.h>
 
@@ -29,17 +32,31 @@ static void setPeerFeatures(Client &client, const Jid &peer, const QStringList &
     client.capsManager()->updateCaps(peer, caps);
 }
 
-static QString selectTransport(Session &session, const QStringList &transports)
+static QString selectTransport(Session &session, const QList<TransportProfile> &transports)
 {
     // NSTransportsList prefers the last namespace in the list.
-    NSTransportsList selector(&session, transports);
+    ProfileTransportSelector selector(&session, transports);
+    const auto               transport = selector.getNextTransport();
+    return transport ? transport->pad()->ns() : QString();
+}
+
+static QString selectIceProfile(Session &session)
+{
+    NSTransportsList selector(&session, { ICE::NS_ICE_UDP, ICE::NS });
     const auto       transport = selector.getNextTransport();
     return transport ? transport->pad()->ns() : QString();
 }
 
-static QString selectIceProfile(Session &session) { return selectTransport(session, { ICE::NS_ICE_UDP, ICE::NS }); }
-
-static bool isIceTransport(const QString &ns) { return ns == ICE::NS || ns == ICE::NS_ICE_UDP; }
+static QString chooseFileTransport(Client &client, const Jid &peer, const QStringList &features)
+{
+    setPeerFeatures(client, peer, features);
+    Session session(client.jingleManager(), peer);
+    auto   *file = session.newContent(Jingle::FileTransfer::NS, Origin::Initiator);
+    check(file, "file application was not created");
+    const bool selected = file->selectNextTransport();
+    check(selected == bool(file->transport()), "file transport selection left inconsistent state");
+    return selected ? file->transport()->pad()->ns() : QString();
+}
 
 int main(int argc, char **argv)
 {
@@ -65,46 +82,65 @@ int main(int argc, char **argv)
     setPeerFeatures(client, peer, {});
     check(selectIceProfile(session).isEmpty(), "transport selected without a matching peer capability");
 
-    const TransportFeatures fileTransferRequirements
-        = TransportFeature::Reliable | TransportFeature::Ordered | TransportFeature::DataOriented;
-    const QStringList fileTransferTransports = client.jingleManager()->availableTransports(fileTransferRequirements);
+    const auto dtls = QStringLiteral("urn:xmpp:jingle:apps:dtls:0");
+    const auto sctp = QStringLiteral("urn:xmpp:jingle:transports:dtls-sctp:1");
+    const auto data = TransportFeature::Reliable | TransportFeature::Ordered | TransportFeature::DataOriented;
+    const auto live = TransportFeature::Unreliable | TransportFeature::MessageOriented | TransportFeature::LiveOriented;
 
-    const int ibbIndex = fileTransferTransports.indexOf(IBB::NS);
-    const int s5bIndex = fileTransferTransports.indexOf(S5B::NS);
-    check(ibbIndex >= 0, "IBB does not satisfy Jingle file-transfer requirements");
-    check(s5bIndex >= 0, "S5B does not satisfy Jingle file-transfer requirements");
-    check(s5bIndex > ibbIndex, "S5B is not preferred over IBB for Jingle file transfer");
+    auto      *manager = client.jingleManager();
+    const auto local   = manager->discoFeatures();
+    const auto files   = manager->availableTransportProfiles(data);
+    const auto media   = manager->availableTransportProfiles(live);
+    const auto wires   = manager->availableTransports(data);
+    const bool srtp    = local.contains(dtls) && !Dtls::supportedSRTPProfiles().isEmpty();
+    check(manager->availableTransportProfiles(data | live).isEmpty(),
+          "capabilities from different ICE connections were combined into a single profile");
 
-    const int iceIndex    = fileTransferTransports.indexOf(ICE::NS);
-    const int iceUdpIndex = fileTransferTransports.indexOf(ICE::NS_ICE_UDP);
-    if (iceIndex >= 0)
-        check(iceIndex > s5bIndex, "ICE is not preferred over S5B for Jingle file transfer");
-    if (iceUdpIndex >= 0)
-        check(iceUdpIndex > s5bIndex, "ICE-UDP is not preferred over S5B for Jingle file transfer");
+    check(selectTransport(session, files).isEmpty() && selectTransport(session, media).isEmpty(),
+          "automatic selection accepted an unknown peer profile");
+    setPeerFeatures(client, peer, { dtls, sctp });
+    check(selectTransport(session, files).isEmpty(), "DataChannel selected without an ICE transport");
+    for (const auto &ns : { ICE::NS, ICE::NS_ICE_UDP }) {
+        const bool dataChannel = local.contains(ns) && local.contains(dtls) && local.contains(sctp);
+        check(wires.contains(ns) == dataChannel, "local transport list disagrees with DataChannel support");
 
-    QStringList allFileTransferCaps { IBB::NS, S5B::NS };
-    if (iceIndex >= 0)
-        allFileTransferCaps += ICE::NS;
-    if (iceUdpIndex >= 0)
-        allFileTransferCaps += ICE::NS_ICE_UDP;
-    setPeerFeatures(client, peer, allFileTransferCaps);
+        setPeerFeatures(client, peer, { ns, dtls });
+        check(selectTransport(session, files).isEmpty(), "ICE for calls was selected for data without SCTP");
+        check(selectTransport(session, media) == (srtp ? ns : QString()),
+              "DTLS-SRTP selection should depend on local support, independent of SCTP");
+        setPeerFeatures(client, peer, { ns, sctp });
+        check(selectTransport(session, files).isEmpty(), "DataChannel selected without DTLS");
+        check(selectTransport(session, media).isEmpty(), "SRTP selected without DTLS");
 
-    const QString preferredFileTransferTransport = selectTransport(session, fileTransferTransports);
-    if (iceIndex >= 0 || iceUdpIndex >= 0)
-        check(isIceTransport(preferredFileTransferTransport),
-              "data-capable ICE was not selected first for Jingle file transfer");
-    else
-        check(preferredFileTransferTransport == S5B::NS, "S5B was not selected when ICE was not data-capable");
+        check(chooseFileTransport(client, peer, { ns, dtls }).isEmpty(), "file transfer fell back to raw ICE");
+        const auto chosen = chooseFileTransport(client, peer, { ns, dtls, sctp, S5B::NS, IBB::NS });
+        check(chosen == (dataChannel ? ns : S5B::NS), "file transfer ignored local DataChannel availability");
+    }
+    check(chooseFileTransport(client, peer, { ICE::NS, ICE::NS_ICE_UDP, dtls, S5B::NS, IBB::NS }) == S5B::NS,
+          "ICE for calls displaced an available SOCKS5 file transport");
 
-    setPeerFeatures(client, peer, { S5B::NS, IBB::NS });
-    check(selectTransport(session, fileTransferTransports) == S5B::NS,
-          "Jingle file transfer did not fall back from ICE to S5B");
+    // A remembered transport is only a preference. The peer may have lost SCTP support.
+    setPeerFeatures(client, peer, { ICE::NS_ICE_UDP, dtls, IBB::NS });
+    Session retry(manager, peer);
+    auto   *file = retry.newContent(Jingle::FileTransfer::NS, Origin::Initiator);
+    auto    ice  = retry.newOutgoingTransport(ICE::NS_ICE_UDP);
+    check(file && ice && !file->setTransport(ice), "explicit ICE preference bypassed DataChannel dependencies");
+    ice->releaseIfUnused();
+    check(file->selectNextTransport() && file->transport()->pad()->ns() == IBB::NS,
+          "rejected ICE preference prevented fallback to in-band file transfer");
 
-    setPeerFeatures(client, peer, { IBB::NS });
-    check(selectTransport(session, fileTransferTransports) == IBB::NS,
-          "Jingle file transfer did not fall back from S5B to IBB");
+    setPeerFeatures(client, peer, { Jingle::NS });
+    Session direct(manager, peer);
+    auto   *standalone = direct.newContent(Jingle::FileTransfer::NS, Origin::Initiator);
+    check(selectTransport(direct, files).isEmpty(), "automatic selection ignored incomplete peer capabilities");
+    check(standalone && standalone->setTransport(direct.newOutgoingTransport(IBB::NS)),
+          "incomplete disco blocked an explicit in-band transport");
 
-    qInfo().noquote() << "Jingle file-transfer transport preference:"
-                      << fileTransferTransports.join(QStringLiteral(" -> "));
+    setPeerFeatures(client, peer, { SXE::NS_TRANSPORT, SXE::NS_CONNECTIONS, ICE::NS, dtls });
+    Session whiteboard(manager, peer);
+    auto   *board = whiteboard.newContent(SXE::NS_SVG_WHITEBOARD, Origin::Both);
+    check(board && board->selectNextTransport() && board->transport()->pad()->ns() == SXE::NS_TRANSPORT,
+          "whiteboard failed to fall back to SXE messages without SCTP");
+
     qInfo("Jingle transport selection regressions passed");
 }

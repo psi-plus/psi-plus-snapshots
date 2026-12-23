@@ -74,6 +74,7 @@ namespace XMPP { namespace Jingle { namespace SCTP {
         Association(QObject *parent);
         ~Association();
 
+        static MapElement      localMap();
         void                   setIdSelector(IdSelector selector);
         QByteArray             readOutgoing();
         void                   writeIncoming(const QByteArray &data);

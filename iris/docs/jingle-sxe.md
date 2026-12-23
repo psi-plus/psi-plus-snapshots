@@ -101,8 +101,10 @@ serialized `<sxe/>` element without the `<message/>` wrapper; there is no framin
 | 1 | ICE (`urn:xmpp:jingle:transports:ice:0` or `ice-udp:1`) with an SCTP data channel | Peer-to-peer, TURN fallback. The channel label is the content name, as for file transfer |
 | 2 | SXE (`urn:xmpp:jingle:transports:sxe`) | Messages through the server; always available |
 
-The candidates are what `Jingle::Manager::availableTransports()` returns for those features, so
-a future transport with reliable, ordered messages qualifies without SXE changes. Not used:
+`Jingle::Manager::availableTransportProfiles()` supplies the matching local profiles.
+The selector checks the peer's capabilities for each profile. An ICE namespace alone
+cannot qualify a peer for DataChannel. Any future transport with reliable, ordered messages
+can qualify without SXE changes. The following transports lack these properties.
 
 - S5B in TCP mode is a byte stream and would need framing.
 - S5B in UDP mode (XEP-0260) would deliver datagrams, but neither reliably nor in order; a lost
@@ -125,7 +127,7 @@ data into `MaxChdataPerEdit` chunks.
   (`SXE::NS_CONNECTIONS`, proposed). The content creator offers a connection transport only to a
   peer with that feature; otherwise it offers the SXE transport as before. A responder accepts an
   offered connection transport.
-- The transport selector is an `NSTransportsList` over the SXE transport and the connection
+- The transport selector is a `ProfileTransportSelector` over the SXE transport and the connection
   transports; the content waits for its channel with
   `expectSingleConnection(MessageOriented | Reliable | Ordered | DataOriented)`. The content
   becomes active when the channel is ready.

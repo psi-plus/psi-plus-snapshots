@@ -162,6 +162,14 @@ void exercise(const QString &profile)
           "Ordinary OMEMO message lost default store hint");
     const auto second = encrypt(alice, bob, profile, QStringLiteral("second"), QStringLiteral("second archived text"));
     const auto live   = encrypt(alice, bob, profile, QStringLiteral("live"), QStringLiteral("live text"));
+    auto delayed = encrypt(alice, bob, profile, QStringLiteral("offline"), QStringLiteral("offline text"));
+    // An offline delivery carries a direct delay on the encrypted message,
+    // unlike the timestamp on a MAM <forwarded/> wrapper.
+    const auto stamp        = QStringLiteral("2026-12-22T22:20:08.250Z");
+    auto       offlineDelay = delayed.createElementNS(QStringLiteral("urn:xmpp:delay"), QStringLiteral("delay"));
+    offlineDelay.setAttribute(QStringLiteral("from"), QStringLiteral("example.test"));
+    offlineDelay.setAttribute(QStringLiteral("stamp"), stamp);
+    delayed.documentElement().appendChild(offlineDelay);
     // Run these after the messages used by the replay test: the extra
     // encryptions advance the sender ratchet but are not delivered.
     for (const auto &hint : { QStringLiteral("no-store"), QStringLiteral("no-permanent-store") }) {
@@ -257,15 +265,23 @@ void exercise(const QString &profile)
     session->close();
     onStanza = {};
 
-    bool       received = false;
+    bool       received = false, offlineReceived = false;
     const auto delivery
-        = QObject::connect(&bob.client, &Client::messageReceived, &bob.client, [&received](const Message &message) {
+        = QObject::connect(&bob.client, &Client::messageReceived, &bob.client, [&](const Message &message) {
               if (message.id() == QLatin1String("live"))
-                  received = message.wasEncrypted() && message.body() == QLatin1String("live text");
+                  received = message.wasEncrypted() && !message.spooled() && message.body() == QLatin1String("live text");
+              if (message.id() == QLatin1String("offline")) {
+                  check(message.spooled() && message.timeStamp().toUTC().toString(Qt::ISODateWithMs) == stamp,
+                        "Offline OMEMO delivery lost its XEP-0203 timestamp");
+                  offlineReceived = message.wasEncrypted() && message.body() == QLatin1String("offline text");
+              }
           });
     bob.stream.inject(live.documentElement());
     pump(alice, bob);
     check(received, "Live OMEMO message did not decrypt while publication was failing");
+    bob.stream.inject(delayed.documentElement());
+    pump(alice, bob);
+    check(offlineReceived, "Offline OMEMO message did not reach normal delivery");
     QObject::disconnect(delivery);
     replyOverride = [](const QDomElement &iq, const Jid &) {
         return iq.firstChildElement(QStringLiteral("enable")).namespaceURI() == QLatin1String("urn:xmpp:carbons:2")

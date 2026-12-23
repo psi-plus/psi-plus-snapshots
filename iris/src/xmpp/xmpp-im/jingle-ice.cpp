@@ -1041,7 +1041,6 @@ namespace XMPP { namespace Jingle { namespace ICE {
         Dtls::Setup localDtlsRole  = Dtls::ActPass;
         Dtls::Setup remoteDtlsRole = Dtls::ActPass;
 #ifdef JINGLE_SCTP
-        SCTP::MapElement                   sctp;
         QList<QPair<int, Connection::Ptr>> deferredDataChannels;
 #endif
 
@@ -1716,9 +1715,6 @@ namespace XMPP { namespace Jingle { namespace ICE {
             pendingActions |= NewSctpAssociation;
             if (q->wasAccepted() && q->state() != State::ApprovedToSend) // like we already sent our decision
                 emit q->updated();
-            if (remoteState->sctpMap.isValid()) {
-                // TODO if we already have associations params try to ruse them instead of making new one
-            }
             QObject::connect(c.sctp, &SCTP::Association::readyReadOutgoing, network, [net = network, componentIndex]() {
                 auto &c   = net->components[componentIndex];
                 auto  buf = c.sctp->readOutgoing();
@@ -2385,7 +2381,12 @@ namespace XMPP { namespace Jingle { namespace ICE {
         e.gatheringComplete = d->pendingActions & Private::GatheringComplete;
         if (d->pendingActions & Private::RemoteCandidate)
             e.remoteCandidates = d->network->ice->selectedCandidates();
-        // TODO sctp
+#ifdef JINGLE_SCTP
+        // XEP-0343: announce the local association in the offer or answer.
+        // Candidate-only updates and RTP-only transports have no mapping.
+        if (d->pendingActions & Private::NewSctpAssociation)
+            e.sctpMap = SCTP::Association::localMap();
+#endif
 
         auto        doc          = _pad->session()->manager()->client()->doc();
         QDomElement transportXml = e.toXml(doc);
@@ -2498,7 +2499,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
     //----------------------------------------------------------------
     // Manager
     //----------------------------------------------------------------
-    Manager::Manager(QObject *parent) : TransportManager(parent), d(new Private) { }
+    Manager::Manager(QObject *parent) : ProfiledTransportManager(parent), d(new Private) { }
 
     Manager::~Manager()
     {
@@ -2508,14 +2509,26 @@ namespace XMPP { namespace Jingle { namespace ICE {
         }
     }
 
-    TransportFeatures Manager::features() const
+    QList<TransportProfile> Manager::profiles(TransportFeatures requested, const QString &ns) const
     {
-        return TransportFeature::HighProbableConnect | TransportFeature::Reliable | TransportFeature::Unreliable
-            | TransportFeature::MessageOriented | TransportFeature::LiveOriented
+        if (!Dtls::isSupported())
+            return {};
+
+        // ICE provides connectivity. DTLS-SRTP and DataChannel can share the
+        // same ICE pad and BUNDLE association but have different requirements.
+        const auto common = TransportFeature::HighProbableConnect | TransportFeature::MessageOriented;
+        QList<TransportProfile> result;
+        const TransportProfile srtp { ns, common | TransportFeature::Unreliable | TransportFeature::LiveOriented,
+                                      { NS_DTLS } };
+        if (srtp.matches(requested) && !Dtls::supportedSRTPProfiles().isEmpty())
+            result.append(srtp);
 #ifdef JINGLE_SCTP
-            | (Dtls::isSupported() ? (TransportFeature::DataOriented | TransportFeature::Ordered) : TransportFeature(0))
+        const auto data = common | TransportFeature::Reliable | TransportFeature::Ordered | TransportFeature::DataOriented;
+        const TransportProfile dataChannel { ns, data, { NS_DTLS, SCTP::ns() } };
+        if (dataChannel.matches(requested))
+            result.append(dataChannel);
 #endif
-            ;
+        return result;
     }
 
     void Manager::setJingleManager(XMPP::Jingle::Manager *jm) { d->jingleManager = jm; }

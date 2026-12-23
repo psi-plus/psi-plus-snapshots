@@ -46,6 +46,7 @@ public:
     quint32             server_last_handled;
     QQueue<QDomElement> send_queue;
     QString             resumption_id;
+    quint32             resumption_max = 0; // Server preference in seconds, if advertised.
     struct {
         QString host;
         quint16 port;

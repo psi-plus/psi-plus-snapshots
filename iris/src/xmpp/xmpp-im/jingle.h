@@ -193,6 +193,16 @@ namespace Jingle {
     Q_DECLARE_FLAGS(TransportFeatures, TransportFeature)
     Q_DECLARE_OPERATORS_FOR_FLAGS(TransportFeatures)
 
+    // Several logical transports may share a signaling namespace. Each
+    // profile describes a single connection and its additional disco features.
+    struct TransportProfile {
+        QString           ns;
+        TransportFeatures features;
+        QStringList       requiredCaps;
+
+        bool matches(TransportFeatures requested) const { return (features & requested) == requested; }
+    };
+
     using ContentKey       = QPair<QString, Origin>;
     using OutgoingUpdateCB = std::function<void(Task *)>;
 
@@ -393,7 +403,8 @@ namespace Jingle {
         bool                 isRegisteredTransport(const QString &ns);
         TransportManagerPad *transportPad(Session       *session,
                                           const QString &ns); // allocates new pad on transport manager
-        QStringList          availableTransports(const TransportFeatures &features = TransportFeatures()) const;
+        QList<TransportProfile> availableTransportProfiles(TransportFeatures features) const;
+        QStringList             availableTransports(const TransportFeatures &features = TransportFeatures()) const;
 
         QStringList discoFeatures() const;
 

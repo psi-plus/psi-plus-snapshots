@@ -43,9 +43,26 @@ namespace XMPP { namespace Jingle {
         int  compare(QPointer<Transport> a, QPointer<Transport> b) const override;
         bool replace(QPointer<Transport> old, QPointer<Transport> newer) override;
 
-    private:
+    protected:
+        QPointer<Transport> selectTransport(const QString &preferredNS, const QList<TransportProfile> *profiles);
+
         Session    *_session = nullptr;
         QStringList _transports;
+    };
+
+    // Keep the namespace-only selector usable by third-party applications.
+    // Profile requirements survive removal and backup of a wire namespace.
+    class ProfileTransportSelector final : public NSTransportsList {
+    public:
+        ProfileTransportSelector(Session *session, const QList<TransportProfile> &profiles);
+
+        QPointer<Transport> getNextTransport() override;
+        QPointer<Transport> getAlikeTransport(QPointer<Transport> alike) override;
+        bool canReplace(QPointer<Transport> old, QPointer<Transport> newer) override;
+
+    private:
+        using NSTransportsList::getNextNSTransport;
+        QList<TransportProfile> profiles_;
     };
 
 }}

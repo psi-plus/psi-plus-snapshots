@@ -380,6 +380,17 @@ namespace XMPP { namespace Jingle {
     signals:
         void abortAllRequested(); // mostly used by transport instances to abort immediately
     };
+
+    // Optional interface for providers that offer multiple kinds of connection
+    // per namespace. Keep the vtable of existing transport providers intact.
+    class ProfiledTransportManager : public TransportManager {
+    public:
+        using TransportManager::TransportManager;
+
+        virtual QList<TransportProfile> profiles(TransportFeatures requested, const QString &ns) const = 0;
+        TransportFeatures features() const override;
+        bool canMakeConnection(TransportFeatures requested, const QString &ns = QString()) override;
+    };
 }}
 
 #endif

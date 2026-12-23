@@ -54,13 +54,11 @@ namespace XMPP { namespace Jingle { namespace SXE {
             | TransportFeature::Ordered | TransportFeature::DataOriented;
 
         // Jingle transports that can carry SXE payload as messages, besides the SXE transport itself.
-        QStringList connectionTransports(XMPP::Jingle::Manager *jm)
+        QList<TransportProfile> connectionTransports(XMPP::Jingle::Manager *jm)
         {
             if (!jm)
                 return {};
-            auto list = jm->availableTransports(ConnectionFeatures);
-            list.removeAll(NS_TRANSPORT);
-            return list;
+            return jm->availableTransportProfiles(ConnectionFeatures);
         }
         // Prologs beyond this size are not stored. They are untrusted and never parsed.
         constexpr int MaxPrologSize = 65536;
@@ -950,11 +948,11 @@ namespace XMPP { namespace Jingle { namespace SXE {
         _senders     = senders;
         // Connections are offered only to a peer that advertises SXE payload on them; an offer from the
         // peer is accepted when a local transport can make such connections.
-        QStringList transports { NS_TRANSPORT };
+        QList<TransportProfile> transports { { NS_TRANSPORT, {}, {} } };
         const auto  session = pad->session();
         if (pad->session()->role() != creator || session->peerFeatures().test(NS_CONNECTIONS))
             transports += connectionTransports(session->manager());
-        _transportSelector.reset(new NSTransportsList(session, transports));
+        _transportSelector = std::make_unique<ProfileTransportSelector>(session, transports);
         d->connectionsAllowed = transports.size() > 1;
 
         d->document = new Document(this);

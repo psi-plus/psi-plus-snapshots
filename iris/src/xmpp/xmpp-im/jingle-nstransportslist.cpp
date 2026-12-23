@@ -22,6 +22,21 @@
 
 namespace XMPP { namespace Jingle {
 
+    static bool matchesProfile(const QList<TransportProfile> &profiles, const QString &ns, const Features &peer)
+    {
+        for (const auto &profile : profiles) {
+            if (profile.ns != ns)
+                continue;
+            // A direct binding to a standalone transport (IBB or SXE) is
+            // valid even with incomplete disco. Layered profiles must match
+            // both the wire namespace and all advertised dependencies.
+            if (profile.requiredCaps.isEmpty() || peer.isEmpty()
+                || (peer.test(ns) && peer.test(profile.requiredCaps)))
+                return true;
+        }
+        return false;
+    }
+
     QPointer<Transport> NSTransportsList::getNextTransport() { return getNextNSTransport(); }
 
     QPointer<Transport> NSTransportsList::getAlikeTransport(QPointer<Transport> alike)
@@ -31,6 +46,12 @@ namespace XMPP { namespace Jingle {
 
     QPointer<Transport> NSTransportsList::getNextNSTransport(const QString &preferredNS)
     {
+        return selectTransport(preferredNS, nullptr);
+    }
+
+    QPointer<Transport> NSTransportsList::selectTransport(const QString &preferredNS,
+                                                         const QList<TransportProfile> *profiles)
+    {
         if (_transports.isEmpty()) {
             return QPointer<Transport>();
         }
@@ -39,12 +60,13 @@ namespace XMPP { namespace Jingle {
         if (idx == -1)
             idx = _transports.size() - 1;
 
+        const auto peer = _session->peerFeatures();
         do {
-            auto t = _session->newOutgoingTransport(_transports[idx]);
-            if (t && _session->checkPeerCaps(t->pad()->ns()))
-                return t;
-            if (t)
-                t->releaseIfUnused();
+            const auto ns = _transports.at(idx);
+            if (peer.test(ns) && (!profiles || matchesProfile(*profiles, ns, peer))) {
+                if (auto transport = _session->newOutgoingTransport(ns))
+                    return transport;
+            }
             _transports.removeAt(idx);
             idx = _transports.size() - 1;
         } while (idx != -1);
@@ -78,6 +100,34 @@ namespace XMPP { namespace Jingle {
             return false;
         _transports.removeAll(newer->pad()->ns());
         return true;
+    }
+
+    ProfileTransportSelector::ProfileTransportSelector(Session *session, const QList<TransportProfile> &profiles) :
+        NSTransportsList(session, {}), profiles_(profiles)
+    {
+        for (const auto &profile : profiles) {
+            _transports.removeAll(profile.ns);
+            _transports.append(profile.ns);
+        }
+    }
+
+    QPointer<Transport> ProfileTransportSelector::getNextTransport() { return selectTransport({}, &profiles_); }
+
+    QPointer<Transport> ProfileTransportSelector::getAlikeTransport(QPointer<Transport> alike)
+    {
+        return selectTransport(alike->pad()->ns(), &profiles_);
+    }
+
+    bool ProfileTransportSelector::canReplace(QPointer<Transport> old, QPointer<Transport> newer)
+    {
+        // A remembered namespace is only a preference. Recheck it against
+        // current disco. Explicit bindings can also be negotiated directly
+        // (e.g. an existing BUNDLE association) when no disco is available.
+        if (!TransportSelector::canReplace(old, newer))
+            return false;
+        if (newer->isRemote() || !newer->pad()->manager())
+            return true;
+        return matchesProfile(profiles_, newer->pad()->ns(), _session->peerFeatures());
     }
 
 }}

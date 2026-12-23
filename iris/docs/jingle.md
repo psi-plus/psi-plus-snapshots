@@ -168,7 +168,7 @@ flowchart LR
 
 ## Built-in native Jingle pieces
 
-Iris supplies file-transfer and RTP applications and three transport managers:
+Iris provides the following Jingle applications and transport profiles.
 
 | Implementation | Namespace | Relevant manager features |
 | --- | --- | --- |
@@ -176,16 +176,31 @@ Iris supplies file-transfer and RTP applications and three transport managers:
 | RTP | `urn:xmpp:jingle:apps:rtp:1` | Client-installed `MediaProvider`; packet-capable endpoints require authenticated RTP/RTCP mux. |
 | S5B | `urn:xmpp:jingle:transports:s5b:1` | `Reliable`, `Ordered`, `Fast`, `DataOriented`. |
 | IBB | `urn:xmpp:jingle:transports:ibb:1` | `AlwaysConnect`, `Reliable`, `Ordered`, `DataOriented`. |
-| ICE | `urn:xmpp:jingle:transports:ice:0`, `urn:xmpp:jingle:transports:ice-udp:1` | One manager with namespace-specific wire profiles; mode/build-dependent transport features. |
+| DataChannel | ICE with DTLS and SCTP | `Reliable`, `Ordered`, `DataOriented`, `MessageOriented`. |
+| DTLS-SRTP | ICE with DTLS | `Unreliable`, `LiveOriented`, `MessageOriented`. |
 | SVG whiteboard (SXE) | `urn:xmpp:jingle:apps:svg-whiteboard:0` | Generic XEP-0284 shared-document application registered for the whiteboard profile. |
 | SXE | `urn:xmpp:jingle:transports:sxe` | Carries `<sxe/>` payload in messages; offers no `Connection` and is never selected by feature. |
 
-`Manager::availableTransports()` filters managers by required features. The application still owns
-the final policy through `TransportSelector`; Jingle core deliberately does not hard-code a single
-transport order.
+An application requests the properties of one connection. `Manager::availableTransportProfiles()`
+matches them against each local profile separately. The features of different profiles cannot
+be combined. `ProfileTransportSelector` checks the peer's advertised namespace and all additional
+capabilities of a matching profile before creating an outgoing transport. An incoming offer
+is evaluated using its actual transport element. With no cached disco information, automatic
+selection returns no candidate. An explicit binding can still reuse an existing association
+or choose a locally supported transport directly. Partial disco data does not prevent
+explicit use of a standalone transport such as IBB or SXE. `Manager::availableTransports()`
+returns the local namespace list for callers that only need to enumerate wire formats.
+
+ICE supplies connectivity for both profiles. Either `urn:xmpp:jingle:transports:ice:0` or
+`urn:xmpp:jingle:transports:ice-udp:1` can appear on the wire. Both profiles require
+`urn:xmpp:jingle:apps:dtls:0`. DataChannel also requires
+`urn:xmpp:jingle:transports:dtls-sctp:1`. A peer offering only ICE and DTLS can still
+receive a call. For a file, the selector tries a compatible S5B or IBB profile if available.
+The whiteboard can fall back to SXE messages. See the
+[shared ICE and DTLS architecture](jingle-rtp-design.md#ice-wire-profiles-and-security).
 
 `RTP::Manager::setTransportNamespaces()` lists transports from least to most
-preferred: `NSTransportsList` selects from the end and checks peer capabilities.
+preferred. The selector starts at the end and checks peer capabilities.
 To prefer `ice:0` with ICE-UDP compatibility fallback, use
 `{ ICE::NS_ICE_UDP, ICE::NS }`. Psi uses this order for new RTP calls.
 An accepted BUNDLE extension keeps the group's existing transport profile.

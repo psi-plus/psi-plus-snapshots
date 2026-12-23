@@ -29,6 +29,11 @@ namespace XMPP { namespace Jingle { namespace SCTP {
     static constexpr int MAX_MESSAGE_SIZE     = 262144;
     static constexpr int MAX_SEND_BUFFER_SIZE = 262144;
 
+    MapElement Association::localMap()
+    {
+        return { Protocol::WebRTCDataChannel, RTC::SctpAssociation::Port, MAX_STREAMS };
+    }
+
     Keeper::Ptr Keeper::instance;
 
     Keeper::Keeper()

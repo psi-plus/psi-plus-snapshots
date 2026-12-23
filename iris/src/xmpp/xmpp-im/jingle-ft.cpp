@@ -49,6 +49,9 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
     const QString  NS               = QStringLiteral("urn:xmpp:jingle:apps:file-transfer:5");
     constexpr auto FINALIZE_TIMEOUT = 30s;
 
+    static const auto ConnectionFeatures = TransportFeature::Reliable | TransportFeature::Ordered
+        | TransportFeature::DataOriented;
+
     // tags
     static const QString CHECKSUM_TAG = QStringLiteral("checksum");
     static const QString RECEIVED_TAG = QStringLiteral("received");
@@ -132,8 +135,7 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
 
     QStringList Manager::availableTransports() const
     {
-        return jingleManager->availableTransports(TransportFeature::Reliable | TransportFeature::Ordered
-                                                  | TransportFeature::DataOriented);
+        return jingleManager->availableTransports(ConnectionFeatures);
     }
 
     //----------------------------------------------------------------------------
@@ -789,8 +791,9 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
             if (_state < State::Finishing)
                 remove(Reason::SecurityError, error);
         });
-        _transportSelector.reset(
-            new NSTransportsList(pad->session(), static_cast<Manager *>(pad->manager())->availableTransports()));
+        auto *session = pad->session();
+        _transportSelector = std::make_unique<ProfileTransportSelector>(
+            session, session->manager()->availableTransportProfiles(ConnectionFeatures));
     }
 
     Application::~Application()
@@ -940,7 +943,7 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
         }
         QPointer<Application> guard(this);
         const auto            expected = _transport;
-        expectSingleConnection(TransportFeature::Reliable | TransportFeature::DataOriented | TransportFeature::Ordered,
+        expectSingleConnection(ConnectionFeatures,
                                [this](Connection::Ptr connection) { d->onConnectionConnected(connection); });
         if (guard && expected && _transport == expected && _state < State::Finishing)
             expected->prepare();

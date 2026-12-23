@@ -194,7 +194,9 @@ public:
     QTimer timeout_timer;
     QTimer noopTimer;
     int    noop_time;
-    bool   quiet_reconnection = false;
+    QTimer resumeTimeout;
+    QTimer resumeRetry;
+    int    resumeDelayMs = 0;
 };
 
 ClientStream::ClientStream(Connector *conn, TLSHandler *tlsHandler, QObject *parent) : Stream(parent)
@@ -209,6 +211,18 @@ ClientStream::ClientStream(Connector *conn, TLSHandler *tlsHandler, QObject *par
     connect(&d->noopTimer, SIGNAL(timeout()), SLOT(doNoop()));
     connect(&d->timeout_timer, &QTimer::timeout, this, &ClientStream::sm_timeout);
 
+    // The quiet reconnect budget also covers a connected but silent peer.
+    d->resumeTimeout.setSingleShot(true);
+    d->resumeTimeout.setTimerType(Qt::PreciseTimer);
+    connect(&d->resumeTimeout, &QTimer::timeout, this, [this] {
+        reset();
+        emit error(ErrConnection);
+    });
+    d->resumeRetry.setSingleShot(true);
+    connect(&d->resumeRetry, &QTimer::timeout, this, [this] {
+        if (d->state == Connecting && d->resumeTimeout.isActive())
+            d->conn->connectToServer(d->server);
+    });
     d->tlsHandler = tlsHandler;
 }
 
@@ -260,6 +274,8 @@ void ClientStream::reset(bool all)
     d->reset();
     d->noopTimer.stop();
     d->timeout_timer.stop();
+    d->resumeRetry.stop();
+    d->resumeTimeout.stop();
 
     // delete securestream
     delete d->ss;
@@ -562,7 +578,7 @@ void ClientStream::cr_connected()
     d->client.doBinding = d->doBinding;*/
 
     QPointer<QObject> self = this;
-    if (!d->quiet_reconnection)
+    if (!d->resumeTimeout.isActive())
         emit connected();
     if (!self)
         return;
@@ -579,7 +595,21 @@ void ClientStream::cr_connected()
 
 void ClientStream::cr_error()
 {
+    // A transport failure before <resume/> reached the server says nothing
+    // about the SM session. Keep the original queue until we can ask for h.
+    const int   remaining = d->resumeTimeout.remainingTime();
+    const auto *connector = qobject_cast<AdvancedConnector *>(d->conn);
+    const bool  retry = remaining > d->resumeDelayMs && d->state == Connecting
+        && d->client.sm.state().isResumption() && !d->client.sm.state().send_queue.isEmpty()
+        && (!connector || connector->errorCode() != AdvancedConnector::ErrProxyAuth);
     reset();
+    if (retry) {
+        d->state = Connecting;
+        d->resumeTimeout.start(remaining);
+        d->resumeRetry.start(d->resumeDelayMs);
+        d->resumeDelayMs = qMin(d->resumeDelayMs * 2, 15000);
+        return;
+    }
     emit error(ErrConnection);
 }
 
@@ -640,7 +670,7 @@ void ClientStream::ss_bytesWritten(qint64 bytes)
 void ClientStream::ss_tlsHandshaken()
 {
     QPointer<QObject> self = this;
-    if (!d->quiet_reconnection)
+    if (!d->resumeTimeout.isActive())
         emit securityLayerActivated(LayerTLS);
     if (!self)
         return;
@@ -1005,6 +1035,8 @@ void ClientStream::processNext()
             // grab the JID, in case it changed
             d->jid   = d->client.jid();
             d->state = Active;
+            const bool resumedQuietly = d->resumeTimeout.isActive();
+            d->resumeTimeout.stop();
             setNoopTime(d->noop_time);
             const int resumedAckCount = d->client.sm.takeAckedCount();
             if (resumedAckCount) {
@@ -1012,7 +1044,7 @@ void ClientStream::processNext()
                 if (!self)
                     return;
             }
-            if (!d->quiet_reconnection)
+            if (!resumedQuietly)
                 emit authenticated();
             if (!self)
                 return;
@@ -1074,14 +1106,18 @@ void ClientStream::processNext()
             reset();
             if (d->client.sm.state().isResumption()) {
                 d->state = Connecting;
+                // Bound both repeated failures and a peer-supplied long window.
+                const auto seconds = d->client.sm.state().resumption_max;
+                d->resumeTimeout.start(seconds ? int(qMin(seconds, 180u)) * 1000 : 180000);
+                d->resumeDelayMs = 1000;
                 emit warning(WarnSMReconnection);
-                d->quiet_reconnection = true;
+                if (!self || d->state != Connecting || !d->resumeTimeout.isActive())
+                    return;
                 if (d->client.sm.state().isLocationValid())
                     d->conn->setOptHostPort(d->client.sm.state().resumption_location.host,
                                             d->client.sm.state().resumption_location.port);
                 d->conn->connectToServer(d->server);
             } else {
-                d->quiet_reconnection = false;
                 emit connectionClosed();
             }
             return;
@@ -1097,7 +1133,6 @@ void ClientStream::processNext()
                     return;
             }
             reset();
-            d->quiet_reconnection = false;
             emit error(ErrSmResume);
             return;
         }
@@ -1298,7 +1333,7 @@ bool ClientStream::handleNeed()
         d->ss->setLayerSASL(d->sasl, d->client.spare);
         if (d->sasl_ssf > 0) {
             QPointer<QObject> self = this;
-            if (!d->quiet_reconnection)
+            if (!d->resumeTimeout.isActive())
                 emit securityLayerActivated(LayerSASL);
             if (!self)
                 return false;
@@ -1588,6 +1623,16 @@ void ClientStream::handleError()
             emit error(ErrProtocol);
         }
     }
+}
+
+QList<QDomElement> ClientStream::unacknowledgedStanzas() const
+{
+    QList<QDomElement> result;
+    const auto &queue = d->client.sm.state().send_queue;
+    result.reserve(queue.size());
+    for (const auto &stanza : queue)
+        result.append(stanza.cloneNode(true).toElement());
+    return result;
 }
 
 bool ClientStream::isResumed() const { return d->client.sm.isResumed(); }

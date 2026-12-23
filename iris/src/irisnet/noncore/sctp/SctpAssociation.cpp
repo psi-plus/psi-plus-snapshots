@@ -202,7 +202,7 @@ SctpAssociation::SctpAssociation(Listener *listener, uint16_t os, uint16_t mis, 
 
     std::memset(&sconn, 0, sizeof(sconn));
     sconn.sconn_family = AF_CONN;
-    sconn.sconn_port   = htons(5000);
+    sconn.sconn_port   = htons(Port);
     sconn.sconn_addr   = reinterpret_cast<void *>(this->id);
 #ifdef HAVE_SCONN_LEN
     sconn.sconn_len = sizeof(sconn);
@@ -258,7 +258,7 @@ void SctpAssociation::TransportConnected()
 
         std::memset(&rconn, 0, sizeof(rconn));
         rconn.sconn_family = AF_CONN;
-        rconn.sconn_port   = htons(5000);
+        rconn.sconn_port   = htons(Port);
         rconn.sconn_addr   = reinterpret_cast<void *>(this->id);
 #ifdef HAVE_SCONN_LEN
         rconn.sconn_len = sizeof(rconn);
@@ -299,8 +299,7 @@ void SctpAssociation::FillJson(QJsonObject &jsonObject) const
 {
     MS_TRACE();
 
-    // Add port (always 5000).
-    jsonObject[QLatin1String("port")] = 5000;
+    jsonObject[QLatin1String("port")] = Port;
 
     // Add OS.
     jsonObject[QLatin1String("OS")] = this->os;

@@ -41,11 +41,11 @@ public:
     };
 
 public:
+    static constexpr uint16_t Port = 5000;
+
     static bool IsSctp(const uint8_t *data, size_t len)
     {
-        return ((len >= 12) &&
-                // Must have Source Port Number and Destination Port Number set to 5000 (hack).
-                (qFromBigEndian<quint16>(data) == 5000) && (qFromBigEndian<quint16>(data + 2) == 5000));
+        return len >= 12 && qFromBigEndian<quint16>(data) == Port && qFromBigEndian<quint16>(data + 2) == Port;
     }
 
 public:

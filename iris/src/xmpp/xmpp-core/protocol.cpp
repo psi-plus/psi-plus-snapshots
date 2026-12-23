@@ -1756,6 +1756,7 @@ bool CoreProtocol::normalStep(const QDomElement &e)
                 QString rs = e.attribute("resume");
                 QString id = (rs == "true" || rs == "1") ? e.attribute("id") : QString();
                 sm.start(id);
+                sm.state().resumption_max = e.attribute(QStringLiteral("max")).toUInt();
                 if (!id.isEmpty()) {
 #ifdef IRIS_SM_DEBUG
                     qDebug() << "Stream Management: [INF] Resumption Supported";
