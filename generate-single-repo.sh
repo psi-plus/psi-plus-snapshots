@@ -3,14 +3,13 @@
 # Author:  Boris Pek <tehnick-8@yandex.ru>
 # License: GPLv2 or later
 # Created: 2012-02-13
-# Updated: 2026-12-23
+# Updated: 2026-12-24
 # Version: N/A
 
 set -e
 
-SNAPSHOTS_DIR="$(dirname $(realpath -s ${0}))"
-MAIN_DIR="$(realpath -s ${SNAPSHOTS_DIR}/..)"
-export SNAPSHOTS_DIR MAIN_DIR
+SNAPSHOTS_DIR="$(dirname -- "$(realpath -s -- "${0}")")"
+MAIN_DIR="$(realpath -s -- "${SNAPSHOTS_DIR}/..")"
 
 PSI_URL=https://github.com/psi-im/psi.git
 PLUGINS_URL=https://github.com/psi-im/plugins.git
@@ -20,23 +19,56 @@ QCA_URL=https://github.com/psi-im/qca.git
 JDNS_URL=https://github.com/psi-im/jdns.git
 USRSCTP_URL=https://github.com/sctplab/usrsctp.git
 SNAPSHOTS_URL=https://github.com/psi-plus/psi-plus-snapshots.git
-SNAPSHOTS_RAW_URL=https://raw.github.com/psi-plus/psi-plus-snapshots
+SNAPSHOTS_RAW_URL=https://raw.githubusercontent.com/psi-plus/psi-plus-snapshots
+
+ShowHelp()
+{
+    echo "Usage: ${0} [push]"
+    echo
+    echo "  (no arguments)  update the snapshot, create a commit and a tag"
+    echo "  push            push master and tags to origin"
+    echo "  -h, --help      show this help"
+}
+
+for CMD in git rsync sed find getent jq cmake wget; do
+    if ! command -v "${CMD}" > /dev/null 2>&1; then
+        echo "Error! Required command not found: ${CMD}"
+        exit 1
+    fi
+done
+
+if ! git -C "${SNAPSHOTS_DIR}" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    echo "Error! ${SNAPSHOTS_DIR} is not a Git repository"
+    exit 1
+fi
 
 # Test Internet connection:
-host github.com > /dev/null
-
-if ! command -v cmake > /dev/null 2>&1; then
-    echo "Error! cmake is required to generate the version file"
+if ! getent hosts github.com > /dev/null 2>&1; then
+    echo "Error! Cannot resolve github.com"
     exit 1
 fi
 
 cd "${SNAPSHOTS_DIR}"
 
-if [ "${1}" = "push" ]; then
-    git push
-    git push --tags
-    exit 0
-fi
+case "${1}" in
+    "")
+        ;;
+    push)
+        git push origin master
+        git push --tags
+        exit 0
+        ;;
+    -h|--help|help)
+        ShowHelp
+        exit 0
+        ;;
+    *)
+        echo "Error! Unknown argument: ${1}"
+        echo
+        ShowHelp
+        exit 1
+        ;;
+esac
 
 DownloadRepo()
 {
@@ -50,8 +82,9 @@ UpdateRepo()
 {
     echo "Updating ${MAIN_DIR}/${MOD}"
     cd "${MAIN_DIR}/${MOD}"
-    git checkout HEAD .
-    git pull --all --prune -f
+    git checkout -f -q master
+    git fetch --prune origin
+    git reset --hard "origin/master"
     echo
 }
 
@@ -73,9 +106,6 @@ UpdateOrDownloadRepo()
 
 UpdateRepoAtCommit()
 {
-    if [ -d "${MAIN_DIR}/${MOD}" ]; then
-        git -C "${MAIN_DIR}/${MOD}" checkout -q master
-    fi
     UpdateOrDownloadRepo
     if ! git -C "${MAIN_DIR}/${MOD}" cat-file -e "${1}^{commit}" 2>/dev/null; then
         echo "Error! Commit ${1} not found in ${MAIN_DIR}/${MOD}"
@@ -84,8 +114,24 @@ UpdateRepoAtCommit()
     git -C "${MAIN_DIR}/${MOD}" checkout --detach "${1}"
 }
 
+CopyGitHubDir()
+{
+    # CopyGitHubDir SOURCE_DIR DEST_DIR
+    # CI scripts and workflows are required by the tests of the assembled
+    # tree. Psi+ specific files in .github are kept.
+    if [ -d "${1}/.github" ]; then
+        mkdir -p "${2}/.github"
+        rsync -a --del "${1}/.github/" "${2}/.github/" \
+            --exclude="/nix.yml" \
+            --exclude="/psi-plus-config.nix"
+    fi
+}
+
 MOD=$(basename "${SNAPSHOTS_DIR}")
-URL="$(git remote -v | grep '(fetch)' | awk '{ print $2 }')"
+if ! URL="$(git remote get-url origin 2> /dev/null)"; then
+    echo "Error! Remote 'origin' not found in ${SNAPSHOTS_DIR}"
+    exit 1
+fi
 if [ "${URL}" = "${SNAPSHOTS_URL}" ]; then
     UpdateRepo
 else
@@ -112,9 +158,9 @@ UpdateOrDownloadRepo
 
 IRIS_LOCK_FILE="${MAIN_DIR}/psi/iris/dependencies.lock.json"
 IRIS_SCTP_FILE="${MAIN_DIR}/psi/iris/cmake/modules/IrisSCTP.cmake"
-QCA_COMMIT=$(sed -n '/"qca"[[:space:]]*:/,/}/ s/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "${IRIS_LOCK_FILE}" | head -n1)
-QCA_TAG=$(sed -n '/"qca"[[:space:]]*:/,/}/ s/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${IRIS_LOCK_FILE}" | head -n1)
-JDNS_COMMIT=$(sed -n '/"jdns"[[:space:]]*:/,/}/ s/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "${IRIS_LOCK_FILE}" | head -n1)
+QCA_COMMIT=$(jq -er '.qca.commit' "${IRIS_LOCK_FILE}" 2> /dev/null || true)
+QCA_TAG=$(jq -er '.qca.tag' "${IRIS_LOCK_FILE}" 2> /dev/null || true)
+JDNS_COMMIT=$(jq -er '.jdns.commit' "${IRIS_LOCK_FILE}" 2> /dev/null || true)
 USRSCTP_COMMIT=$(sed -n 's/^set(IRIS_USRSCTP_GIT_TAG[[:space:]]*\([0-9a-f]\{40\}\))$/\1/p' "${IRIS_SCTP_FILE}" | head -n1)
 if [ -z "${QCA_COMMIT}" ]; then
     echo "Error! QCA commit not found in ${IRIS_LOCK_FILE}"
@@ -133,8 +179,8 @@ fi
 # that plugins and Iris may require different QCA revisions.
 PLUGINS_LOCK_FILE="${MAIN_DIR}/plugins/dependencies.lock.json"
 if [ -f "${PLUGINS_LOCK_FILE}" ]; then
-    PLUGINS_QCA_TAG=$(sed -n '/"qca"[[:space:]]*:/,/}/ s/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${PLUGINS_LOCK_FILE}" | head -n1)
-    PLUGINS_QCA_COMMIT=$(sed -n '/"qca"[[:space:]]*:/,/}/ s/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "${PLUGINS_LOCK_FILE}" | head -n1)
+    PLUGINS_QCA_TAG=$(jq -er '.qca.tag' "${PLUGINS_LOCK_FILE}" 2> /dev/null || true)
+    PLUGINS_QCA_COMMIT=$(jq -er '.qca.commit' "${PLUGINS_LOCK_FILE}" 2> /dev/null || true)
     if [ "${PLUGINS_QCA_TAG}" != "${QCA_TAG}" ] || \
        [ "${PLUGINS_QCA_COMMIT}" != "${QCA_COMMIT}" ]; then
         echo "Warning! Plugins and Iris require different QCA revisions:"
@@ -229,28 +275,6 @@ mv "${MAIN_DIR}/README" "${SNAPSHOTS_DIR}/README"
 mv "${MAIN_DIR}/.gitignore" "${SNAPSHOTS_DIR}/.gitignore"
 echo "* Files from Psi project are copied."
 
-# CI scripts and workflows are required by the tests from tests/dependency_lock
-# and by the tests from iris/tests/workflows. Psi+ specific files are kept.
-mkdir -p "${SNAPSHOTS_DIR}/.github"
-for DIR in scripts workflows actions; do
-    if [ -d "${MAIN_DIR}/psi/.github/${DIR}" ]; then
-        rsync -a --del "${MAIN_DIR}/psi/.github/${DIR}/" \
-              "${SNAPSHOTS_DIR}/.github/${DIR}/" \
-              --exclude="/nix.yml" \
-              --exclude="/psi-plus-config.nix"
-    fi
-done
-echo "* CI scripts and workflows from Psi project are copied."
-
-mkdir -p "${SNAPSHOTS_DIR}/iris/.github"
-for DIR in workflows actions; do
-    if [ -d "${MAIN_DIR}/psi/iris/.github/${DIR}" ]; then
-        rsync -a --del "${MAIN_DIR}/psi/iris/.github/${DIR}/" \
-              "${SNAPSHOTS_DIR}/iris/.github/${DIR}/"
-    fi
-done
-echo "* CI scripts and workflows from Iris project are copied."
-
 mkdir -p "${SNAPSHOTS_DIR}/iris/3rdparty/qca"
 rsync -a --del "${MAIN_DIR}/qca/" "${SNAPSHOTS_DIR}/iris/3rdparty/qca/" \
     --exclude=".git*" \
@@ -299,6 +323,10 @@ TO_STR="option(PSI_PLUS \"Build Psi+ client instead of Psi\" ON)"
 sed -i "s|${FROM_STR}|${TO_STR}|g" CMakeLists.txt
 echo "* Psi+ specific options are enabled."
 
+if [ ! -f "${SNAPSHOTS_DIR}/mac/application-plus.icns" ]; then
+    echo "Error! ${SNAPSHOTS_DIR}/mac/application-plus.icns not found"
+    exit 1
+fi
 cp -a "${SNAPSHOTS_DIR}/mac/application-plus.icns" \
       "${SNAPSHOTS_DIR}/mac/application.icns"
 echo "* Psi+ specific icons are set."
@@ -306,10 +334,15 @@ echo "* Psi+ specific icons are set."
 rsync -a "${MAIN_DIR}/plugins" "${SNAPSHOTS_DIR}/" \
     --exclude=".git*" \
     --exclude="/builddir*"
-rsync -a "${MAIN_DIR}/psimedia" "${SNAPSHOTS_DIR}/plugins/generic/" \
+rsync -a --del "${MAIN_DIR}/psimedia/" "${SNAPSHOTS_DIR}/plugins/generic/psimedia/" \
     --exclude=".git*" \
     --exclude="/builddir*"
 echo "* All plugins from Psi project are copied."
+
+CopyGitHubDir "${MAIN_DIR}/psi" "${SNAPSHOTS_DIR}"
+CopyGitHubDir "${MAIN_DIR}/psi/iris" "${SNAPSHOTS_DIR}/iris"
+CopyGitHubDir "${MAIN_DIR}/psimedia" "${SNAPSHOTS_DIR}/plugins/generic/psimedia"
+echo "* CI scripts and workflows are copied."
 
 rsync -a "${MAIN_DIR}/resources/sound/" "${SNAPSHOTS_DIR}/sound/"
 echo "* Extra sound files from Psi project are copied."
@@ -417,7 +450,9 @@ TEST_ALL=$(LC_ALL=C git status | grep ":   " |
 
 if [ "${TEST_ALL}" = "0" ]; then
     echo "Updating is not required!"
-    git checkout HEAD .
+    git reset -q
+    git checkout -f HEAD .
+    git clean -fdq
     echo
     exit 0
 fi
@@ -441,11 +476,15 @@ It is based on:
 "
 echo "${COMMENT}"
 
-git commit -a -m "${COMMENT}" 2>&1 > /dev/null
+git commit -m "${COMMENT}" > /dev/null
 
 if [ "${NEW_VER}" != "${OLD_VER}" ]; then
-    git tag "${NEW_VER}"
-    echo "Git tag \"${NEW_VER}\" is created."
+    if git rev-parse -q --verify "refs/tags/${NEW_VER}" > /dev/null 2>&1; then
+        echo "Git tag \"${NEW_VER}\" already exists."
+    else
+        git tag "${NEW_VER}"
+        echo "Git tag \"${NEW_VER}\" is created."
+    fi
 fi
 
 echo
