@@ -94,7 +94,7 @@ Invoke-Checked 'cmake' @('--build', $build, '--parallel', '2')
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:GST_DEBUG_NO_COLOR = '1'
 Invoke-Checked 'ctest' @('--test-dir', $build, '--output-on-failure', '--no-tests=error',
-    '-R', '^psimedia_(payloadinfo|opusrtppay|securertp|securertpgroup|securertpqueue)$', '-j1')
+    '-R', '^psimedia_(payloadinfo|opusrtppay|securertp|securertpgroup|securertpqueue|aec_playback)$', '-j1')
 Invoke-Checked 'cmake' @('--install', $build)
 $plugins = @(Get-ChildItem $stage -Filter '*mediaplugin.dll' -Recurse -File)
 if ($plugins.Count -ne 1) { throw "Expected one installed media plugin, found $($plugins.Count)" }

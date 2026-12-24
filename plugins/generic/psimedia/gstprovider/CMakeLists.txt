@@ -397,6 +397,11 @@ if(PSIMEDIA_BUILD_TESTS)
     add_test(NAME psimedia_aec_mono_caps COMMAND psimedia_aec_mono_caps_test)
     set_tests_properties(psimedia_aec_mono_caps PROPERTIES TIMEOUT 10)
 
+    add_executable(psimedia_aec_playback_test ${ABS_GST_PARENT_DIR}/tests/aec_playback.cpp)
+    target_link_libraries(psimedia_aec_playback_test PRIVATE ${PROVIDERLIB})
+    add_test(NAME psimedia_aec_playback COMMAND psimedia_aec_playback_test)
+    set_tests_properties(psimedia_aec_playback PROPERTIES TIMEOUT 10)
+
     add_executable(psimedia_rtpsessioncontext_sender_test ${ABS_GST_PARENT_DIR}/tests/rtpsessioncontext_sender.cpp)
     target_link_libraries(psimedia_rtpsessioncontext_sender_test PRIVATE ${PROVIDERLIB})
     add_test(NAME psimedia_rtpsessioncontext_sender COMMAND psimedia_rtpsessioncontext_sender_test)

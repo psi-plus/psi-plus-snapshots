@@ -599,7 +599,8 @@ path2::caps="video/x-raw" \
                 qWarning("Failed to create GStreamer webrtcechoprobe element instance. Echo cancellation was disabled");
             }
 
-            GstElement *capsfilter = nullptr;
+            bool linked;
+            gst_bin_add(GST_BIN(bin), deviceElement);
             gst_bin_add(GST_BIN(bin), audioconvert);
             gst_bin_add(GST_BIN(bin), audioresample);
             if (webrtcprobe) {
@@ -607,22 +608,28 @@ path2::caps="video/x-raw" \
                 GstStructure *cs;
                 GstCaps      *caps = gst_caps_new_empty();
                 cs = gst_structure_new("audio/x-raw", "rate", G_TYPE_INT, WEBRTCDSP_RATE, "format", G_TYPE_STRING,
-                                       "S16LE", "channels", G_TYPE_INT, 2, "channel-mask", GST_TYPE_BITMASK, 3,
+                                       "S16LE", "channels", G_TYPE_INT, 2, "channel-mask", GST_TYPE_BITMASK, guint64(3),
                                        nullptr);
                 gst_caps_append_structure(caps, cs);
-                capsfilter = gst_element_factory_make("capsfilter", nullptr);
+                GstElement *capsfilter = gst_element_factory_make("capsfilter", nullptr);
                 g_object_set(G_OBJECT(capsfilter), "caps", caps, nullptr);
                 gst_caps_unref(caps);
 
-                gst_bin_add(GST_BIN(bin), capsfilter);
-                gst_bin_add(GST_BIN(bin), webrtcprobe);
+                // Keep the echo reference at the DSP rate while allowing the
+                // playback endpoint to require a different PCM format or rate.
+                GstElement *convert  = gst_element_factory_make("audioconvert", nullptr);
+                GstElement *resample = gst_element_factory_make("audioresample", nullptr);
+                gst_bin_add_many(GST_BIN(bin), capsfilter, webrtcprobe, convert, resample, nullptr);
+                linked = gst_element_link_many(audioconvert, audioresample, capsfilter, webrtcprobe, convert,
+                                               resample, deviceElement, nullptr);
+            } else {
+                linked = gst_element_link_many(audioconvert, audioresample, deviceElement, nullptr);
             }
-            gst_bin_add(GST_BIN(bin), deviceElement);
-
-            if (webrtcprobe)
-                gst_element_link_many(audioconvert, audioresample, capsfilter, webrtcprobe, deviceElement, nullptr);
-            else
-                gst_element_link_many(audioconvert, audioresample, deviceElement, nullptr);
+            if (!linked) {
+                qWarning("Failed to link GStreamer audio output pipeline");
+                gst_object_unref(bin);
+                return nullptr;
+            }
 
             GstPad *pad = gst_element_get_static_pad(audioconvert, "sink");
             gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
