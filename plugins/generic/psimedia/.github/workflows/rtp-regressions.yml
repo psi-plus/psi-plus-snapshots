@@ -205,68 +205,7 @@ jobs:
   macos-qt6-srtp:
     needs: ci-policy
     if: needs.ci-policy.outputs.run_ci == 'true'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Resolve dependency lock
-        id: dependencies
-        uses: ./.github/actions/load-dependencies
-
-      - name: Checkout matching Psi plugin API
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ steps.dependencies.outputs.psi_repository }}
-          ref: ${{ steps.dependencies.outputs.psi_ref }}
-          path: _psi
-          fetch-depth: 1
-
-      - name: Verify locked Psi API checkout
-        run: python3 .github/scripts/resolve-dependencies.py --verify-psi-dir _psi
-
-      - name: Install Qt, GStreamer and libSRTP
-        run: brew install cmake ninja qt gstreamer srtp pkgconf
-
-      - uses: hendrikmuhs/ccache-action@v1
-        with:
-          key: macos-qt6-provider
-
-      - name: Configure secure Psi media plugin
-        shell: bash
-        run: |
-          cmake -S . -B build-macos -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_INSTALL_PREFIX="$PWD/stage" \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
-            -DQT_DEFAULT_MAJOR_VERSION=6 \
-            -DBUILD_DEMO=OFF \
-            -DBUILD_PSIPLUGIN=ON \
-            -DPSIMEDIA_BUILD_TESTS=OFF \
-            -DPSIMEDIA_BUILD_SCREENCAPTUREKIT_TESTS=ON \
-            -DPSIMEDIA_ENABLE_SRTP=ON \
-            -DPLUGINS_ROOT_DIR="$PWD/_psi/plugins"
-
-      - name: Build and install secure Psi media plugin
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake --build build-macos --parallel 2
-          cmake --install build-macos
-
-      - name: Verify installed macOS SRTP runtime link
-        shell: bash
-        run: |
-          set -euo pipefail
-          plugin=$(find stage -type f -name '*mediaplugin*.dylib' -print -quit)
-          test -n "$plugin"
-          echo "MACOS_MEDIA_PLUGIN=$plugin"
-          otool -L "$plugin" | tee plugin-dependencies.txt
-          grep -Eiq 'srtp' plugin-dependencies.txt
-
-      - name: Check ScreenCaptureKit source registration without recording permission
-        run: ctest --test-dir build-macos -R '^psimedia_screencapturekit_registration$' --output-on-failure
+    uses: ./.github/workflows/macos.yml
 
   ubuntu-deb-package:
     needs: ci-policy

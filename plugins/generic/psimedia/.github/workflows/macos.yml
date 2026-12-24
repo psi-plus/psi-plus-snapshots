@@ -1,0 +1,115 @@
+name: macOS Qt 6 with SRTP
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Product revision to build (defaults to the caller's commit)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS arm64 and x86_64 (Qt 6 / osxcross)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve dependency lock
+        id: dependencies
+        uses: ./.github/actions/load-dependencies
+      - name: Checkout matching Psi plugin API
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.dependencies.outputs.psi_repository }}
+          ref: ${{ steps.dependencies.outputs.psi_ref }}
+          path: _psi
+          persist-credentials: false
+      - name: Verify locked Psi API
+        run: python3 .github/scripts/resolve-dependencies.py --verify-psi-dir _psi
+      # Build scripts and SDK pins come from the workflow revision, not from
+      # the product tag. A repaired workflow can rebuild an immutable tag.
+      - name: Checkout packaging infrastructure
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: _ci
+          persist-credentials: false
+      - name: Resolve pinned macOS Qt version
+        id: qt
+        run: |
+          version=$(jq -er '.windows.modern.qt | select(.major == 6) | .version' dependencies.lock.json)
+          [[ "$version" =~ ^6\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up shared osxcross image
+        id: sdk
+        uses: Ri0n/ci-toolkit/actions/setup-osxcross@faa2fdef3d7e771da33374dcbc32c97090942039
+        with:
+          qt-version: ${{ steps.qt.outputs.version }}
+          qt-modules: ''
+      - name: Resolve locked GStreamer SDK
+        id: gst-lock
+        run: |
+          lock=_ci/.github/macos-sdk.lock.json
+          echo "version=$(jq -er '.gstreamer.version' "$lock")" >> "$GITHUB_OUTPUT"
+          echo "runtime=$(jq -er '.gstreamer.sha256["gstreamer-1.0"]' "$lock")" >> "$GITHUB_OUTPUT"
+          echo "devel=$(jq -er '.gstreamer.sha256["gstreamer-1.0-devel"]' "$lock")" >> "$GITHUB_OUTPUT"
+      - name: Prepare official GStreamer SDK
+        id: gst
+        uses: Ri0n/ci-toolkit/actions/prepare-macos-gstreamer@faa2fdef3d7e771da33374dcbc32c97090942039
+        with:
+          version: ${{ steps.gst-lock.outputs.version }}
+          runtime-sha256: ${{ steps.gst-lock.outputs.runtime }}
+          devel-sha256: ${{ steps.gst-lock.outputs.devel }}
+          framework-dir: .macos-deps/GStreamer.framework
+          download-dir: .macos-deps
+          profile: core
+      - name: Prepare locked SRTP and OpenSSL SDKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash _ci/.github/scripts/prepare-macos-srtp.sh _ci/.github/macos-sdk.lock.json .macos-deps
+      - name: Cache compiler output
+        uses: actions/cache@v4
+        with:
+          path: macos-build/ccache
+          key: psimedia-osxcross-qt${{ steps.qt.outputs.version }}-${{ hashFiles('_ci/.github/macos-sdk.lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            psimedia-osxcross-qt${{ steps.qt.outputs.version }}-${{ hashFiles('_ci/.github/macos-sdk.lock.json') }}-
+      - name: Build and stage both target architectures
+        shell: bash
+        env:
+          IMAGE: ${{ steps.sdk.outputs.image }}
+          GST_FRAMEWORK: ${{ steps.gst.outputs.framework }}
+        run: |
+          set -euo pipefail
+          lock=_ci/.github/macos-sdk.lock.json
+          target=$(jq -er '.openssl.deployment_target' "$lock")
+          gst=$(jq -er '.gstreamer.version' "$lock")
+          srtp=$(jq -er '.libsrtp.version' "$lock")
+          mkdir -p macos-build/ccache
+          for arch in arm64 x86_64; do
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -e CCACHE_DIR=/work/ccache -e CCACHE_MAXSIZE=1G \
+              -v "$PWD:/src:ro" -v "$PWD/_ci:/ci:ro" \
+              -v "$PWD/.macos-deps:/deps:ro" -v "$PWD/macos-build:/work" \
+              -v "$GST_FRAMEWORK:/Library/Frameworks/GStreamer.framework:ro" \
+              -w /src "$IMAGE" \
+              bash /ci/.github/scripts/build-macos-plugin.sh "$arch" "$target" "$gst" "$srtp"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: psimedia-qt6-macos-arm64
+          path: macos-build/sdk-arm64/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: psimedia-qt6-macos-x86_64
+          path: macos-build/sdk-x86_64/
+          if-no-files-found: error
