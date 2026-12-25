@@ -206,6 +206,9 @@ bool StanzaContentEncryption::isServerProcessedElement(const QDomElement &elemen
         return true;
     if (ns == QLatin1String(EmeNs))
         return true;
+    // XEP-0421 IDs belong to the room. Never restore one from sender-controlled content.
+    if (ns == QLatin1String("urn:xmpp:occupant-id:0") && name == QLatin1String("occupant-id"))
+        return true;
     if (ns == QLatin1String(SidNs) && name == QLatin1String("stanza-id"))
         return true; // origin-id is intentionally encryptable.
     if (ns == QLatin1String(AddressNs) && (name == QLatin1String("addresses") || name == QLatin1String("address")))

@@ -45,6 +45,14 @@ namespace {
         else
             root.removeAttribute(QStringLiteral("to"));
 
+    // Replace any local XEP-0421 data with exactly what the room returned.
+    // Preserve duplicates so Message can reject ambiguous identities.
+    const auto occupantNs  = QStringLiteral("urn:xmpp:occupant-id:0");
+    const auto occupantTag = QStringLiteral("occupant-id");
+    const auto ids         = childElementsByTagNameNS(root, occupantNs, occupantTag);
+    for (int i = ids.size() - 1; i >= 0; --i)
+        root.removeChild(ids.at(i));
+
         const auto delayNs = QStringLiteral("urn:xmpp:delay");
         if (historical) {
             const auto delays = childElementsByTagNameNS(root, delayNs, QStringLiteral("delay"));
@@ -55,7 +63,8 @@ namespace {
             const bool delay = historical && child.namespaceURI() == delayNs
                 && child.localName() == QLatin1String("delay")
                 && child.attribute(QStringLiteral("from")) == occupant.bare();
-            if (isRoomStanzaId(child, occupant) || isEncryptionMarker(child) || delay)
+            const bool occupantId = child.namespaceURI() == occupantNs && child.localName() == occupantTag;
+        if (isRoomStanzaId(child, occupant) || isEncryptionMarker(child) || delay || occupantId)
                 root.appendChild(restored.importNode(child, true));
         }
         const auto emeNs = QStringLiteral("urn:xmpp:eme:0");

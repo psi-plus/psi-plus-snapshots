@@ -88,6 +88,9 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
         auto body = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("body"));
         body.appendChild(doc.createTextNode(QStringLiteral("Private MUC message")));
         stanza.appendChild(body);
+        auto replace = doc.createElementNS(QStringLiteral("urn:xmpp:message-correct:0"), QStringLiteral("replace"));
+        replace.setAttribute(QStringLiteral("id"), QStringLiteral("original"));
+        stanza.appendChild(replace);
 
         EncryptionContext send;
         send.recipients = { bob.jid.bare() };
@@ -106,6 +109,10 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
         incomingDoc.appendChild(incoming);
         incoming.setAttribute(QStringLiteral("from"), occupant.full());
         incoming.setAttribute(QStringLiteral("to"), bob.jid.full());
+        check(incoming.firstChildElement(QStringLiteral("replace")).isNull(), "Correction leaked outside SCE");
+        auto id = incomingDoc.createElementNS(QStringLiteral("urn:xmpp:occupant-id:0"), QStringLiteral("occupant-id"));
+        id.setAttribute(QStringLiteral("id"), QStringLiteral("room-alice"));
+        incoming.appendChild(id);
         return incomingDoc;
     };
 
@@ -127,6 +134,11 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
     receive.options.insert(QStringLiteral("mucRealSender"), alice.jid.bare());
     auto *opened = decrypt(incoming, receive);
     check(opened->success(), "MUC message with authenticated real sender failed");
+    Message corrected;
+    check(corrected.fromStanza(bob.stream.createStanza(opened->stanza()))
+              && corrected.occupantId() == QStringLiteral("room-alice")
+              && corrected.replaceId() == QStringLiteral("original"),
+          "Decrypted MUC correction lost the room identity or target");
     check(opened->metadata().sender.bare() == alice.jid.bare()
               && opened->stanza().attribute(QStringLiteral("from")) == occupant.full()
               && opened->stanza().attribute(QStringLiteral("to")) == bob.jid.full()
@@ -268,6 +280,7 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
                          const EncryptionMetadata &) { ++decryptionFailures; });
     QString receivedBody;
     QString receivedArchiveId;
+    QString receivedOccupantId;
     bool    wasEncrypted = false;
     bool    spooled      = false;
     QObject::connect(&alice.client, &Client::messageReceived, &alice.client, [&](const Message &m) {
@@ -275,6 +288,7 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
             ++ownMessages;
             receivedBody      = m.body();
             receivedArchiveId = m.stanzaId(room).id;
+            receivedOccupantId = m.occupantId();
             wasEncrypted      = m.wasEncrypted();
             spooled           = m.spooled();
         }
@@ -311,6 +325,9 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     archiveId.setAttribute(QStringLiteral("by"), room.bare());
     archiveId.setAttribute(QStringLiteral("id"), QStringLiteral("room-archive-id"));
     stanza.appendChild(archiveId);
+    auto id = echoed.createElementNS(QStringLiteral("urn:xmpp:occupant-id:0"), QStringLiteral("occupant-id"));
+    id.setAttribute(QStringLiteral("id"), QStringLiteral("room-self"));
+    stanza.appendChild(id);
 
     QDomDocument history;
     auto         replay = history.importNode(stanza, true).toElement();
@@ -350,6 +367,8 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     const int failuresBeforeEcho = decryptionFailures;
 
     alice.stream.inject(stanza);
+    check(receivedOccupantId == QStringLiteral("room-self"), "MUC echo lost the room occupant ID");
+    receivedOccupantId.clear();
     check(ownMessages == 1 && receivedBody == QStringLiteral("A protected groupchat message") && wasEncrypted
               && receivedArchiveId == QStringLiteral("room-archive-id") && decryptionFailures == failuresBeforeEcho,
           "The outgoing OMEMO MUC echo was not delivered with the room's archive ID");
@@ -369,6 +388,7 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
     const auto encryption = replay.firstChildElement(QStringLiteral("encryption"));
     replay.removeChild(encryption); // Join history can omit the EME marker.
     alice.stream.inject(replay);
+    check(receivedOccupantId == QStringLiteral("room-self"), "MUC history lost the room occupant ID");
     check(ownMessages == 2 && receivedBody == outgoing.body() && wasEncrypted && spooled
               && decryptionFailures == failuresBeforeEcho,
           "Join history did not restore the confirmed OMEMO MUC self echo");

@@ -325,16 +325,38 @@ public:
         if (!edit->document()->isEmpty() || isCorrection())
             return false;
 
-        QTest::keyClick(edit, Qt::Key_Up);
+        // Ctrl+Up behaves like Up and Ctrl+Down behaves like Down.
         QTest::keyClick(edit, Qt::Key_Up, Qt::ControlModifier);
-        if (edit->toPlainText() != sent || isCorrection() || preview->isVisible())
+        if (edit->toPlainText() != sent || !isCorrection() || !preview->isVisible())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
+        if (!edit->document()->isEmpty() || isCorrection() || preview->isVisible())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Up);
+        QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
+        if (!edit->document()->isEmpty() || isCorrection())
             return false;
         QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
         if (!edit->document()->isEmpty() || isCorrection())
             return false;
 
-        // Ordinary arrows navigate a multiline draft, and Ctrl+Up/Down recall
-        // sent text without turning it into a correction or losing the draft.
+        // Alt+Up/Alt+Down browse the input history without turning it into a
+        // correction or losing the draft, and AltGr behaves like Alt.
+        QTest::keyClick(edit, Qt::Key_Up, Qt::AltModifier);
+        if (edit->toPlainText() != sent || isCorrection() || preview->isVisible())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::AltModifier);
+        if (!edit->document()->isEmpty() || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Up, Qt::GroupSwitchModifier);
+        if (edit->toPlainText() != sent || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::AltModifier | Qt::GroupSwitchModifier);
+        if (!edit->document()->isEmpty() || isCorrection())
+            return false;
+
+        // Ordinary arrows navigate a multiline draft, Ctrl+arrows leave it
+        // alone and Alt+arrows recall sent text without losing the draft.
         const auto draft = QStringLiteral("Unsent first line\nUnsent second line");
         edit->setPlainText(draft);
         edit->moveCursor(QTextCursor::End);
@@ -348,13 +370,19 @@ public:
             return false;
 
         QTest::keyClick(edit, Qt::Key_Up, Qt::ControlModifier);
-        if (edit->toPlainText() != sent || isCorrection())
+        if (edit->toPlainText() != draft || isCorrection())
             return false;
         QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
         if (edit->toPlainText() != draft || isCorrection())
             return false;
+        QTest::keyClick(edit, Qt::Key_Up, Qt::AltModifier);
+        if (edit->toPlainText() != sent || isCorrection())
+            return false;
+        QTest::keyClick(edit, Qt::Key_Down, Qt::AltModifier);
+        if (edit->toPlainText() != draft || isCorrection())
+            return false;
         edit->clear();
-        qInfo("UI-PROBE COMPOSER: arrow correction and Ctrl+arrow history shortcuts are distinct");
+        qInfo("UI-PROBE COMPOSER: arrow correction and Alt+arrow history shortcuts are distinct");
         return true;
     }
 
@@ -545,6 +573,19 @@ public:
                 if (area->inherits("MamChatWidget"))
                     return area;
         return nullptr;
+    }
+
+    QStringList visibleRoomBodies() const
+    {
+        // The hidden edit preview also holds the original in a ChatMessageText.
+        QStringList bodies;
+        if (auto *timeline = historyTimeline()) {
+            for (auto *body : timeline->findChildren<QTextEdit *>(QStringLiteral("mamBody"))) {
+                if (body->isVisible())
+                    bodies.append(body->toPlainText());
+            }
+        }
+        return bodies;
     }
 
     void omemoHistoryStep(bool alice)
@@ -1196,7 +1237,44 @@ public:
                 stage = 40;
                 return;
             }
-        } else if ((stage == 9 || stage == 23 || stage == 40) && !pgp && !otr && omemoBarrier("file-start")) {
+        } else if (stage == 40 && omemoBarrier("room-original")) {
+            stage = 45;
+            if (alice && !sendChatMessage(chat, QStringLiteral("omemo-ui-room-original")))
+                fail("Could not send the original MUC message");
+        } else if (stage == 45 && visibleRoomBodies().contains(QStringLiteral("omemo-ui-room-original"))) {
+            qInfo("UI-PROBE OMEMO ROOM ORIGINAL");
+            stage = 46;
+        } else if (stage == 46 && omemoBarrier("room-edit")) {
+            stage = 47;
+            if (alice) {
+                auto *edit = composer(chat);
+                if (!edit || !edit->document()->isEmpty()) {
+                    fail("Expected an empty MUC composer");
+                    return;
+                }
+                edit->setFocus();
+                QTest::keyClick(edit, Qt::Key_Up);
+                if (!edit->property("correction").toBool()
+                    || edit->toPlainText() != QStringLiteral("omemo-ui-room-original")
+                    || !sendChatMessage(chat, QStringLiteral("omemo-ui-room-revised")))
+                    fail("Could not edit the last MUC message");
+            }
+        } else if (stage == 47) {
+            const auto rendered = visibleRoomBodies();
+            if (!rendered.contains(QStringLiteral("omemo-ui-room-revised")))
+                return;
+            if (rendered.contains(QStringLiteral("omemo-ui-room-original"))
+                || rendered.count(QStringLiteral("omemo-ui-room-revised")) != 1) {
+                fail("MUC correction rendered as a separate message");
+                return;
+            }
+            if (!historyTimeline()->findChild<QWidget *>(QStringLiteral("mamEditedIndicator"))) {
+                fail("Missing edit indicator on corrected MUC message");
+                return;
+            }
+            qInfo("UI-PROBE OMEMO ROOM CORRECTED");
+            stage = 48;
+        } else if ((stage == 9 || stage == 23 || stage == 48) && !pgp && !otr && omemoBarrier("file-start")) {
             auto *area = qobject_cast<QAbstractScrollArea *>(historyTimeline());
             if (!area) {
                 fail("Native file sharing timeline missing");
