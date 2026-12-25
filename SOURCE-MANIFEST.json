@@ -10,7 +10,7 @@
     "iris/3rdparty/jdns": "2933d52d00476b2404015167e4719774270d16e6",
     "iris/3rdparty/qca": "9640eb2b292959c3e8f1ade372fc6b0293ec73a7",
     "iris/3rdparty/usrsctp": "fd070e05a7474f38c7fecdf4d4b6005d2547ee00",
-    "plugins": "9ba87e0ecb6330e346a119c49aa65ac7b3137a6c",
+    "plugins": "275cb35fefa6f8f99aba6b7e62ef60cfa73edcb4",
     "plugins/generic/psimedia": "f2136ada8180b87f49114ca9e04e691cfd77aeeb",
     "resources": "73c63cedb8ce88cbad3fd094ec21ca8945dc7f80"
   }
