@@ -95,7 +95,7 @@ public:
     virtual QCA::Provider *createProvider() = 0;
 };
 
-#define QCA_PLUGIN_IID "com.affinix.qca.Plugin/2.0"
+#define QCA_PLUGIN_IID "com.affinix.qca.Plugin/3.0"
 Q_DECLARE_INTERFACE(QCAPlugin, QCA_PLUGIN_IID)
 
 namespace QCA {
@@ -1118,6 +1118,11 @@ class QCA_EXPORT CertBase : public BasicContext
 {
     Q_OBJECT
 public:
+    virtual bool supportsOtherNames() const
+    {
+        return false;
+    }
+
     /**
        Standard constructor
 
@@ -1307,6 +1312,8 @@ public:
        This field is for certificate requests only.
     */
     CertificateRequestFormat format;
+    QList<CertificateOtherName> subjectOtherNames;
+    QByteArray                  subjectAltNameDer;
 };
 
 /**
@@ -1693,6 +1700,11 @@ public:
        \param notValidAfter the expiration date
     */
     virtual CertContext *signRequest(const CSRContext &req, const QDateTime &notValidAfter) const = 0;
+    virtual CertContext *
+    signRequestWithOtherNames(const CSRContext &, const QDateTime &, const QList<CertificateOtherName> &) const
+    {
+        return nullptr;
+    }
 
     /**
        Issue a certificate based on a public key and options, and return
@@ -2336,11 +2348,9 @@ public:
         */
         int cipherMaxBits;
 
-        /**
-           Pointer to the id of this TLS session, for use with
-           resuming
-        */
-        TLSSessionContext *id;
+        QString negotiatedGroup;        ///< Key exchange group if reported
+        QString peerSignatureAlgorithm; ///< Peer handshake signature if reported
+        bool    resumed = false;         ///< Actual handshake result
     };
 
     /**
@@ -2379,16 +2389,6 @@ public:
     virtual QStringList supportedCipherSuites(const TLS::Version &version) const = 0;
 
     /**
-       Returns true if the provider supports compression
-    */
-    virtual bool canCompress() const = 0;
-
-    /**
-       Returns true if the provider supports server name indication
-    */
-    virtual bool canSetHostName() const = 0;
-
-    /**
        Returns the maximum SSF supported by this provider
     */
     virtual int maxSSF() const = 0;
@@ -2396,8 +2396,8 @@ public:
     /**
        Configure a new session
 
-       This function will be called before any other configuration
-       functions.
+       Called before per-session configuration. The idle context may
+       already have received a protocol range for capability discovery.
 
        \param serverMode whether to operate as a server (true) or client (false)
        \param hostName the hostname to use
@@ -2466,7 +2466,7 @@ public:
 
        \param id the session identification
     */
-    virtual void setSessionId(const TLSSessionContext &id) = 0;
+    virtual void setSessionId(const TLSSessionContext &id) { Q_UNUSED(id); }
 
     /**
        Sets the session to the shutdown state.
@@ -2690,6 +2690,74 @@ public:
     virtual TLS::SRTPKeyingMaterial srtpKeyingMaterial() const
     {
         return TLS::SRTPKeyingMaterial();
+    }
+
+    /** Optional operations for this transport. */
+    virtual bool supportsFeature(TLSFeature feature) const
+    {
+        return feature == TLSFeature::SRTP && !supportedSRTPProfiles().isEmpty();
+    }
+
+    virtual QList<TLS::Version> supportedVersions() const { return {}; }
+    /** Called on the idle context for feature queries, then reapplied after
+        setup() on each connection. Reject invalid ranges without mutation. */
+    virtual bool setProtocolRange(TLS::Version, TLS::Version) { return false; }
+    virtual QStringList supportedGroups() const { return {}; }
+    virtual bool setGroups(const QStringList &) { return false; }
+    /** Transfer ownership of the latest pending session, once per ticket batch. */
+    virtual TLSSessionContext *takeSession() { return nullptr; }
+    /** A null context and an explicitly empty context differ under TLS 1.2. */
+    virtual SecureArray exportKeyingMaterial(const QByteArray &, const QByteArray &, int) const { return {}; }
+
+    virtual bool setServerAlpn(const QByteArray &, TLS::AlpnPolicy)
+    {
+        return false;
+    }
+    /** Configure before start. Fail the handshake on policy violations and
+        expose the result until the next setup, including on failure. */
+    virtual bool setOcspPolicy(TLS::OcspPolicy)
+    {
+        return false;
+    }
+    virtual bool setOcspResponse(const QByteArray &)
+    {
+        return false;
+    }
+    virtual TLS::OcspStatus ocspStatus() const
+    {
+        return TLS::OcspStatus::NotChecked;
+    }
+    virtual QByteArray peerOcspResponse() const
+    {
+        return {};
+    }
+
+    /**
+       Store the RFC 7301 offer for the next client handshake and clear it on
+       reset. The wire list contains one-byte length-prefixed protocol names
+       without the outer vector length.
+    */
+    virtual void setClientAlpn(const QByteArray &wireList)
+    {
+        Q_UNUSED(wireList);
+    }
+
+    /**
+       Returns the negotiated ALPN protocol, or an empty value if none.
+    */
+    virtual QByteArray selectedAlpn() const
+    {
+        return QByteArray();
+    }
+
+    /**
+       Reports a name mismatch found by native certificate validation.
+       Keep chain errors separate in peerCertificateValidity() so callers
+       can verify service-specific identities on a trusted chain.
+    */
+    virtual bool peerNameMismatch() const
+    {
+        return false;
     }
 
 Q_SIGNALS:

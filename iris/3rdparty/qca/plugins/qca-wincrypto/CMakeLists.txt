@@ -7,6 +7,38 @@ if(WIN32)
   add_library(qca-wincrypto ${PLUGIN_TYPE} ${QCA_WINCRYPTO_SOURCES})
   target_sources(qca-wincrypto PRIVATE $<TARGET_OBJECTS:qca-portable-argon2id>)
 
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles("
+    #include <windows.h>
+    #define SECURITY_WIN32
+    #include <security.h>
+    #include <schannel.h>
+    int main() {
+      SEC_APPLICATION_PROTOCOLS protocols = {};
+      SEC_APPLICATION_PROTOCOL_LIST list = {};
+      list.ProtoNegoExt = SecApplicationProtocolNegotiationExt_ALPN;
+      SecPkgContext_ApplicationProtocol result = {};
+      return protocols.ProtocolListsSize + list.ProtocolListSize + result.ProtocolIdSize
+        + SECBUFFER_APPLICATION_PROTOCOLS + SECPKG_ATTR_APPLICATION_PROTOCOL
+        + SecApplicationProtocolNegotiationStatus_Success;
+    }
+  " QCA_HAVE_SCHANNEL_ALPN)
+  check_cxx_source_compiles("
+    #include <windows.h>
+    #define SECURITY_WIN32
+    #include <security.h>
+    #include <schannel.h>
+    int main() {
+      SecPkgContext_SessionInfo session = {};
+      return (session.dwFlags & SSL_SESSION_RECONNECT) + SECPKG_ATTR_SESSION_INFO;
+    }
+  " QCA_HAVE_SCHANNEL_SESSION_INFO)
+  if(QCA_HAVE_SCHANNEL_SESSION_INFO)
+    target_compile_definitions(qca-wincrypto PRIVATE QCA_HAVE_SCHANNEL_SESSION_INFO)
+  endif()
+  if(QCA_HAVE_SCHANNEL_ALPN)
+    target_compile_definitions(qca-wincrypto PRIVATE QCA_HAVE_SCHANNEL_ALPN)
+  endif()
   target_compile_definitions(qca-wincrypto PRIVATE NOMINMAX)
   target_link_libraries(qca-wincrypto Qt${QT_MAJOR_VERSION}::Core)
   target_link_libraries(qca-wincrypto ${QCA_LIB_NAME})

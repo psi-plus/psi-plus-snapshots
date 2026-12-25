@@ -6,6 +6,17 @@ add_test(NAME Build.OptionalPkgConfig
     "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
     "-DTEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/optional-pkgconfig.cmake)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_executable(qmake_query_fixture cmake/qmake-query-fixture.cpp)
+  add_test(NAME Build.QtInstallPaths
+    COMMAND ${CMAKE_COMMAND}
+      "-DQCA_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/qt-install-paths"
+      "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+      "-DTEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+      "-DTEST_QMAKE=$<TARGET_FILE:qmake_query_fixture>"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/qt-install-paths.cmake)
+endif()
 find_package(Qt${QT_MAJOR_VERSION} REQUIRED Test)
 if(NOT BUILD_WITH_QT6)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${Qt5Core_EXECUTABLE_COMPILE_FLAGS}")

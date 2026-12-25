@@ -7,7 +7,9 @@
 #include <iris/xmpp_message.h>
 
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDebug>
+#include <QIODevice>
 #include <QEvent>
 #include <QEventLoop>
 #include <QHash>
@@ -539,9 +541,48 @@ static void exerciseCapsAnnouncements()
     check(stream.presences.size() == count, "Capabilities update sent presence after logout");
 }
 
+// Inspect the actual ClientHello rather than the certificate matching state.
+// QCA providers without TLS support cannot exercise the wire format.
+static void exerciseXmppSni()
+{
+    const auto provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("tls", provider)) {
+        qInfo("Skipping SNI check without qca-ossl");
+        return;
+    }
+    QCA::TLS tls(nullptr, provider);
+    QCATLSHandler handler(&tls);
+    handler.setXMPPCertCheck(true);
+    QByteArray hello;
+    QEventLoop loop;
+    QObject::connect(&handler, &TLSHandler::readyReadOutgoing, &loop, [&](const QByteArray &data, int) {
+        hello += data;
+        loop.quit();
+    });
+    const QByteArray domain("chat.example.test");
+    handler.startClient(QString::fromLatin1(domain));
+    if (hello.isEmpty()) {
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    // server_name extension, list length, host_name type and name length.
+    QByteArray extension;
+    QDataStream stream(&extension, QIODevice::WriteOnly);
+    stream << quint16(0) << quint16(domain.size() + 5) << quint16(domain.size() + 3) << quint8(0)
+           << quint16(domain.size());
+    extension += domain;
+#if QCA_VERSION >= QCA_VERSION_CHECK(3, 5, 4)
+    if (tls.supportsFeature(QCA::TLSFeature::ClientALPN))
+        check(hello.contains(QByteArray::fromHex("0010000e000c0b") + "xmpp-client"), "Missing XMPP client ALPN");
+#endif
+    check(hello.contains(extension), "XMPP certificate checking suppressed the service domain in TLS SNI");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication  app(argc, argv);
+    QCA::Initializer qca;
+    exerciseXmppSni();
     exerciseCapsAnnouncements();
     exerciseOutgoingStreamChange();
     EncryptionManager manager;

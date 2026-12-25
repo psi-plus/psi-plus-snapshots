@@ -39,6 +39,7 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -571,21 +572,48 @@ static QString ipaddress_bytes_to_string(const ASN1_OCTET_STRING *address)
     return QString::fromLatin1(text);
 }
 
-static bool isXmppAddressOid(const ASN1_OBJECT *oid)
+static QString numericOid(const ASN1_OBJECT *id)
 {
-#ifdef NID_XmppAddr
-    return OBJ_obj2nid(oid) == NID_XmppAddr;
-#else
-    // Backends without a built-in id-on-xmppAddr NID: compare the
-    // DER content octets of 1.3.6.1.5.5.7.8.5 without creating an object.
-    static constexpr unsigned char xmppOid[] = {0x2b, 6, 1, 5, 5, 7, 8, 5};
-    const auto *data = OBJ_get0_data(oid);
-    return data && OBJ_length(oid) == sizeof(xmppOid) && std::memcmp(data, xmppOid, sizeof(xmppOid)) == 0;
-#endif
+    // Common otherName forms share the id-on prefix.
+    static constexpr unsigned char prefix[] = {0x2b, 6, 1, 5, 5, 7, 8};
+    const auto                    *bytes    = OBJ_get0_data(id);
+    if (bytes && OBJ_length(id) == sizeof(prefix) + 1 && std::memcmp(bytes, prefix, sizeof(prefix)) == 0) {
+        switch (bytes[sizeof(prefix)]) {
+        case 5:
+            return QStringLiteral("1.3.6.1.5.5.7.8.5");
+        case 7:
+            return QStringLiteral("1.3.6.1.5.5.7.8.7");
+        case 9:
+            return QStringLiteral("1.3.6.1.5.5.7.8.9");
+        }
+    }
+    QByteArray buf(80, 0);
+    const int  size = OBJ_obj2txt(buf.data(), buf.size(), id, 1);
+    if (size <= 0)
+        return {};
+    if (size >= buf.size()) {
+        buf.resize(size + 1);
+        if (OBJ_obj2txt(buf.data(), buf.size(), id, 1) != size)
+            return {};
+    }
+    return QString::fromLatin1(buf.constData(), size);
 }
 
-static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
+static QByteArray otherValueDer(ASN1_TYPE *value)
 {
+    const int size = i2d_ASN1_TYPE(value, nullptr);
+    if (size <= 0)
+        return {};
+    QByteArray der(size, Qt::Uninitialized);
+    auto      *out = reinterpret_cast<unsigned char *>(der.data());
+    return i2d_ASN1_TYPE(value, &out) == size ? der : QByteArray();
+}
+
+static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid, CertContextProps *subject = nullptr)
+{
+    if (subject)
+        subject->subjectAltNameDer =
+            qca_ASN1_STRING_toByteArray(X509_EXTENSION_get_data(const_cast<X509_EXTENSION *>(ex)));
     CertificateInfo info;
     const std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)> names(
         static_cast<GENERAL_NAMES *>(our_X509V3_EXT_d2i(ex)), GENERAL_NAMES_free);
@@ -621,15 +649,31 @@ static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
                 valid = false;
                 return {};
             }
-            // An unrelated otherName does not prevent later XMPP names
-            // from being parsed.
-            if (!isXmppAddressOid(other->type_id))
-                break;
-            if (!other->value || other->value->type != V_ASN1_UTF8STRING || !other->value->value.utf8string) {
+            const QString oid = numericOid(other->type_id);
+            const auto    der = other->value ? otherValueDer(other->value) : QByteArray();
+            if (oid.isEmpty() || der.isEmpty()) {
                 valid = false;
                 return {};
             }
-            info.insert(XMPP, QString::fromUtf8(qca_ASN1_STRING_toByteArray(other->value->value.utf8string)));
+            if (subject)
+                subject->subjectOtherNames.append(CertificateOtherName {oid, der});
+            const bool srv     = oid == QLatin1String("1.3.6.1.5.5.7.8.7");
+            const bool mailbox = oid == QLatin1String("1.3.6.1.5.5.7.8.9");
+            if (!srv && !mailbox && oid != QLatin1String("1.3.6.1.5.5.7.8.5"))
+                break;
+            if (other->value->type != (srv ? V_ASN1_IA5STRING : V_ASN1_UTF8STRING) ||
+                !other->value->value.asn1_string) {
+                valid = false;
+                return {};
+            }
+            const auto bytes = qca_ASN1_STRING_toByteArray(other->value->value.asn1_string);
+            const auto text  = QString::fromUtf8(bytes);
+            if (bytes.isEmpty() || bytes.contains(char(0)) || text.toUtf8() != bytes ||
+                (srv && text.size() != bytes.size())) {
+                valid = false;
+                return {};
+            }
+            info.insert(srv ? SRVName : mailbox ? SmtpUTF8Mailbox : XMPP, text);
             break;
         }
         default:
@@ -645,7 +689,7 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
     if (!allocated)
         return nullptr;
     auto *name = allocated.get();
-    if (t.known() == XMPP) {
+    if (t.known() == XMPP || t.known() == SRVName || t.known() == SmtpUTF8Mailbox) {
         OTHERNAME *other = OTHERNAME_new();
         if (!other)
             return nullptr;
@@ -653,20 +697,19 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
         name->d.otherName = other;
         // OTHERNAME_new initializes these members on supported ASN.1 backends.
         ASN1_OBJECT_free(other->type_id);
-#ifdef NID_XmppAddr
-        // Built-in objects have static storage and ASN1_OBJECT_free is a no-op.
-        other->type_id = OBJ_nid2obj(NID_XmppAddr);
-#else
-        other->type_id = OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1);
-#endif
+        const bool srv = t.known() == SRVName;
+        other->type_id = OBJ_txt2obj(t.id().toLatin1().constData(), 1);
         if (!other->value)
             other->value = ASN1_TYPE_new();
-        ASN1_UTF8STRING *str = ASN1_UTF8STRING_new();
+        if (val.isEmpty() || val.contains(QChar(0)) || (srv && val.toUtf8().size() != val.size()))
+            return nullptr;
+        const int type = srv ? V_ASN1_IA5STRING : V_ASN1_UTF8STRING;
+        ASN1_STRING *str = ASN1_STRING_type_new(type);
         if (!other->type_id || !other->value || !str || qca_ASN1_STRING_set(str, val.toUtf8()) != 1) {
-            ASN1_UTF8STRING_free(str);
+            ASN1_STRING_free(str);
             return nullptr;
         }
-        ASN1_TYPE_set(other->value, V_ASN1_UTF8STRING, str);
+        ASN1_TYPE_set(other->value, type, str);
     } else if (t.known() == IPAddress) {
         // Use the native IPv4/IPv6 parser; reject embedded NULs before
         // passing the text to its null-terminated interface.
@@ -697,7 +740,32 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
     return allocated.release();
 }
 
-static X509_EXTENSION *new_cert_subject_alt_name(const CertificateInfo &info)
+static GENERAL_NAME *newOtherName(const CertificateOtherName &entry)
+{
+    if (entry.oid.isEmpty() || entry.oid.contains(QChar(0)) || entry.valueDer.isEmpty())
+        return nullptr;
+    std::unique_ptr<GENERAL_NAME, decltype(&GENERAL_NAME_free)> name(GENERAL_NAME_new(), GENERAL_NAME_free);
+    if (!name)
+        return nullptr;
+    OTHERNAME *other = OTHERNAME_new();
+    if (!other)
+        return nullptr;
+    name->type        = GEN_OTHERNAME;
+    name->d.otherName = other;
+    ASN1_OBJECT_free(other->type_id);
+    other->type_id = OBJ_txt2obj(entry.oid.toLatin1().constData(), 1);
+    if (!other->type_id || numericOid(other->type_id) != entry.oid)
+        return nullptr;
+    const auto *start  = reinterpret_cast<const unsigned char *>(entry.valueDer.constData());
+    const auto *cursor = start;
+    ASN1_TYPE_free(other->value);
+    other->value = d2i_ASN1_TYPE(nullptr, &cursor, entry.valueDer.size());
+    if (!other->value || cursor != start + entry.valueDer.size() || otherValueDer(other->value) != entry.valueDer)
+        return nullptr;
+    return name.release();
+}
+
+static X509_EXTENSION *new_cert_subject_alt_name(const CertificateInfo &info, const QList<CertificateOtherName> &extra)
 {
     const auto freeNames = [](GENERAL_NAMES *names) { sk_GENERAL_NAME_pop_free(names, GENERAL_NAME_free); };
     const std::unique_ptr<GENERAL_NAMES, decltype(freeNames)> names(sk_GENERAL_NAME_new_null(), freeNames);
@@ -707,6 +775,13 @@ static X509_EXTENSION *new_cert_subject_alt_name(const CertificateInfo &info)
         if (it.key().section() != CertificateInfoType::AlternativeName || it.value().isEmpty())
             continue;
         GENERAL_NAME *name = new_general_name(it.key(), it.value());
+        if (!name || !sk_GENERAL_NAME_push(names.get(), name)) {
+            GENERAL_NAME_free(name);
+            return nullptr;
+        }
+    }
+    for (const auto &entry : extra) {
+        auto *name = newOtherName(entry);
         if (!name || !sk_GENERAL_NAME_push(names.get(), name)) {
             GENERAL_NAME_free(name);
             return nullptr;
@@ -983,14 +1058,19 @@ static QByteArray get_cert_subject_key_id(const X509_EXTENSION *ex, bool &valid)
 }
 
 template<typename Add>
-static bool addCertificateExtensions(const CertificateInfo &info, const Constraints &constraints,
-                                     const QStringList &policies, bool isCA, int pathLimit, Add add)
+static bool addCertificateExtensions(const CertificateInfo             &info,
+                                     const Constraints                 &constraints,
+                                     const QStringList                 &policies,
+                                     bool                               isCA,
+                                     int                                pathLimit,
+                                     const QList<CertificateOtherName> &extra,
+                                     Add                                add)
 {
     const auto append = [&](X509_EXTENSION *extension, bool required) {
         std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> ex(extension, X509_EXTENSION_free);
         return ex ? add(ex) : !required;
     };
-    bool hasAltName = false, hasKeyUsage = false, hasExtendedKeyUsage = false;
+    bool hasAltName = !extra.isEmpty(), hasKeyUsage = false, hasExtendedKeyUsage = false;
     for (auto it = info.cbegin(); it != info.cend(); ++it)
         hasAltName |= it.key().section() == CertificateInfoType::AlternativeName && !it.value().isEmpty();
     for (const auto &constraint : constraints) {
@@ -998,20 +1078,26 @@ static bool addCertificateExtensions(const CertificateInfo &info, const Constrai
         hasExtendedKeyUsage |= constraint.section() == ConstraintType::ExtendedKeyUsage;
     }
     return append(new_basic_constraints(isCA, pathLimit), true) &&
-           append(new_cert_subject_alt_name(info), hasAltName) &&
-           append(new_cert_key_usage(constraints), hasKeyUsage) &&
-           append(new_cert_ext_key_usage(constraints), hasExtendedKeyUsage) &&
-           append(new_cert_policies(policies), !policies.isEmpty());
+        append(new_cert_subject_alt_name(info, extra), hasAltName) &&
+        append(new_cert_key_usage(constraints), hasKeyUsage) &&
+        append(new_cert_ext_key_usage(constraints), hasExtendedKeyUsage) &&
+        append(new_cert_policies(policies), !policies.isEmpty());
 }
 
-static bool addCertificateExtensions(X509 *cert, const CertificateInfo &info, const Constraints &constraints,
-                                     const QStringList &policies, bool isCA, int pathLimit)
+static bool addCertificateExtensions(X509                              *cert,
+                                     const CertificateInfo             &info,
+                                     const Constraints                 &constraints,
+                                     const QStringList                 &policies,
+                                     bool                               isCA,
+                                     int                                pathLimit,
+                                     const QList<CertificateOtherName> &extra)
 {
     const std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> ski(new_subject_key_id(cert),
                                                                             X509_EXTENSION_free);
     return ski && X509_add_ext(cert, ski.get(), -1) == 1 &&
-           addCertificateExtensions(info, constraints, policies, isCA, pathLimit,
-                                    [&](const auto &ex) { return X509_add_ext(cert, ex.get(), -1) == 1; });
+        addCertificateExtensions(info, constraints, policies, isCA, pathLimit, extra, [&](const auto &ex) {
+               return X509_add_ext(cert, ex.get(), -1) == 1;
+           });
 }
 
 bool sameChain(STACK_OF(X509) * ossl, const QList<const MyCertContext *> &qca)
@@ -1148,15 +1234,19 @@ bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyC
     const std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(new_cert_name(opts.info()), X509_NAME_free);
     EVP_PKEY *pk = native->get_pkey();
     if (!x || !bn || !name || !opts.notValidBefore().isValid() || !opts.notValidAfter().isValid() ||
-        opts.notValidBefore() >= opts.notValidAfter() ||
-        X509_set_version(x.get(), 2) != 1 ||
+        opts.notValidBefore() >= opts.notValidAfter() || X509_set_version(x.get(), 2) != 1 ||
         !BN_to_ASN1_INTEGER(bn.get(), X509_get_serialNumber(x.get())) ||
         !ASN1_TIME_set(X509_getm_notBefore(x.get()), opts.notValidBefore().toSecsSinceEpoch()) ||
         !ASN1_TIME_set(X509_getm_notAfter(x.get()), opts.notValidAfter().toSecsSinceEpoch()) ||
-        X509_set_pubkey(x.get(), pk) != 1 ||
-        X509_set_subject_name(x.get(), name.get()) != 1 ||
+        X509_set_pubkey(x.get(), pk) != 1 || X509_set_subject_name(x.get(), name.get()) != 1 ||
         X509_set_issuer_name(x.get(), name.get()) != 1 ||
-        !addCertificateExtensions(x.get(), opts.info(), opts.constraints(), opts.policies(), opts.isCA(), opts.pathLimit()) ||
+        !addCertificateExtensions(x.get(),
+                                  opts.info(),
+                                  opts.constraints(),
+                                  opts.policies(),
+                                  opts.isCA(),
+                                  opts.pathLimit(),
+                                  opts.otherNames()) ||
         X509_sign(x.get(), pk, EVP_sha256()) <= 0) {
         qWarning("qca-ossl: cannot create self-signed certificate");
         return false;
@@ -1289,7 +1379,7 @@ bool MyCertContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            subject.unite(get_cert_alt_name(ex, valid));
+            subject.unite(get_cert_alt_name(ex, valid, &p));
     }
 
     pos = X509_get_ext_by_NID(x, NID_issuer_alt_name, -1);
@@ -1868,6 +1958,20 @@ void MyCAContext::setup(const CertContext &cert, const PKeyContext &priv)
 
 CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &notValidAfter) const
 {
+    return issue(req, notValidAfter, nullptr);
+}
+
+CertContext *MyCAContext::signRequestWithOtherNames(const CSRContext                  &req,
+                                                    const QDateTime                   &end,
+                                                    const QList<CertificateOtherName> &approved) const
+{
+    return issue(req, end, &approved);
+}
+
+CertContext *MyCAContext::issue(const CSRContext                  &req,
+                                const QDateTime                   &notValidAfter,
+                                const QList<CertificateOtherName> *approved) const
+{
     const auto *nativeRequest = dynamic_cast<const MyCSRContext *>(&req);
     if (!nativeRequest || !nativeRequest->item.req || !req.props())
         return nullptr;
@@ -1911,8 +2015,21 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
 
     CertificateOptions subjectOpts;
     subjectOpts.setInfoOrdered(props.subject);
-    if (!addCertificateExtensions(x.get(), subjectOpts.info(), props.constraints, props.policies, props.isCA,
-                                  props.pathLimit)) {
+    // Preserve the legacy issuance policy. Never grant a newly recognized
+    // mailbox or an opaque request just because the parser can expose it.
+    auto info = subjectOpts.info();
+    info.remove(SmtpUTF8Mailbox);
+    if (approved) {
+        info.remove(XMPP);
+        info.remove(SRVName);
+    }
+    if (!addCertificateExtensions(x.get(),
+                                  info,
+                                  props.constraints,
+                                  props.policies,
+                                  props.isCA,
+                                  props.pathLimit,
+                                  approved ? *approved : QList<CertificateOtherName>())) {
         qWarning("qca-ossl: cannot initialize issued certificate extensions");
         return nullptr;
     }
@@ -2021,12 +2138,20 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
     const QByteArray challenge = opts.challenge().toUtf8();
     EVP_PKEY *pk = native->get_pkey();
     // Explicitly initialize the required PKCS#10 version.
-    if (!x || !name || !exts || X509_REQ_set_version(x.get(), 0L) != 1 ||
-        X509_REQ_set_pubkey(x.get(), pk) != 1 || X509_REQ_set_subject_name(x.get(), name.get()) != 1 ||
+    if (!x || !name || !exts || X509_REQ_set_version(x.get(), 0L) != 1 || X509_REQ_set_pubkey(x.get(), pk) != 1 ||
+        X509_REQ_set_subject_name(x.get(), name.get()) != 1 ||
         (!challenge.isEmpty() &&
-         X509_REQ_add1_attr_by_NID(x.get(), NID_pkcs9_challengePassword, MBSTRING_UTF8,
-                                  reinterpret_cast<const unsigned char *>(challenge.constData()), challenge.size()) != 1) ||
-        !addCertificateExtensions(opts.info(), opts.constraints(), opts.policies(), opts.isCA(), opts.pathLimit(),
+         X509_REQ_add1_attr_by_NID(x.get(),
+                                   NID_pkcs9_challengePassword,
+                                   MBSTRING_UTF8,
+                                   reinterpret_cast<const unsigned char *>(challenge.constData()),
+                                   challenge.size()) != 1) ||
+        !addCertificateExtensions(opts.info(),
+                                  opts.constraints(),
+                                  opts.policies(),
+                                  opts.isCA(),
+                                  opts.pathLimit(),
+                                  opts.otherNames(),
                                   [&](auto &ex) {
                                       if (!sk_X509_EXTENSION_push(exts.get(), ex.get()))
                                           return false;
@@ -2125,7 +2250,7 @@ bool MyCSRContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            subject.unite(get_cert_alt_name(ex, valid));
+            subject.unite(get_cert_alt_name(ex, valid, &p));
     }
 
     pos = X509v3_get_ext_by_NID(exts, NID_key_usage, -1);

@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <memory>
 #include <openssl/ssl.h>
 #include <qcaprovider.h>
 
@@ -30,6 +31,28 @@ using namespace QCA;
 namespace opensslQCAPlugin {
 
 QStringList supportedOsslSRTPProfiles();
+
+class OsslSession final : public TLSSessionContext
+{
+    Q_OBJECT
+public:
+    explicit OsslSession(Provider *p) : TLSSessionContext(p) {}
+    Provider::Context *clone() const override
+    {
+        auto *copy = new OsslSession(provider());
+        copy->ticket = ticket;
+        copy->chain = chain;
+        copy->host = host;
+        copy->alpn = alpn;
+        copy->groups = groups;
+        return copy;
+    }
+    std::shared_ptr<SSL_SESSION> ticket;
+    CertificateChain chain;
+    QString host;
+    QByteArray alpn;
+    QStringList groups;
+};
 
 class BaseOsslTLSContext : public TLSContext
 {
@@ -63,6 +86,7 @@ public:
     Certificate           cert, peercert; // TODO: support cert chains
     PrivateKey            key;
     QString               targetHostName;
+    QByteArray            alpnOffer;
     QString               receivedHostName;
     QStringList           srtpProfiles;
     bool                  clientHelloSeen;
@@ -83,6 +107,38 @@ public:
     Provider::Context *clone() const override;
 
     void reset() override;
+    bool supportsFeature(TLSFeature feature) const override;
+    QList<TLS::Version> supportedVersions() const override;
+    bool setProtocolRange(TLS::Version minimum, TLS::Version maximum) override;
+    QStringList supportedGroups() const override;
+    bool setGroups(const QStringList &groups) override;
+    SecureArray exportKeyingMaterial(const QByteArray &label, const QByteArray &context, int length) const override;
+    TLSSessionContext *takeSession() override;
+
+    int minimumVersion = 0, maximumVersion = 0;
+    QStringList selectedGroups;
+    std::shared_ptr<SSL_SESSION> offeredTicket, pendingTicket;
+    CertificateChain verifiedChain;
+    void setClientAlpn(const QByteArray &wireList) override { alpnOffer = wireList; }
+    QByteArray selectedAlpn() const override;
+    bool                         setServerAlpn(const QByteArray &list, TLS::AlpnPolicy policy) override;
+    bool                         setOcspPolicy(TLS::OcspPolicy policy) override;
+    bool                         setOcspResponse(const QByteArray &der) override;
+    TLS::OcspStatus              ocspStatus() const override
+    {
+        return ocspResult;
+    }
+    QByteArray peerOcspResponse() const override
+    {
+        return peerStaple;
+    }
+
+    QByteArray      serverAlpn, staple, peerStaple;
+    TLS::AlpnPolicy alpnPolicy = TLS::AlpnPolicy::Optional;
+    TLS::OcspPolicy ocspPolicy = TLS::OcspPolicy::Disabled;
+    TLS::OcspStatus ocspResult = TLS::OcspStatus::NotChecked;
+    static int selectAlpn(SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *);
+    static int statusCallback(SSL *, void *);
 
     // dummy verification function for SSL_set_verify()
     static int ssl_verify_callback(int preverify_ok, X509_STORE_CTX *x509_ctx);
@@ -94,8 +150,6 @@ public:
     static int ssl_servername_callback(SSL *ssl, int *alert, void *user_data);
 
     QStringList                   supportedCipherSuites(const TLS::Version &version) const override;
-    bool                          canCompress() const override;
-    bool                          canSetHostName() const override;
     int                           maxSSF() const override;
     void                          setConstraints(int minSSF, int maxSSF) override;
     void                          setConstraints(const QStringList &cipherSuiteList) override;

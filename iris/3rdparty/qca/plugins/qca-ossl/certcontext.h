@@ -103,6 +103,10 @@ public:
     bool          fromX509(X509 *x);
     bool          createSelfSigned(const CertificateOptions &opts, const PKeyContext &priv) override;
 
+    bool supportsOtherNames() const override
+    {
+        return true;
+    }
     const CertContextProps *props() const override;
     bool                    compare(const CertContext *other) const override;
 
@@ -141,6 +145,10 @@ public:
     CRLContext  *createCRL(const QDateTime &nextUpdate) const override;
     void         setup(const CertContext &cert, const PKeyContext &priv) override;
     CertContext *signRequest(const CSRContext &req, const QDateTime &notValidAfter) const override;
+    CertContext *signRequestWithOtherNames(const CSRContext &,
+                                           const QDateTime &,
+                                           const QList<CertificateOtherName> &) const override;
+    CertContext *issue(const CSRContext &, const QDateTime &, const QList<CertificateOtherName> *) const;
     CRLContext *
     updateCRL(const CRLContext &crl, const QList<CRLEntry> &entries, const QDateTime &nextUpdate) const override;
     Provider::Context *clone() const override;
@@ -163,6 +171,10 @@ public:
     ConvertResult           fromPEM(const QString &s) override;
     bool                    canUseFormat(CertificateRequestFormat f) const override;
     bool                    createRequest(const CertificateOptions &opts, const PKeyContext &priv) override;
+    bool                    supportsOtherNames() const override
+    {
+        return true;
+    }
     const CertContextProps *props() const override;
     bool                    compare(const CSRContext *other) const override;
     PKeyContext            *subjectPublicKey() const override;

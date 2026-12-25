@@ -63,6 +63,25 @@ contracts, assumptions and limits.
   repeated whole-message copies and unnecessary retention of sensitive data.
 - Do not expand a documentation cleanup into new cryptographic functionality.
 
+## CMake and build configuration
+
+- Use non-deprecated CMake commands and policies compatible with the repository's
+  declared minimum CMake version. Do not keep an obsolete code path or set a
+  policy to OLD merely to suppress a deprecation diagnostic. If compatibility
+  truly requires a fallback, document the affected version and reason.
+- Use `execute_process(COMMAND "${executable}" arg1 arg2 ...)` instead of
+  `exec_program()`. Pass the executable and each argument separately, quote
+  paths, strip trailing output whitespace when reading values, and check
+  `RESULT_VARIABLE` (including failure to start). Report useful diagnostics;
+  never treat failed command output as a valid configuration value.
+- Detect optional SDK/API capabilities with the relevant compile/link checks
+  instead of inferring them solely from the OS or compiler ID. Keep probe and
+  dependency settings scoped, use imported targets where available, and never
+  run target binaries during cross-compilation.
+- Preserve the supported toolchains and Qt versions. Exercise changed
+  configuration logic with focused tests (including paths containing spaces and
+  failure cases when relevant) without adding redundant full builds.
+
 ## Releases
 
 - After explicit release authorization, verify master CI and the locked release dependencies. Create `release/<tag>` (for example `release/v3.4.2`) at the reviewed current master SHA; do not ask the maintainer to create a tag manually when branch creation is available.

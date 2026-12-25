@@ -1,43 +1,52 @@
+# Query a Qt installation using its own qmake, not an arbitrary qmake on PATH.
+function(qca_query_qt_path qmake property output)
+  execute_process(
+    COMMAND "${qmake}" -query "${property}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE path
+    ERROR_VARIABLE diagnostic
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_STRIP_TRAILING_WHITESPACE)
+  if(NOT "${result}" STREQUAL "0" OR "${path}" STREQUAL "" OR "${path}" STREQUAL "**Unknown**")
+    message(FATAL_ERROR "qmake -query ${property} failed (${result}): ${diagnostic}")
+  endif()
 
-MACRO(SETUP_QT_DIRS)
+  # A POSIX-hosted MinGW build may need POSIX paths. Native Windows CMake
+  # accepts the drive-qualified paths from qmake; converting them with
+  # cygpath -u there would make them relative to MSYS's private mount table.
+  if(MINGW AND CMAKE_HOST_SYSTEM_NAME MATCHES "^(MSYS|CYGWIN)$")
+    find_program(QCA_CYGPATH_EXECUTABLE NAMES cygpath REQUIRED)
+    execute_process(
+      COMMAND "${QCA_CYGPATH_EXECUTABLE}" -u "${path}"
+      RESULT_VARIABLE result
+      OUTPUT_VARIABLE converted
+      ERROR_VARIABLE diagnostic
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_STRIP_TRAILING_WHITESPACE)
+    if(NOT "${result}" STREQUAL "0" OR "${converted}" STREQUAL "")
+      message(FATAL_ERROR "cygpath failed for ${property} (${result}): ${diagnostic}")
+    endif()
+    set(path "${converted}")
+  endif()
+  set(${output} "${path}" PARENT_SCOPE)
+endfunction()
+
+macro(setup_qt_dirs)
   if(BUILD_WITH_QT6)
-    GET_TARGET_PROPERTY(QMAKE_EXECUTABLE Qt6::qmake LOCATION)
+    get_target_property(QMAKE_EXECUTABLE Qt6::qmake LOCATION)
   else()
-    GET_TARGET_PROPERTY(QMAKE_EXECUTABLE ${Qt5Core_QMAKE_EXECUTABLE} LOCATION)
+    get_target_property(QMAKE_EXECUTABLE ${Qt5Core_QMAKE_EXECUTABLE} LOCATION)
   endif()
-  if(CMAKE_VERSION LESS "3.28")
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_LIBS" OUTPUT_VARIABLE QT_LIBRARY_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_PREFIX" OUTPUT_VARIABLE QT_PREFIX_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_PLUGINS" OUTPUT_VARIABLE QT_PLUGINS_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_BINS" OUTPUT_VARIABLE QT_BINARY_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_HEADERS" OUTPUT_VARIABLE QT_HEADERS_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_DOCS" OUTPUT_VARIABLE QT_DOC_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_INSTALL_DATA" OUTPUT_VARIABLE QT_DATA_DIR )
-    EXEC_PROGRAM( ${QMAKE_EXECUTABLE} ARGS "-query QT_HOST_DATA" OUTPUT_VARIABLE QT_ARCHDATA_DIR )
-  else()
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_LIBS" OUTPUT_VARIABLE QT_LIBRARY_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_PREFIX" OUTPUT_VARIABLE QT_PREFIX_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_PLUGINS" OUTPUT_VARIABLE QT_PLUGINS_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_BINS" OUTPUT_VARIABLE QT_BINARY_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_HEADERS" OUTPUT_VARIABLE QT_HEADERS_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_DOCS" OUTPUT_VARIABLE QT_DOC_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_INSTALL_DATA" OUTPUT_VARIABLE QT_DATA_DIR )
-    execute_process(COMMAND "${QMAKE_EXECUTABLE} -query QT_HOST_DATA" OUTPUT_VARIABLE QT_ARCHDATA_DIR )
-  endif()
-  SET( QT_MKSPECS_DIR "${QT_ARCHDATA_DIR}/mkspecs" )
-ENDMACRO(SETUP_QT_DIRS)
-
-# from msys2 mingw patches
-if(MINGW)
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_LIBRARY_DIR}" OUTPUT_VARIABLE QT_LIBRARY_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_PREFIX_DIR}" OUTPUT_VARIABLE QT_PREFIX_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_PLUGINS_DIR}" OUTPUT_VARIABLE QT_PLUGINS_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_BINARY_DIR}" OUTPUT_VARIABLE QT_BINARY_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_HEADERS_DIR}" OUTPUT_VARIABLE QT_HEADERS_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_DOC_DIR}" OUTPUT_VARIABLE QT_DOC_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_DATA_DIR}" OUTPUT_VARIABLE QT_DATA_DIR )
-  EXEC_PROGRAM( "cygpath" ARGS "-u ${QT_ARCHDATA_DIR}" OUTPUT_VARIABLE QT_ARCHDATA_DIR )
-endif()
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_LIBS QT_LIBRARY_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_PREFIX QT_PREFIX_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_PLUGINS QT_PLUGINS_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_BINS QT_BINARY_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_HEADERS QT_HEADERS_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_DOCS QT_DOC_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_INSTALL_DATA QT_DATA_DIR)
+  qca_query_qt_path("${QMAKE_EXECUTABLE}" QT_HOST_DATA QT_ARCHDATA_DIR)
+  set(QT_MKSPECS_DIR "${QT_ARCHDATA_DIR}/mkspecs")
+endmacro()
 
 macro(set_enabled_plugin PLUGIN ENABLED)
   # To nice looks

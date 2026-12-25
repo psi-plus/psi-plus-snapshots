@@ -380,6 +380,9 @@ void WinCryptoOpenSSLTest::streamClientCertificateRequest()
             static_cast<QCA::TLSContext *>(provider->createContext(QStringLiteral("tls"))));
         QVERIFY(native);
         native->setup(false, QStringLiteral("qca.test"), false);
+        QVERIFY(native->supportsFeature(QCA::TLSFeature::ProtocolRange));
+        QVERIFY(native->setProtocolRange(QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_2));
+        QVERIFY(native->supportsFeature(QCA::TLSFeature::KeyingMaterialExporter));
         QCA::CertificateCollection trust;
         trust.addCertificate(QCA::Certificate::fromDER(der, nullptr, Provider));
         native->setTrustedCertificates(trust);
@@ -428,6 +431,14 @@ void WinCryptoOpenSSLTest::streamClientCertificateRequest()
         QVERIFY(SSL_is_init_finished(ssl.get()));
         QCOMPARE(native->result(), QCA::TLSContext::Success);
         QCOMPARE(native->peerCertificateValidity(), QCA::ValidityGood);
+        const QByteArray label("EXPORTER-unit-test");
+        const QByteArray context("test context");
+        QCA::SecureArray expected(32);
+        QVERIFY(SSL_export_keying_material(ssl.get(), reinterpret_cast<unsigned char *>(expected.data()), 32,
+                                           label.constData(), label.size(),
+                                           reinterpret_cast<const unsigned char *>(context.constData()),
+                                           context.size(), 1) == 1);
+        QVERIFY(native->exportKeyingMaterial(label, context, 32) == expected);
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
         auto peerCertificate = std::unique_ptr<X509, decltype(&X509_free)>(
             SSL_get1_peer_certificate(ssl.get()), X509_free);

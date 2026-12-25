@@ -1165,12 +1165,12 @@ QByteArray createSelfSignedCertificate(const CertificateOptions &opts, const PKe
     }
     std::vector<CERT_ALT_NAME_ENTRY> alternatives;
     std::vector<QString>             dnsNames;
-    std::vector<QByteArray>          xmppNames;
+    std::vector<QByteArray>          otherValues;
     std::vector<CERT_OTHER_NAME>     otherNames;
     const auto                       allInfo = opts.infoOrdered();
     alternatives.reserve(allInfo.size());
     dnsNames.reserve(allInfo.size());
-    xmppNames.reserve(allInfo.size());
+    otherValues.reserve(allInfo.size());
     otherNames.reserve(allInfo.size());
     for (const auto &item : allInfo) {
         if (item.type().section() == CertificateInfoType::DN)
@@ -1182,16 +1182,19 @@ QByteArray createSelfSignedCertificate(const CertificateOptions &opts, const PKe
             dnsNames.push_back(item.value());
             entry.dwAltNameChoice = CERT_ALT_NAME_DNS_NAME;
             entry.pwszDNSName     = reinterpret_cast<LPWSTR>(dnsNames.back().data());
-        } else if (item.type() == XMPP) {
+        } else if (item.type() == XMPP || item.type() == SRVName) {
+            const bool srv = item.type() == SRVName;
             const auto      text = item.value();
-            CERT_NAME_VALUE value {
-                CERT_RDN_UTF8_STRING,
-                {DWORD(text.size() * sizeof(wchar_t)), reinterpret_cast<PBYTE>(const_cast<ushort *>(text.utf16()))}};
-            xmppNames.push_back(encode(X509_UNICODE_ANY_STRING, &value));
-            if (xmppNames.back().isEmpty())
+            if (srv && (text.isEmpty() || text.toUtf8().size() != text.size()))
                 return {};
-            otherNames.push_back({const_cast<char *>("1.3.6.1.5.5.7.8.5"),
-                                  {DWORD(xmppNames.back().size()), reinterpret_cast<PBYTE>(xmppNames.back().data())}});
+            CERT_NAME_VALUE value {
+                srv ? CERT_RDN_IA5_STRING : CERT_RDN_UTF8_STRING,
+                {DWORD(text.size() * sizeof(wchar_t)), reinterpret_cast<PBYTE>(const_cast<ushort *>(text.utf16()))}};
+            otherValues.push_back(encode(X509_UNICODE_ANY_STRING, &value));
+            if (otherValues.back().isEmpty())
+                return {};
+            otherNames.push_back({const_cast<char *>(srv ? "1.3.6.1.5.5.7.8.7" : "1.3.6.1.5.5.7.8.5"),
+                                  {DWORD(otherValues.back().size()), reinterpret_cast<PBYTE>(otherValues.back().data())}});
             entry.dwAltNameChoice = CERT_ALT_NAME_OTHER_NAME;
             entry.pOtherName      = &otherNames.back();
         } else

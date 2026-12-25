@@ -206,6 +206,7 @@ signals:
     void readyReadOutgoing(const QByteArray &a, int plainBytes);
 };
 
+#define IRIS_HAS_XMPP_TLS_IDENTITY 1
 class IRIS_EXPORT QCATLSHandler : public TLSHandler {
     Q_OBJECT
 public:
@@ -224,6 +225,7 @@ public:
     void setXMPPCertCheck(bool enable);
     bool XMPPCertCheck();
     bool certMatchesHostname();
+    QCA::TLS::IdentityResult peerIdentityResult() const;
     bool peerIdentityValid() const;
 
     void reset();

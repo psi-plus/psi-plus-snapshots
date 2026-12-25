@@ -438,6 +438,15 @@ void WinCryptoTLSTest::nativeIdentities()
     QCOMPARE(cert.commonName(), QStringLiteral("qca.test"));
     QVERIFY(cert.matchesHostName(QStringLiteral("qca.test")));
     QCOMPARE(cert.subjectInfo().value(QCA::XMPP), QStringLiteral("alice@qca.test"));
+    QVERIFY(!cert.subjectAltNameDer().isEmpty());
+    QCOMPARE(cert.subjectOtherNames().size(), 1);
+    QCOMPARE(cert.subjectOtherNames().first().oid, QStringLiteral("1.3.6.1.5.5.7.8.5"));
+    QCOMPARE(cert.subjectOtherNames().first().valueDer, QByteArray::fromHex("0c0e") + "alice@qca.test");
+    if (QCA::isSupported("cert", QStringLiteral("qca-ossl"))) {
+        const auto imported = QCA::Certificate::fromDER(cert.toDER(), nullptr, QStringLiteral("qca-ossl"));
+        QVERIFY(imported.subjectOtherNames() == cert.subjectOtherNames());
+        QCOMPARE(imported.subjectAltNameDer(), cert.subjectAltNameDer());
+    }
     QCA::CertificateCollection trust;
     trust.addCertificate(cert);
     QCOMPARE(cert.validate(trust, {}, QCA::UsageTLSServer), QCA::ValidityGood);

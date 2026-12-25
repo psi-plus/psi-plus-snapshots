@@ -9,6 +9,7 @@
 QCA3 retains QCA2's provider-based Qt/C++ API for cryptographic primitives, keys, certificates, secure memory, TLS, SASL and other security services. The following are extensions and improvements over the upstream QCA 2.x line:
 
 - **Secure peer-to-peer transport.** Working DTLS in the OpenSSL and Windows Schannel providers, including datagram boundaries and MTU handling, plus DTLS-SRTP (RFC 5764) profile negotiation and key export. These extensions provide the cryptographic transport foundation for WebRTC-style audio/video calls and SCTP data channels, including P2P file transfer.
+- **TLS service identity and protocol selection.** `Certificate::matchesServiceIdentity()` checks DNS, IP and optional service names in subjectAltName separately from chain validation. OpenSSL and WinCrypto expose RFC 4985 SRV names. On supported OpenSSL and Schannel builds, stream clients can call `TLS::setApplicationProtocols()` before connecting and read `negotiatedApplicationProtocol()` after the handshake. Check the setter's return value if ALPN is required. Providers without ALPN support return false. Rebuild TLS provider plugins with the updated `TLSContext` header.
 - **Modern authentication.** TLS channel binding (including TLS 1.3 exporter binding where supported) and SCRAM-SHA-1/256/384/512 with their channel-binding (+PLUS) variants through Cyrus SASL.
 - **Native Windows cryptography without OpenSSL.** The legacy CryptoAPI-based WinCrypto provider has been rewritten around CNG, Crypt32 and Schannel. It now supports a much wider range of operations, including AES-GCM, RSA, DSA, certificate validation, stream TLS and DTLS. Native-only builds can use Cyrus SASL without linking OpenSSL.
 - **Expanded cryptographic API.** SHA-3 and BLAKE2b hashing, Ed25519 key generation, signing, verification and PEM/DER key I/O in the OpenSSL provider. Qt 6 also gains a QByteArrayView hash-input overload.
@@ -20,6 +21,74 @@ QCA3 also provides provider-independent Argon2id password-based key derivation, 
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
 
+## TLS provider capabilities
+
+Query `TLS::supportsFeature(TLSFeature::…)` on the actual stream or datagram object.
+Check configuration results before connecting. Changes to the provider ABI require
+rebuilding all provider plugins together with QCA. The plugin interface ID
+is now `com.affinix.qca.Plugin/3.0` so older binaries are rejected before loading.
+
+| Operation | OpenSSL provider | Windows Schannel |
+| --- | --- | --- |
+| Server ALPN | Stream TLS with native ALPN selection | Unavailable |
+| Client and server OCSP stapling | Stream TLS with the native OCSP verification API | Unavailable |
+| Explicit protocol range | TLS 1.2–1.3 where available, DTLS 1.2 | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
+| Stream group selection | Native groups, including hybrid groups when available | System policy |
+| Negotiated group and peer handshake signature | Reported separately when supported by the SDK | Unavailable |
+| Explicit client session tickets | Stream TLS on builds with session duplication and resumability checks | OS-managed caching only |
+| Keying material exporter | TLS and DTLS | Native keying material attributes where available |
+
+Set `setServerApplicationProtocols()` before starting a server. Server order
+wins. Optional negotiation allows missing or disjoint client offers. Required
+negotiation rejects both. Check `negotiatedApplicationProtocol()` after success.
+
+OCSP stapling is off by default. Use `setOcspResponse()` on the server with
+a current DER response for its leaf. On the client, `setOcspPolicy(IfPresent)`
+permits a missing staple and `Required` rejects it. Both policies force a full
+handshake and reject invalid, stale, unknown or revoked responses. The OpenSSL
+provider uses the configured trust store, allows five minutes of clock skew
+and limits responses without nextUpdate to seven days. No responder is queried.
+Check `ocspStatus()` for diagnostics and authenticate the peer as usual.
+
+An empty group policy preserves backend defaults. The group list identifies
+implemented names, subject to protocol and security policy. Older backends
+expose a probed subset. A hybrid key exchange says nothing about the certificate
+signature. Missing handshake metadata is returned as an empty string.
+
+Set the protocol range before querying session resumption support. LibreSSL
+4.4.1 supports explicit reuse only with a TLS 1.2-only policy. Its TLS 1.3
+client always starts a fresh session. Leave the default range unchanged to
+keep TLS 1.3 available.
+
+For stream resumption, listen for `sessionTicketReceived()` even after the
+handshake. Keep only the latest opaque `session()` per authenticated service
+and account. Pass it to `setSession()` before reconnecting. The OpenSSL
+provider checks the service name, ALPN offer, configured groups and certificate
+chain against the current trust store. Client-certificate connections use a
+full handshake. Check `sessionResumed()` and authenticate the peer on every
+connection. No early data or persistent ticket storage is enabled.
+
+Use `exportKeyingMaterial()` after authenticating the peer with a distinct
+application label beginning with `EXPORTER-` and an output size of 1–4096 bytes.
+Use `channelBinding()` and `srtpKeyingMaterial()` for those specific protocols.
+A null context omits the TLS 1.2 context. Schannel cannot represent a distinct
+explicitly empty TLS 1.2 context and returns an empty result for that request.
+
+## Subject alternative names
+
+`subjectAltNameDer()` preserves the complete GeneralNames sequence, including
+directoryName, registeredID, x400Address and ediPartyName. `subjectOtherNames()`
+returns ordered OID and inner DER pairs, including duplicates. Both the OpenSSL
+and Windows certificate readers expose these values. OpenSSL also supports
+PKCS#10 requests and creation via `CertificateOptions::setOtherNames()`.
+Use `subjectInfo()` for the XMPP, SRVName and SmtpUTF8Mailbox text projections.
+
+Review all requested fields before signing. The existing OpenSSL `signRequest()`
+retains its previous XMPP and SRVName behavior and omits opaque names and
+SmtpUTF8Mailbox. Use `signRequestWithOtherNames()` to replace all requested
+otherNames with an explicitly approved list. This leaves other SAN types,
+constraints and policies subject to the existing issuance rules.
+
 ## Platforms — one Qt crypto API, from desktop to mobile
 
 QCA3 brings a common C++ cryptographic API to a broad range of operating systems, with native cryptographic backends where available. Build from source or use the published packages and SDKs.
@@ -28,7 +97,7 @@ QCA3 brings a common C++ cryptographic API to a broad range of operating systems
 | --- | --- | --- |
 | Linux | x86-64, Qt 5 / Qt 6 | Source builds and CI, including `qca-ossl` with LibreSSL 4.4 on Qt 6; selected Debian and Ubuntu packages |
 | Windows | x86-64, Qt 5 / Qt 6 | SDKs and CI; native CNG, Crypt32 and Schannel providers, including OpenSSL-free configurations |
-| macOS | Intel and Apple Silicon, Qt 6 | SDKs for both architectures; Intel CI |
+| macOS | Intel and Apple Silicon, Qt 6 | Linux osxcross CI for both architectures, manual native tests |
 | Android | ARM64, x86 and x86-64, Qt 6 | SDKs; Android emulator testing and native platform cryptography |
 | FreeBSD 14.5 | x86-64, Qt 6 | Source builds and CTest in CI with OpenSSL |
 | OpenBSD 8.0 | x86-64, Qt 6 | Source builds and CTest in CI with base-system LibreSSL and packaged OpenSSL 3.5 |
@@ -106,7 +175,7 @@ Download source archives and platform SDKs from [GitHub Releases](https://github
 
 Starting with 3.5.3, the Windows Qt 5 SDK archive is named `qca3-qt5-windows-msvc142-x64.zip` and is built with the locked native MSVC v142 / Qt 5.15.19 SDK. It is not ABI-compatible with the earlier MinGW archive. Use a matching MSVC Qt 5 toolchain; the Windows 7 API baseline is compile-tested, not a runtime certification.
 
-For macOS CI and SDK packaging, the locked shared OpenSSL bundles are published separately under the `deps-openssl-<version>-<revision>` prerelease tag (one archive and SHA-256 checksum per target architecture). They contain headers, `libcrypto.3.dylib`, `libssl.3.dylib`, the CLI and license, audited to the locked macOS deployment target. The legacy provider is built in. The QCA SDK includes both runtime libraries in `lib/`; its OpenSSL and Cyrus SASL plugins share them. Applications using QtNetwork can copy the same two dylibs into `Contents/Frameworks` to enable Qt's OpenSSL backend without Homebrew. Each architecture is published independently; the ARM64 bundle can be cross-compiled on an Intel runner, with native CLI/provider validation required by the installer. Cyrus SASL itself remains statically linked. Qt 6.12.1 binaries require macOS 14.4 or later. Previous static OpenSSL bundles remain available under their original revision.
+For macOS CI and SDK packaging, the locked shared OpenSSL bundles are published separately under the `deps-openssl-<version>-<revision>` prerelease tag (one archive and SHA-256 checksum per target architecture). They contain headers, `libcrypto.3.dylib`, `libssl.3.dylib`, the CLI and license, audited to the locked macOS deployment target. The legacy provider is built in. The QCA SDK includes both runtime libraries in `lib/`; its OpenSSL and Cyrus SASL plugins share them. Applications using QtNetwork can copy the same two dylibs into `Contents/Frameworks` to enable Qt's OpenSSL backend without Homebrew. Each architecture is published independently; Linux CI cross-builds both architectures with osxcross. The Native macOS runtime tests workflow runs the CLI, providers, arithmetic tests and relocated SDK consumers on Intel and Apple Silicon by manual dispatch. Cyrus SASL itself remains statically linked. Qt 6.12.1 binaries require macOS 14.4 or later. Previous static OpenSSL bundles remain available under their original revision.
 
 For example, with Qt 6, CMake, a C++ compiler and OpenSSL development files installed:
 

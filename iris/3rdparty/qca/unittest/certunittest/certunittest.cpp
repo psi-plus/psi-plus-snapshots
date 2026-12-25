@@ -820,13 +820,25 @@ void CertUnitTest::generatedSignatures()
     QCOMPARE(ca.subjectKeyId().size(), 20);
     const auto subjectKey = QCA::KeyGenerator().createRSA(2048, 65537, provider);
     QVERIFY(!subjectKey.isNull());
-    info.replace(QCA::CommonName, QStringLiteral("Signing regression leaf"));
+    info.replace(QCA::CommonName, QStringLiteral("cn.example.test"));
     info.insert(QCA::IPAddress, QStringLiteral("192.0.2.42"));
     info.insert(QCA::IPAddress, QStringLiteral("2001:db8::42"));
     info.insert(QCA::DNS, QStringLiteral("example.test"));
+    info.insert(QCA::DNS, QStringLiteral("*.wild.example.test"));
+    info.insert(QCA::DNS, QStringLiteral("p*.partial.example.test"));
+    info.insert(QCA::DNS, QStringLiteral("192.0.2.44"));
+    info.insert(QCA::SRVName, QStringLiteral("_imap.mail.example.test"));
     info.insert(QCA::XMPP, QStringLiteral("alice@example.test"));
     info.insert(QCA::XMPP, QStringLiteral("bob@example.test"));
+    const QString mailbox = QString::fromUtf8("jos\xc3\xa9@example.test");
+    info.insert(QCA::SmtpUTF8Mailbox, mailbox);
     options.setInfo(info);
+    const QString                          custom = QStringLiteral("1.3.6.1.4.1.55555.7");
+    const QList<QCA::CertificateOtherName> extra  = {
+        {custom, QByteArray::fromHex("040300ff01")},
+        {custom, QByteArray::fromHex("3003020101")},
+    };
+    options.setOtherNames(extra);
     options.setAsUser();
     const QCA::CertificateRequest request(options, subjectKey, provider);
     QVERIFY(!request.isNull());
@@ -843,13 +855,58 @@ void CertUnitTest::generatedSignatures()
         QVERIFY(xmpp.contains(QStringLiteral("bob@example.test")));
     };
     checkAddresses(request.subjectInfo());
+    const auto all = request.subjectOtherNames();
+    QCOMPARE(all.size(), 6);
+    QVERIFY(all.mid(4) == extra);
+    QCOMPARE(request.subjectInfo().value(QCA::SmtpUTF8Mailbox), mailbox);
+    QVERIFY(!request.subjectAltNameDer().isEmpty());
     const QCA::Certificate selfSigned(options, subjectKey, provider);
     QVERIFY(!selfSigned.isNull());
     checkAddresses(selfSigned.subjectInfo());
+    QCOMPARE(selfSigned.subjectAltNameDer(), request.subjectAltNameDer());
+    const auto roundTrip = QCA::Certificate::fromDER(selfSigned.toDER(), nullptr, provider);
+    QVERIFY(roundTrip.subjectOtherNames() == all);
+    if (QCA::isSupported("cert", QStringLiteral("qca-wincrypto"))) {
+        const auto native = QCA::Certificate::fromDER(selfSigned.toDER(), nullptr, QStringLiteral("qca-wincrypto"));
+        QVERIFY(native.subjectOtherNames() == all);
+        QCOMPARE(native.subjectAltNameDer(), request.subjectAltNameDer());
+        QCOMPARE(native.subjectInfo().value(QCA::SmtpUTF8Mailbox), mailbox);
+        QCOMPARE(native.toDER(), selfSigned.toDER());
+    }
+    QCOMPARE(roundTrip.subjectInfo().value(QCA::SmtpUTF8Mailbox), mailbox);
+    QVERIFY(selfSigned.matchesServiceIdentity(QStringLiteral("EXAMPLE.test")));
+    QVERIFY(selfSigned.matchesServiceIdentity(QStringLiteral("192.0.2.42")));
+    QVERIFY(selfSigned.matchesServiceIdentity(QStringLiteral("2001:db8::42")));
+    QVERIFY(selfSigned.matchesServiceIdentity(QStringLiteral("2001:db8:0:0:0:0:0:42")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(QStringLiteral("2001:db8:42")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(QStringLiteral("192.0.2.44")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(QStringLiteral("cn.example.test")));
+    QVERIFY(selfSigned.matchesServiceIdentity(QStringLiteral("a.wild.example.test")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(QStringLiteral("a.b.wild.example.test")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(QStringLiteral("px.partial.example.test")));
+    const QString mail = QStringLiteral("mail.example.test");
+    QVERIFY(selfSigned.matchesServiceIdentity(mail, QStringLiteral("_IMAP")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(mail, QStringLiteral("_smtp")));
+    QVERIFY(!selfSigned.matchesServiceIdentity(mail));
     QCA::ConvertResult result = QCA::ErrorDecode;
     const auto imported = QCA::CertificateRequest::fromDER(request.toDER(), &result, provider);
     QCOMPARE(result, QCA::ConvertGood);
     checkAddresses(imported.subjectInfo());
+    QVERIFY(imported.subjectOtherNames() == all);
+    QCOMPARE(imported.subjectAltNameDer(), request.subjectAltNameDer());
+    const QList<QCA::CertificateOtherName> invalidNames = {
+        {custom, QByteArray::fromHex("040201")},
+        {custom, QByteArray::fromHex("02010100")},
+        {QStringLiteral("not-an-oid"), QByteArray::fromHex("020101")},
+        {QStringLiteral("1.3.6.1.5.5.7.8.9"), QByteArray::fromHex("160161")},
+        {QStringLiteral("1.3.6.1.5.5.7.8.5"), QByteArray::fromHex("0c01ff")},
+    };
+    for (const auto &bad : invalidNames) {
+        auto invalid = options;
+        invalid.setOtherNames({bad});
+        QVERIFY(QCA::Certificate(invalid, subjectKey, provider).isNull());
+        QVERIFY(QCA::CertificateRequest(invalid, subjectKey, provider).isNull());
+    }
 
     auto invalidOptions = options;
     auto invalidInfo = info;
@@ -870,6 +927,16 @@ void CertUnitTest::generatedSignatures()
     QVERIFY(!signedCertificate.isNull());
     QVERIFY(signedCertificate.signatureAlgorithm() == QCA::EMSA3_SHA256);
     checkAddresses(signedCertificate.subjectInfo());
+    QCOMPARE(signedCertificate.subjectOtherNames().size(), 3);
+    QVERIFY(!signedCertificate.subjectInfo().contains(QCA::SmtpUTF8Mailbox));
+    const auto approved = authority.signRequestWithOtherNames(imported, now.addDays(1), extra);
+    QVERIFY(!approved.isNull());
+    QVERIFY(approved.subjectOtherNames() == extra);
+    QVERIFY(!approved.subjectInfo().contains(QCA::XMPP));
+    const auto filtered = authority.signRequestWithOtherNames(imported, now.addDays(1), {});
+    QVERIFY(!filtered.isNull());
+    QVERIFY(filtered.subjectOtherNames().isEmpty());
+    QVERIFY(filtered.subjectInfo().contains(QCA::DNS));
     QVERIFY(signedCertificate.matchesHostName(QStringLiteral("192.0.2.42")));
     QVERIFY(signedCertificate.matchesHostName(QStringLiteral("2001:db8::42")));
     QVERIFY(!signedCertificate.matchesHostName(QStringLiteral("0.0.0.0")));

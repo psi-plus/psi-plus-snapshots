@@ -93,6 +93,50 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
   " QCA_OSSL_HAS_ARGON2_API)
 
   set(CMAKE_REQUIRED_LIBRARIES ${qca_ossl_ssl} ${qca_ossl_crypto})
+  foreach(symbol IN ITEMS SSL_CTX_set1_groups_list SSL_CTX_get0_implemented_groups SSL_get0_group_name
+                          SSL_get_negotiated_group SSL_group_to_name SSL_get_peer_signature_type_nid
+                          SSL_get_peer_signature_nid SSL_SESSION_dup SSL_SESSION_is_resumable)
+    string(TOUPPER "${symbol}" feature)
+    check_cxx_symbol_exists(${symbol} "openssl/ssl.h" HAVE_${feature})
+    if(HAVE_${feature})
+      list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_${feature})
+    endif()
+  endforeach()
+  check_cxx_symbol_exists(SSL_set_alpn_protos "openssl/ssl.h" HAVE_OPENSSL_ALPN_SET)
+  check_cxx_symbol_exists(SSL_get0_alpn_selected "openssl/ssl.h" HAVE_OPENSSL_ALPN_GET)
+  if(HAVE_OPENSSL_ALPN_SET AND HAVE_OPENSSL_ALPN_GET)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_CLIENT_ALPN)
+  endif()
+
+  check_cxx_symbol_exists(SSL_CTX_set_alpn_select_cb "openssl/ssl.h" HAVE_OPENSSL_ALPN_SELECT)
+  check_cxx_symbol_exists(SSL_select_next_proto "openssl/ssl.h" HAVE_OPENSSL_SELECT_NEXT_PROTO)
+  if(HAVE_OPENSSL_ALPN_SELECT AND HAVE_OPENSSL_ALPN_GET AND HAVE_OPENSSL_SELECT_NEXT_PROTO)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_SERVER_ALPN)
+  endif()
+  check_cxx_source_compiles("
+    #include <openssl/ssl.h>
+    #include <openssl/ocsp.h>
+    int main() {
+      SSL *s = nullptr;
+      SSL_CTX *c = nullptr;
+      SSL_CTX_set_tlsext_status_cb(c, +[](SSL *, void *) -> int { return 0; });
+      SSL_CTX_set_tlsext_status_arg(c, s);
+      SSL_set_tlsext_status_type(s, TLSEXT_STATUSTYPE_ocsp);
+      unsigned char *p = nullptr;
+      SSL_get_tlsext_status_ocsp_resp(s, &p);
+      SSL_set_tlsext_status_ocsp_resp(s, p, 1);
+      OCSP_basic_verify(nullptr, SSL_get0_verified_chain(s), SSL_CTX_get_cert_store(c), 0);
+      OPENSSL_free(OPENSSL_memdup(p, 1));
+      OCSP_check_validity(nullptr, nullptr, 0, 0);
+      OCSP_id_get0_info(nullptr, nullptr, nullptr, nullptr, nullptr);
+      OCSP_SINGLERESP_get0_id(OCSP_resp_get0(nullptr, 0));
+      return 0;
+    }
+  " HAVE_OPENSSL_STAPLING)
+  if(HAVE_OPENSSL_STAPLING)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_STAPLING)
+  endif()
+
   check_cxx_symbol_exists(SSL_get_extms_support "openssl/ssl.h" HAVE_OPENSSL_EXTMS_SUPPORT)
   if(HAVE_OPENSSL_EXTMS_SUPPORT)
     list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_EXTMS_SUPPORT)
