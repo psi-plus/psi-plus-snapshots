@@ -16,6 +16,7 @@
 #include <QDateTime>
 #include <QFlags>
 #include <QHash>
+#include <QList>
 #include <QMap>
 #include <QString>
 
@@ -122,6 +123,21 @@ public:
     virtual bool removeDevice(const QString &jid, uint32_t deviceId)                    = 0;
     virtual bool removeDevices(const QString &jid)                                      = 0;
     virtual bool resetAll()                                                             = 0;
+};
+
+// Optional extension. Existing storage implementations keep their ABI and
+// synchronous per-device callbacks. Each update replaces one complete bucket.
+#define IRIS_OMEMO_BATCH_STORAGE 1
+class OmemoBatchStorage : public OmemoStorage {
+public:
+    struct Update {
+        QString  owner;
+        uint32_t id;
+        Device   device;
+    };
+
+    // Persist all updates atomically. Failure must leave every record unchanged.
+    virtual bool storeDevices(const QList<Update> &updates) = 0;
 };
 
 /** Volatile storage implementation suitable for tests and ephemeral clients. */

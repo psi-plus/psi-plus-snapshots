@@ -26,7 +26,9 @@
 #include <QDataStream>
 #include <QDateTime>
 #include <QDomDocument>
+#include <QElapsedTimer>
 #include <QHash>
+#include <QScopedValueRollback>
 #include <QIODevice>
 #include <QLoggingCategory>
 #include <QPointer>
@@ -56,6 +58,7 @@ extern "C" {
 namespace XMPP {
 namespace {
     Q_LOGGING_CATEGORY(signalLogCategory, "iris.omemo.signal")
+    Q_LOGGING_CATEGORY(omemoTiming, "iris.omemo.timing", QtWarningMsg)
 
     using JobError        = EncryptionJob::Error;
     using PepResult       = std::function<void(JobError, const QString &)>;
@@ -501,6 +504,7 @@ public:
         Private                       *owner    = nullptr;
         OmemoProtocol                  protocol = OmemoProtocol::Omemo2;
         signal_protocol_store_context *context  = nullptr;
+        QList<OmemoBatchStorage::Update> *pending = nullptr;
     };
 
     signal_context            *signalContext = nullptr;
@@ -588,7 +592,7 @@ public:
         return device.protocols.value(protocol);
     }
 
-    bool setDevice(const QString &owner, uint32_t id, const OmemoStorage::Device &device)
+    bool setDevice(const QString &owner, uint32_t id, const OmemoStorage::Device &device, bool notify = true)
     {
         auto bare = Jid(owner).bare();
         if (bare.isEmpty())
@@ -596,7 +600,8 @@ public:
         if (!storage->addDevice(bare, id, device))
             return false;
         data.devices[bare][id] = device;
-        emit q->deviceChanged(Jid(bare), id);
+        if (notify)
+            emit q->deviceChanged(Jid(bare), id);
         return true;
     }
 
@@ -942,9 +947,17 @@ public:
         const auto id       = static_cast<uint32_t>(address->device_id);
         auto       device   = d->data.devices.value(owner).value(id);
         auto       state    = device.protocols.value(protocol);
+        const bool wasEmpty = state.session.isEmpty();
         state.session       = bytes(record, recordLength);
         device.protocols.insert(protocol, state);
-        return d->setDevice(owner, id, device) ? SG_SUCCESS : SG_ERR_UNKNOWN;
+        if (auto *pending = signalStore(userData)->pending) {
+            if (wasEmpty || state.session.isEmpty())
+                return SG_ERR_UNKNOWN;
+            pending->append(OmemoBatchStorage::Update { owner, id, device });
+            return SG_SUCCESS;
+        }
+        const bool changed = wasEmpty != state.session.isEmpty();
+        return d->setDevice(owner, id, device, changed) ? SG_SUCCESS : SG_ERR_UNKNOWN;
     }
 
     static int containsSession(const signal_protocol_address *address, void *userData)
@@ -1101,7 +1114,9 @@ public:
             return d->setDevice(owner, id, device) ? SG_SUCCESS : SG_ERR_UNKNOWN;
         }
         const QByteArray incoming = bytes(keyData, keyLength);
-        if (!state.keyId.isEmpty() && state.keyId != incoming)
+        if (state.keyId == incoming)
+            return SG_SUCCESS;
+        if (!state.keyId.isEmpty())
             return SG_ERR_UNTRUSTED_IDENTITY;
         state.keyId = incoming;
         device.protocols.insert(protocol, state);
@@ -2042,8 +2057,9 @@ public:
     }
 
     int encryptKey(const QString &owner, uint32_t id, OmemoProtocol protocol, const QByteArray &keyMaterial,
-                   EncryptedKey *result, QString *error)
+                   EncryptedKey *result, QString *error, QList<OmemoBatchStorage::Update> *pending = nullptr)
     {
+        QScopedValueRollback<QList<OmemoBatchStorage::Update> *> scope(store(protocol).pending, pending);
         const auto      bare    = Jid(owner).bare();
         const auto      name    = bare.toUtf8();
         auto            address = signalAddress(name, id);
@@ -3683,11 +3699,17 @@ public:
                             }
                         }
 
+                        // selectTargets deduplicates addresses. Stage only the synchronous
+                        // ratchet advances, never device discovery or session creation.
+                        auto *batch = dynamic_cast<OmemoBatchStorage *>(d->storage);
+                        QList<OmemoBatchStorage::Update> updates;
+                        QElapsedTimer timer;
+                        timer.start();
                         QList<OmemoEncryption::Private::EncryptedKey> keys;
                         for (const auto &target : readyTargets) {
                             OmemoEncryption::Private::EncryptedKey encrypted;
                             const int code = d->encryptKey(target.first, target.second, protocol, keyMaterial,
-                                                           &encrypted, &cryptoError);
+                                                           &encrypted, &cryptoError, batch ? &updates : nullptr);
                             if (code != SG_SUCCESS) {
                                 EncryptionMetadata metadata;
                                 metadata.methodId = OmemoEncryption::methodId();
@@ -3697,6 +3719,21 @@ public:
                             }
                             keys.append(encrypted);
                         }
+
+                        const auto encryptMs = timer.restart();
+                        if (batch) {
+                            // Do not publish ciphertext or advance the in-memory sessions
+                            // until the complete set is durable. No UI metadata changed.
+                            if (updates.size() != keys.size() || !batch->storeDevices(updates)) {
+                                guardedJob->fail(EncryptionJob::Error::StorageError,
+                                                 QStringLiteral("Could not persist outgoing OMEMO sessions"));
+                                return;
+                            }
+                            for (const auto &update : std::as_const(updates))
+                                d->data.devices[update.owner][update.id] = update.device;
+                        }
+                        qCDebug(omemoTiming) << "devices" << keys.size() << "batched" << bool(batch)
+                                             << "wrapMs" << encryptMs << "commitMs" << timer.elapsed();
 
                         QDomDocument outputDocument;
                         auto outer = outputDocument.importNode(preparedOuter.documentElement(), true).toElement();
@@ -4040,6 +4077,7 @@ public:
 
         auto       device          = d->data.devices.value(sender.bare()).value(senderDevice);
         auto       state           = device.protocols.value(protocol);
+        const bool wasVerified = state.labelVerified;
         const bool firstForRatchet = !ratchetKey.isEmpty() && state.lastReceivedRatchetKey != ratchetKey;
         bool       deviceChanged   = false;
         if (firstForRatchet) {
@@ -4057,7 +4095,8 @@ public:
             deviceChanged = true;
         }
         if (deviceChanged) {
-            if (!d->setDevice(sender.bare(), senderDevice, device)) {
+            const bool labelChanged = state.labelVerified != wasVerified;
+            if (!d->setDevice(sender.bare(), senderDevice, device, labelChanged)) {
                 job->fail(EncryptionJob::Error::StorageError, QStringLiteral("Could not persist OMEMO device state"));
                 return job;
             }

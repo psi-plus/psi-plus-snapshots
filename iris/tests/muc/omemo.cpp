@@ -146,7 +146,12 @@ void exerciseMuc(Endpoint &alice, Endpoint &bob)
                   == QStringLiteral("Private MUC message"),
           "MUC identity, original addresses or decrypted body were not preserved");
 
+    int deviceChanges = 0;
+    const auto connection = QObject::connect(alice.omemo, &OmemoEncryption::deviceChanged,
+                                             [&] { ++deviceChanges; });
     auto wrongRoomDoc = encryptMessage();
+    QObject::disconnect(connection);
+    check(deviceChanges == 0, "Advancing an established sending session invalidated device UI state");
     auto wrongRoom    = wrongRoomDoc.documentElement();
     wrongRoom.setAttribute(QStringLiteral("from"), QStringLiteral("other@conference.example.test/Alice"));
     auto *roomAttack = decrypt(wrongRoom, receive);
