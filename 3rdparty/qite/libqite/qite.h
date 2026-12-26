@@ -174,6 +174,9 @@ public:
     virtual void populatePlayerActions(const QUrl &, QWidget *) { }
     // Called only for an explicit user retry, never for background metadata loads.
     virtual void retry(const QUrl &) { }
+    // A host may need a fresh device or proxy after an idle transport expires.
+    // The player retains the seek position and reopens only on explicit Play.
+    virtual bool reopenOnResume(const QUrl &, QIODevice *, qint64 /*pausedMs*/) { return false; }
 };
 
 Q_DECLARE_METATYPE(QPointer<ITEMediaOpener>)

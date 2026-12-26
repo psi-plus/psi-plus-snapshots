@@ -512,6 +512,7 @@ ITEMediaOpener::CancelOpen FileSharingDeviceOpener::openAsync(QUrl url, QObject 
                     });
 #endif
                 }
+                guard->readers_.track(reader);
                 done(reader, url, {});
             }
         });
@@ -969,13 +970,6 @@ XMPP::Hash FileSharingDeviceOpener::urlToSourceId(const QUrl &url)
     return XMPP::Hash::from(sourceId);
 }
 
-FileSharingDeviceOpener::~FileSharingDeviceOpener()
-{
-    // Wake decoder reads before QObject::destroyed tears down the players.
-    for (auto reader : findChildren<FileReader *>())
-        reader->abort();
-}
-
 QIODevice *FileSharingDeviceOpener::open(QUrl &url)
 {
     const auto sourceId = urlToSourceId(url);
@@ -991,8 +985,10 @@ QIODevice *FileSharingDeviceOpener::open(QUrl &url)
     const bool complete = cached || !FileSharingChunkSource::localFile(item).isEmpty();
     if (complete || MediaPlaybackPolicy::deviceStreaming()) {
         if (auto reader = manager->reader(item, this)) {
-            if (reader->open())
+            if (reader->open()) {
+                readers_.track(reader);
                 return reader;
+            }
             reader->deleteLater();
             return nullptr;
         }
@@ -1037,6 +1033,25 @@ void FileSharingDeviceOpener::close(QIODevice *dev)
     abort(dev);
     dev->close();
     dev->deleteLater();
+}
+
+bool FileSharingDeviceOpener::reopenOnResume(const QUrl &url, QIODevice *device, qint64 pausedMs)
+{
+    // A failed reader cannot accept any more demand, even on a short pause.
+    if (auto reader = qobject_cast<FileReader *>(device))
+        if (reader->errorCode() != MediaChunkError::None)
+            return true;
+    if (pausedMs < FileSharingJingleSession::IdleBundleGraceMs)
+        return false;
+    auto item = acc->psi()->fileSharingManager()->item(urlToSourceId(url), acc);
+    if (!item || item->isCached() || !FileSharingChunkSource::localFile(item).isEmpty())
+        return false;
+    // Reopening the reader (or loopback URL) preserves the shared range
+    // cache while forcing fresh decoder demand after a Jingle idle timeout.
+    const auto sources = item->uris();
+    return std::any_of(sources.cbegin(), sources.cend(), [](const QString &source) {
+        return FileSourceSelector::type(source) == FileSourceSelector::Type::Jingle;
+    });
 }
 
 void FileSharingDeviceOpener::retry(const QUrl &url)

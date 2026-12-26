@@ -13,6 +13,7 @@
 #include <QAudioOutput>
 #endif
 #include <QCloseEvent>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMediaPlayer>
@@ -801,6 +802,7 @@ public:
         });
         connect(button, &QToolButton::clicked, this, [this] { toggle(); });
         auto seek = [this] {
+            resumePosition = 0;
             if (player && player->isSeekable())
                 player->setPosition(player->duration() * slider->value() / 10000);
         };
@@ -1113,6 +1115,10 @@ private:
             player->pause();
             return;
         }
+        if (playing)
+            pausedSince.invalidate();
+        else
+            pausedSince.start();
         updateState(playing);
     }
 
@@ -1120,6 +1126,7 @@ private:
     {
         if ((requiresOpener && !opener) || preparingInput)
             return;
+        bool paused = false;
         // An already-playing stream must pause without entering error recovery.
         // A video-decoder error may coexist with working audio playback.
         if (player) {
@@ -1132,17 +1139,21 @@ private:
                 pause();
                 return;
             }
-            if (playbackState == QMediaPlayer::PausedState) {
-                claimPlayback();
-                player->play();
-                return;
-            }
+            paused = playbackState == QMediaPlayer::PausedState;
         }
         claimPlayback();
         const bool retry = player
             && (inputFailed || player->error() != QMediaPlayer::NoError
                 || (mediaState && !mediaState->sourceError().isEmpty()));
-        if (player && (retry || (opener && player->mediaStatus() == QMediaPlayer::EndOfMedia))) {
+        const bool reopen = paused && opener && !retry
+            && opener->reopenOnResume(originalSource, stream, pausedSince.isValid() ? pausedSince.elapsed() : 0);
+        if (paused && !retry && !reopen) {
+            player->play();
+            return;
+        }
+        if (player && (retry || reopen || (opener && player->mediaStatus() == QMediaPlayer::EndOfMedia))) {
+            if (paused && opener && player->position() > 0)
+                resumePosition = player->position();
             delete player;
             player = nullptr;
             stream = nullptr;
@@ -1193,6 +1204,13 @@ private:
                 }
             });
             connect(player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
+                // GStreamer can reset an early seek during preroll. Wait
+                // for the replacement decoder's clock, then consume the
+                // target before setPosition can reenter this callback.
+                if (resumePosition > 0 && position > 0 && player->isSeekable()) {
+                    player->setPosition(std::exchange(resumePosition, qint64(0)));
+                    return;
+                }
                 if (!slider->isSliderDown()) {
                     const QSignalBlocker blocker(slider);
                     slider->setValue(player->duration() > 0 ? int(position * 10000 / player->duration()) : 0);
@@ -1308,7 +1326,9 @@ private:
     QLabel                      *buffering;
     std::function<void()>        externalFullscreen;
     qint64                       initialPosition = 0;
+    qint64                       resumePosition  = 0;
     bool                         inputFailed     = false;
+    QElapsedTimer                pausedSince;
 
     void attachInput(QIODevice *input, const QUrl &resolved)
     {

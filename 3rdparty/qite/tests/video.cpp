@@ -8,6 +8,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QAction>
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHelpEvent>
 #include <QLabel>
@@ -1480,6 +1481,90 @@ private slots:
         edit.clear();
         QTRY_COMPARE(opener.closed, 1);
         QVERIFY(edit.findChildren<QMediaPlayer *>().isEmpty());
+    }
+
+    void resumeExpiredStream()
+    {
+        if (!qEnvironmentVariableIntValue("QITE_TEST_PLAYBACK"))
+            QSKIP("Enable QITE_TEST_PLAYBACK to test with a WebM/VP8 multimedia backend");
+        class Opener : public BufferOpener {
+        public:
+            bool expired = false;
+            int retries = 0;
+#if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
+            // Psi uses URL inputs with GStreamer and seekable devices with
+            // FFmpeg. Resolve the test URL locally instead of running a proxy.
+            QIODevice *open(QUrl &url) override
+            {
+                ++opens;
+                url = QUrl::fromLocalFile(QStringLiteral(QITE_TEST_VIDEO));
+                return nullptr;
+            }
+#endif
+            void abort(QIODevice *stream) override
+            {
+                QCOMPARE(stream, device.data());
+                ++aborts;
+            }
+            bool reopenOnResume(const QUrl &, QIODevice *stream, qint64) override
+            {
+                return expired && stream == device.data();
+            }
+            void retry(const QUrl &) override { ++retries; }
+        } opener;
+        TextEdit        edit;
+        InteractiveText text(&edit);
+        VideoController video(&text);
+        video.insert(QUrl(QStringLiteral("share:resource")), &opener);
+        edit.show();
+        QTRY_VERIFY(edit.findChild<QToolButton *>(QStringLiteral("qite-video-play")));
+        auto button = edit.findChild<QToolButton *>(QStringLiteral("qite-video-play"));
+        button->click();
+        QPointer<QMediaPlayer> first = edit.findChild<QMediaPlayer *>();
+        QVERIFY(first);
+        QTRY_VERIFY(first->isSeekable() && first->position() > 100);
+        button->click();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QTRY_COMPARE(first->playbackState(), QMediaPlayer::PausedState);
+#else
+        QTRY_COMPARE(first->state(), QMediaPlayer::PausedState);
+#endif
+        const auto position = first->position();
+        button->click();
+        QTRY_VERIFY(first && first->position() > position);
+        QCOMPARE(opener.opens, 1);
+        button->click();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QTRY_COMPARE(first->playbackState(), QMediaPlayer::PausedState);
+#else
+        QTRY_COMPARE(first->state(), QMediaPlayer::PausedState);
+#endif
+        first->setPosition(first->duration() / 2);
+        QTRY_VERIFY(qAbs(first->position() - first->duration() / 2) < 100);
+        const auto resumeAt = first->position();
+        opener.expired = true;
+        button->click();
+        QVERIFY(first.isNull());
+        QTRY_COMPARE(opener.opens, 2);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        QCOMPARE(opener.aborts, 1);
+        QCOMPARE(opener.closes, 1);
+#endif
+        QCOMPARE(opener.retries, 0);
+        auto second = edit.findChild<QMediaPlayer *>();
+        QVERIFY(second);
+        QTRY_VERIFY(second->isSeekable() && second->position() > 0);
+        // The backend can briefly report its preroll clock before the seek
+        // takes effect. Normal playback from zero must not pass this check.
+        QElapsedTimer elapsed;
+        elapsed.start();
+        QTRY_VERIFY(second->position() > resumeAt + 100);
+        const qint64 elapsedMs = elapsed.elapsed();
+        second->pause();
+        edit.clear();
+        QTRY_VERIFY(edit.findChildren<QMediaPlayer *>().isEmpty());
+        QVERIFY2(elapsedMs < resumeAt - 200,
+                 qPrintable(QStringLiteral("No seek to %1 ms, elapsed %2 ms").arg(resumeAt).arg(elapsedMs)));
     }
 
     void replayLooksUpCompletedLocalFile()
