@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QAbstractScrollArea>
 #include <QScrollBar>
+#include <QScreen>
 #include <QAction>
 #include <QContextMenuEvent>
 #include <QMenu>
@@ -56,7 +57,7 @@ public:
     QString           lastRestartUiStatus;
     qint64            deletionStarted = -1;
     qint64            restartOnlineSince = -1;
-    QPointer<QWidget> options, chat, rosterChat;
+    QPointer<QWidget> options, chat, rosterChat, fileRoom;
     explicit Driver(QObject *parent) : QObject(parent)
     {
         elapsed.start();
@@ -719,6 +720,10 @@ public:
             for (int row = 0; row < list->count(); ++row)
                 if (list->item(row)->data(Qt::UserRole).toString() == "chat")
                     list->setCurrentRow(row);
+        auto *minimize = options->findChild<QCheckBox *>("ck_minimizeOnClose");
+        if (!minimize || minimize->isChecked() || !minimize->isEnabled())
+            return false;
+        minimize->setChecked(true);
         for (auto *tabs : options->findChildren<QTabWidget *>())
             for (int index = 0; index < tabs->count(); ++index)
                 if (tabs->tabText(index) == "Input")
@@ -1231,6 +1236,7 @@ public:
                 }
                 rosterChat = chat;
                 chat = room;
+                fileRoom = room;
                 room->raise();
                 QApplication::setActiveWindow(room->window());
                 qInfo("UI-PROBE OMEMO ROOM READY");
@@ -1324,9 +1330,26 @@ public:
                 return;
             qInfo("UI-PROBE OMEMO PRIVATE RECEIVED");
             stage = 44;
+        } else if (stage == 44 && omemoBarrier("room-close")) {
+            if (!fileRoom) {
+                fail("Room disappeared before explicit close");
+                return;
+            }
+            stage = 50;
+            auto *window = fileRoom->window();
+            if (alice) {
+                if (!window->inherits("TabDlg")
+                    || !QMetaObject::invokeMethod(window, "tabCloseRequested", Qt::DirectConnection, Q_ARG(int, 0)))
+                    fail("Could not close the only MUC tab");
+            } else if (window != fileRoom.data() || !fileRoom->close()) {
+                fail("Could not close the standalone MUC window");
+            }
+        } else if (stage == 50 && !fileRoom) {
+            qInfo("UI-PROBE MUC CLOSED");
+            stage = 49;
         } else if (stage == 36 && omemoBarrier("file-rename")) {
             stage = 32;
-        } else if ((stage == 9 || stage == 23 || stage == 36 || stage == 37 || stage == 44) && omemoBarrier("finish")) {
+        } else if ((stage == 9 || stage == 23 || stage == 36 || stage == 37 || stage == 49) && omemoBarrier("finish")) {
             timer.stop();
             qInfo("UI-PROBE PASS: first-contact OMEMO");
             for (auto *widget : QApplication::topLevelWidgets())
@@ -1358,6 +1381,13 @@ public:
                 if (!widget->inherits("OptionsDlg"))
                     continue;
                 options = widget;
+                if (qEnvironmentVariableIsSet("PSI_UI_OVERSIZED_OPTIONS")) {
+                    const QRect area = options->screen()->availableGeometry();
+                    if (!area.contains(options->frameGeometry())) {
+                        fail("Restored Options frame exceeds the screen work area");
+                        return;
+                    }
+                }
                 if (qEnvironmentVariableIsSet("PSI_UI_OTR_TEST") && !checkedOtrSettings) {
                     if (!checkOtrSettings(widget))
                         return;
@@ -1627,6 +1657,14 @@ public:
                     fail("Escape did not cancel message selection or chat search");
                     return;
                 }
+                auto *window = chat->window();
+                if (!window->inherits("TabDlg") || window->close() || !window->isMinimized()
+                    || !chat || chat->window() != window) {
+                    fail("Closing the tabbed window did not minimize it with the chat intact");
+                    return;
+                }
+                window->showNormal();
+                qInfo("UI-PROBE TABS: window close preserved the active chat");
                 disable();
             }
         } else if (stage == 8) {
