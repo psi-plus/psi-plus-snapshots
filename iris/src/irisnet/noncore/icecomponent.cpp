@@ -21,6 +21,8 @@
 #include "iceagent.h"
 #include "icelocaltransport.h"
 #include "iceturntransport.h"
+#include "icetcptransport.h"
+#include "icetcpmapping.h"
 #include "objectsession.h"
 #include "udpportreserver.h"
 
@@ -101,6 +103,8 @@ public:
     QSharedPointer<IceTurnTransport>   tcpTurn;       // tcp relay candidate
     QList<Candidate>                   localCandidates;
     QHash<int, QSet<TransportAddress>> channelPeers;
+    int                                pendingMappings = 0;
+    bool                               tcpEnabled = false, mapTcpPorts = false;
     bool                               useLocal        = true; // use local host candidates
     bool                               useStunBind     = true;
     bool                               useStunRelayUdp = true;
@@ -143,6 +147,62 @@ public:
         return lt;
     }
 
+    void gatherTcp(const Ice176::LocalAddress &la, int index)
+    {
+        if (la.addr.isNull() || la.addr.isMulticast() || la.addr == QHostAddress::AnyIPv4
+            || la.addr == QHostAddress::AnyIPv6 || la.addr == QHostAddress::Any)
+            return;
+        for (bool passive : { false, true }) {
+            auto transport = QSharedPointer<IceTcpTransport>::create(la.addr, passive);
+            if (!transport->port())
+                continue;
+            auto info = CandidateInfo::Ptr::create();
+            info->componentId = id;
+            info->type = HostType;
+            info->addr = info->base = TransportAddress(la.addr, transport->port());
+            info->tcpType = passive ? QStringLiteral("passive") : QStringLiteral("active");
+            info->network = index;
+            // RFC 6544 section 4.2. Prefer direct UDP, then TCP, then relays.
+            const int preference = (passive ? 4 : 6) * 8192 + 8191 - index;
+            info->priority = calc_priority(la.isVpn ? 0 : 90, preference, id);
+            info->foundation = IceAgent::instance()->foundation(HostType, la.addr, {}, QAbstractSocket::TcpSocket);
+            storeLocalNotReduntantCandidate({ getId(), info, transport, 0 });
+            if (!passive || !mapTcpPorts || la.isVpn)
+                continue;
+            const auto gateway = IceTcpMapping::gatewayFor(la.addr);
+            if (gateway.isNull())
+                continue;
+            auto mapping = new IceTcpMapping(transport.data());
+            if (!mapping->start(info->addr, { gateway, 5351 })) {
+                delete mapping;
+                continue;
+            }
+            ++pendingMappings;
+            connect(transport.data(), &IceTcpTransport::listenerClosed, mapping, &IceTcpMapping::stop);
+            connect(mapping, &IceTcpMapping::finished, this,
+                    [this, info, gateway, weak = transport.toWeakRef()](const TransportAddress &external) {
+                        --pendingMappings;
+                        auto listener = weak.toStrongRef();
+                        if (!listener || stopping)
+                            return;
+                        if (external.isValid() && external != info->addr) {
+                            auto mapped = CandidateInfo::Ptr::create(*info);
+                            mapped->type = ServerReflexiveType;
+                            mapped->addr = external;
+                            mapped->related = info->addr;
+                            mapped->priority = calc_priority(85, 2 * 8192 + 8191 - info->network, id);
+                            mapped->foundation = IceAgent::instance()->foundation(
+                                ServerReflexiveType, info->addr.addr, gateway, QAbstractSocket::TcpSocket);
+                            ObjectSessionWatcher watch(&sess);
+                            storeLocalNotReduntantCandidate({ getId(), mapped, listener, 0 });
+                            if (!watch.isValid())
+                                return;
+                        }
+                        tryGatheringComplete();
+                    });
+        }
+    }
+
     void update(QList<QUdpSocket *> *socketList)
     {
         Q_ASSERT(!stopping);
@@ -167,6 +227,8 @@ public:
                 if (findLocalAddr(la.addr) != -1)
                     continue;
 
+                if (useLocal && tcpEnabled)
+                    gatherTcp(la, config.localAddrs.size());
                 QUdpSocket *qsock = nullptr;
                 if (useLocal && socketList) {
                     qsock = takeFromSocketList(socketList, la.addr, this);
@@ -267,7 +329,7 @@ public:
             tcpTurn->start(config.stunRelayTcpAddr);
 
             if (debugLevel >= DL_Info)
-                emit q->debugLine(QLatin1String("starting TURN transport with server ") + config.stunRelayTcpAddr
+                emit q->debugLine(QLatin1String("starting TURN over TCP with server ") + config.stunRelayTcpAddr
                                   + " for component " + QString::number(id));
         }
 
@@ -283,6 +345,9 @@ public:
         Q_ASSERT(!stopping);
 
         stopping = true;
+        for (const auto &candidate : std::as_const(localCandidates))
+            if (!candidate.info->tcpType.isEmpty())
+                candidate.iceTransport->stop();
 
         // nothing to stop?
         if (allStopped()) {
@@ -348,8 +413,9 @@ public:
         auto ci  = IceComponent::CandidateInfo::Ptr::create();
         ci->addr = addr;
         ci->addr.addr.setScopeId(QString());
+        ci->tcpType     = base->tcpType;
         ci->related     = base->addr;
-        ci->base        = base->addr;
+        ci->base        = base->base;
         ci->type        = IceComponent::PeerReflexiveType;
         ci->priority    = priority;
         ci->foundation  = IceAgent::instance()->foundation(IceComponent::PeerReflexiveType, ci->base.addr);
@@ -357,7 +423,7 @@ public:
         ci->network     = base->network;
 
         auto baseCand = std::find_if(localCandidates.begin(), localCandidates.end(), [&](auto const &c) {
-            return c.info->base == base->base && c.info->type == HostType;
+            return c.info->base == base->base && c.info->tcpType == base->tcpType && c.info->type == HostType;
         });
         Q_ASSERT(baseCand != localCandidates.end());
 
@@ -486,7 +552,7 @@ private:
         ObjectSessionWatcher watch(&sess);
         // RFC8445 5.1.3.  Eliminating Redundant Candidates
         auto it = std::find_if(localCandidates.begin(), localCandidates.end(), [&](const Candidate &cc) {
-            return cc.info->addr == c.info->addr && cc.info->base == c.info->base
+            return cc.info->tcpType == c.info->tcpType && cc.info->addr == c.info->addr && cc.info->base == c.info->base
                 && cc.info->priority >= c.info->priority;
         });
         if (it == localCandidates.end()) { // not reduntant
@@ -499,7 +565,7 @@ private:
 
     void tryStopped()
     {
-        if (allStopped())
+        if (stopping && allStopped())
             postStop();
     }
 
@@ -527,7 +593,7 @@ private:
 private slots:
     void tryGatheringComplete()
     {
-        if (gatheringComplete || (tcpTurn && !tcpTurn->isStarted()))
+        if (stopping || pendingMappings || gatheringComplete || (tcpTurn && !tcpTurn->isStarted()))
             return;
 
         auto checkFinished = [&](const LocalTransport *lt) {
@@ -770,7 +836,14 @@ private slots:
 
         tcpTurn->disconnect(this);
         tcpTurn.reset();
-        tryGatheringComplete();
+        // A TCP server can disconnect instead of acknowledging Refresh(0).
+        // The stream is already gone, so no stopped signal will follow.
+        if (stopping)
+            tryStopped();
+        else if (gatheringComplete)
+            emit q->tcpRelayLost();
+        else
+            tryGatheringComplete();
     }
 
     void tt_debugLine(const QString &line) { emit q->debugLine(line); }
@@ -816,6 +889,12 @@ void IceComponent::setStunRelayTcpService(const TransportAddress &addr, const QS
     d->pending.stunRelayTcpAddr = addr;
     d->pending.stunRelayTcpUser = user;
     d->pending.stunRelayTcpPass = pass;
+}
+
+void IceComponent::setTcpEnabled(bool enabled, bool mapPorts)
+{
+    d->tcpEnabled = enabled;
+    d->mapTcpPorts = mapPorts;
 }
 
 void IceComponent::setUseLocal(bool enabled) { d->useLocal = enabled; }

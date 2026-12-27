@@ -75,6 +75,7 @@ public:
         QHostAddress rem_addr;
         int          rem_port = -1;
         QString      type;
+        QString      tcpType; // RFC 6544 active or passive, empty for UDP
     };
 
     struct SelectedCandidate {
@@ -122,7 +123,9 @@ public:
         AggressiveNomination = 0x2, // all the candidates are nominated. so select by priority
         NotNominatedData     = 0x4, // RFC8445/ice2: data may use valid pairs before selection
         RTPOptimization      = 0x8, // Different formula for RTO, not used in RFC8445
-        GatheringComplete    = 0x10 // Looks MUST in XEP-0371 but missed in XEP-0176
+        GatheringComplete    = 0x10, // XEP-0371 end of candidates
+        Tcp                  = 0x20, // RFC 6544 active and passive candidates
+        TcpPortMapping       = 0x40, // request a temporary NAT-PMP mapping for passive TCP
     };
     Q_DECLARE_FLAGS(Features, Feature)
 

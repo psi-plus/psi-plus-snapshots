@@ -671,7 +671,7 @@
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0371.html"/>
         <xmpp:status>partial</xmpp:status>
         <xmpp:version>0.3.1</xmpp:version>
-        <xmpp:note xml:lang="en">ice:0 UDP ICE, trickle handling and DTLS/SCTP integration. ICE-TCP is not supported; peer-initiated established-session ICE restart handling is not established.</xmpp:note>
+        <xmpp:note xml:lang="en">ice:0 UDP and active/passive ICE-TCP, trickle handling and DTLS/SCTP integration. Simultaneous TCP open and peer-initiated established-session ICE restart remain out of scope.</xmpp:note>
       </xmpp:SupportedXep>
     </implements>
     <implements>

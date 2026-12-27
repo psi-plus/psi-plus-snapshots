@@ -50,8 +50,8 @@ int main(int argc, char **argv)
     // This deliberately tests ICE/prflx, NOT actual TURN permissions.
     QUdpSocket relayFront;
     QUdpSocket natBack;
-    check(relayFront.bind(QHostAddress::LocalHost), "Cannot bind simulated relay");
-    check(natBack.bind(QHostAddress::LocalHost), "Cannot bind simulated NAT mapping");
+    check(relayFront.bind(QHostAddress(QHostAddress::LocalHost), 0), "Cannot bind simulated relay");
+    check(natBack.bind(QHostAddress(QHostAddress::LocalHost), 0), "Cannot bind simulated NAT mapping");
 
     Ice176                            sender;
     Ice176                            receiver;

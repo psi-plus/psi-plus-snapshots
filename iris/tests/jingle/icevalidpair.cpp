@@ -28,7 +28,7 @@ static void runPair(bool usingProtocolSignalsIce2, bool omitRemoteCandidatesOnIn
     // trickle gathering even while a discovery transaction is still pending.
     QUdpSocket silentStun;
     if (unfinishedStunDiscovery) {
-        check(silentStun.bind(QHostAddress::LocalHost), "Cannot bind silent STUN endpoint");
+        check(silentStun.bind(QHostAddress(QHostAddress::LocalHost), 0), "Cannot bind silent STUN endpoint");
         first.setStunBindService(QHostAddress::LocalHost, silentStun.localPort());
     }
     int firstActivity  = 0;

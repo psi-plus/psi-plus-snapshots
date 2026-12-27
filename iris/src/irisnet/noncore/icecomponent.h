@@ -51,11 +51,12 @@ public:
         TransportAddress base;    // network interface address
         TransportAddress related; // not used in agent but usefule for diagnostics
 
+        QString tcpType;
         QString foundation;
         QString id;
 
         static Ptr  makeRemotePrflx(int componentId, const TransportAddress &fromAddr, quint32 priority);
-        inline bool operator==(const CandidateInfo &o) const { return addr == o.addr && componentId == o.componentId; }
+        inline bool operator==(const CandidateInfo &o) const { return addr == o.addr && componentId == o.componentId && tcpType == o.tcpType; }
         inline bool operator==(CandidateInfo::Ptr o) const { return *this == *o; }
     };
 
@@ -104,6 +105,7 @@ public:
 
     // these all start out enabled, but can be disabled for diagnostic
     //   purposes
+    void setTcpEnabled(bool enabled, bool mapPorts);
     void setUseLocal(bool enabled); // where to make local host candidates
     void setUseStunBind(bool enabled);
     void setUseStunRelayUdp(bool enabled);
@@ -141,6 +143,7 @@ signals:
 
     // no more candidates will be emitted unless network candidition changes
     void gatheringComplete();
+    void tcpRelayLost();
 
     void stopped();
 

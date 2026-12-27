@@ -128,6 +128,13 @@ target_link_libraries(jingle_iceprflxrelay_test PRIVATE irisnet iris Qt${QT_DEFA
     Qt${QT_DEFAULT_MAJOR_VERSION}::Network)
 add_test(NAME jingle_iceprflxrelay COMMAND jingle_iceprflxrelay_test)
 set_tests_properties(jingle_iceprflxrelay PROPERTIES TIMEOUT 12)
+add_executable(jingle_icetcp_test icetcp.cpp)
+target_include_directories(jingle_icetcp_test PRIVATE ../../src/irisnet/noncore)
+target_link_libraries(jingle_icetcp_test PRIVATE irisnet iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Network)
+add_test(NAME jingle_icetcp COMMAND jingle_icetcp_test)
+set_tests_properties(jingle_icetcp PROPERTIES TIMEOUT 45)
+
 add_executable(jingle_icerelayprivacy_test icerelayprivacy.cpp)
 target_include_directories(jingle_icerelayprivacy_test PRIVATE ../../src/irisnet/noncore)
 target_link_libraries(jingle_icerelayprivacy_test PRIVATE irisnet iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core

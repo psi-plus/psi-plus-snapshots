@@ -104,6 +104,10 @@ target_sources(irisnet PRIVATE
     noncore/icecomponent.cpp
     noncore/icelocaltransport.cpp
     noncore/iceturntransport.cpp
+    noncore/icetcpmapping.cpp
+    noncore/icetcpmapping.h
+    noncore/icetcptransport.cpp
+    noncore/icetcptransport.h
     noncore/processquit.cpp
     noncore/remotenameprovider.cpp
     noncore/stunallocate.cpp

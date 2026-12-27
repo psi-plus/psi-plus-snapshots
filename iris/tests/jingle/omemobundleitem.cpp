@@ -468,6 +468,31 @@ void exerciseNodeRepair(Endpoint &peer)
     onStanza = {};
 }
 
+void exerciseMissingLegacyBundle(Endpoint &peer)
+{
+    Endpoint sender(QStringLiteral("missing-legacy-bundle"));
+    check(wait(sender.omemo->setUp(), sender, peer)->success(), "Legacy lookup setup failed");
+    const auto id = peer.omemo->ownDeviceId();
+    const auto node = OmemoEncryption::legacyBundleNode(id);
+    bool requested = false;
+    replyOverride = [&](const QDomElement &iq, const Jid &) {
+        if (pepOperations({ iq }, QStringLiteral("items"), node).isEmpty())
+            return QDomElement();
+        requested = true;
+        auto result = error(iq, QStringLiteral("item-not-found"));
+        const auto err = result.firstChildElement(QStringLiteral("error"));
+        result.insertBefore(pepDocument.importNode(iq.firstChildElement(QStringLiteral("pubsub")), true), err);
+        auto detail = result.firstChildElement(QStringLiteral("error"));
+        detail.setAttribute(QStringLiteral("code"), QStringLiteral("404"));
+        return result;
+    };
+    auto *missing = wait(sender.omemo->refreshBundle(peer.jid, id, Legacy), sender, peer);
+    replyOverride = {};
+    check(requested && !missing->success(), "Legacy bundle 404 was ignored");
+    check(wait(sender.omemo->refreshBundle(peer.jid, id, Legacy), sender, peer)->success(),
+          "A missing Legacy bundle prevented a later successful lookup");
+}
+
 void exerciseLegacyDiscovery(Endpoint &peer)
 {
     Endpoint device(QStringLiteral("legacy-sender"));
@@ -831,6 +856,7 @@ int main(int argc, char **argv)
     if (legacyAvailable) {
         exerciseLists(alice, Legacy);
         exerciseNodeRepair(alice);
+        exerciseMissingLegacyBundle(alice);
         exerciseLegacyDiscovery(alice);
         exerciseUnansweredModernPublication(alice);
     }
