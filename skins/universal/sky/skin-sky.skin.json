@@ -1,0 +1,15 @@
+{
+    "files": [
+        {
+            "path": "sky.skn",
+            "sha256": "862c1cd3aeae261fef71624533ce2818095c26f4de86825d94e43af9fd15e7ee",
+            "size": 22272
+        },
+        {
+            "path": "sky.png",
+            "sha256": "5600e584141f1f3b5c7537738847f309796ad6142735fd64afd1dc10cde5d219",
+            "size": 230360
+        }
+    ],
+    "version": 1
+}

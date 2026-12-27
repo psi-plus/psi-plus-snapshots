@@ -1,9 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "anim.h"
+#include "qiteanimation.h"
+#include <QBuffer>
+#include <QImageReader>
 #include "widgets/EmojiSupport.h"
 #include "widgets/ReactionUsage.h"
 #include "widgets/iconselect.h"
 #include "iconset.h"
 #include <QAbstractButton>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSet>
 #include <QFont>
 #include <QKeyEvent>
 #include <QTextCharFormat>
@@ -46,6 +54,104 @@ class EmojiSupportTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void sharedIconClock()
+    {
+        QImage strip(32, 16, QImage::Format_RGB32);
+        strip.fill(Qt::green);
+        QBuffer encoded;
+        QVERIFY(encoded.open(QIODevice::WriteOnly));
+        QVERIFY(strip.save(&encoded, "PNG"));
+        auto &clock = ITEAnimationScheduler::instance();
+        const int baseline = clock.subscriptionCount();
+        {
+            PsiIcon first;
+            first.setAnim(Anim(encoded.data()));
+            QVERIFY(first.isAnimated());
+            PsiIcon &second = first; // Two views reference the same pack entry.
+            QCOMPARE(clock.subscriptionCount(), baseline);
+            first.activated(false);
+            second.activated(false);
+            QCOMPARE(clock.subscriptionCount(), baseline + 1);
+            QSignalSpy frames(&second, &PsiIcon::pixmapChanged);
+            first.stop();
+            QCOMPARE(clock.subscriptionCount(), baseline + 1);
+            QTRY_VERIFY(!frames.isEmpty());
+            QVERIFY(!first.anim()->paused());
+            second.stop();
+            QCOMPARE(clock.subscriptionCount(), baseline);
+            QCOMPARE(first.frameNumber(), 0);
+            Anim independent(encoded.data());
+            independent.unpause();
+            independent.restart();
+            QCOMPARE(clock.subscriptionCount(), baseline + 1);
+        }
+        QCOMPARE(clock.subscriptionCount(), baseline);
+    }
+
+    void lazyStripFrames()
+    {
+        QImage strip(64, 16, QImage::Format_RGB32);
+        const QColor colors[] = { Qt::red, Qt::blue, Qt::green, Qt::yellow };
+        for (int y = 0; y < strip.height(); ++y)
+            for (int x = 0; x < strip.width(); ++x)
+                strip.setPixelColor(x, y, colors[x / 16]);
+        QBuffer encoded;
+        QVERIFY(encoded.open(QIODevice::WriteOnly));
+        QVERIFY(strip.save(&encoded, "PNG"));
+        Anim original(encoded.data());
+        QCOMPARE(original.numFrames(), 4);
+        QCOMPARE(original.frameImage().size(), QSize(16, 16));
+        const auto &last = original.frame(3);
+        QCOMPARE(original.frame(1).image().pixelColor(0, 0), colors[1]);
+        QCOMPARE(last.image().pixelColor(0, 0), colors[3]);
+        QCOMPARE(original.frameNumber(), 0);
+        Anim copy(original);
+        copy.stripFirstFrame();
+        QCOMPARE(copy.numFrames(), 3);
+        QCOMPARE(copy.frameImage().pixelColor(0, 0), colors[1]);
+        QCOMPARE(original.numFrames(), 4);
+        QCOMPARE(original.frameImage().pixelColor(0, 0), colors[0]);
+        copy.unpause();
+        QTRY_COMPARE(copy.frameNumber(), 1);
+        copy.pause();
+        QCOMPARE(copy.frameImage().pixelColor(0, 0), colors[2]);
+        copy.unpause();
+        QTRY_COMPARE(copy.frameNumber(), 2);
+        QCOMPARE(copy.frameImage().pixelColor(0, 0), colors[3]);
+        copy.restart();
+        QCOMPARE(copy.frameNumber(), 0);
+        copy.stripFirstFrame();
+        copy.stripFirstFrame();
+        QCOMPARE(copy.numFrames(), 1);
+        QVERIFY(copy.paused());
+        QCOMPARE(copy.frameImage().pixelColor(0, 0), colors[3]);
+    }
+
+    void lazyGifPlayback()
+    {
+        if (!QImageReader::supportedImageFormats().contains("gif"))
+            QSKIP("GIF plugin unavailable");
+        // Same two-frame fixture as Qite's scheduler regression.
+        Anim gif(QByteArray::fromBase64(
+            "R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAHgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEeAAEALAAAAAAQABAAgQCAAAAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw=="));
+        QCOMPARE(gif.numFrames(), 2);
+        QCOMPARE(gif.frameImage().pixelColor(0, 0), QColor(Qt::red));
+        gif.unpause();
+        QTRY_COMPARE(gif.frameNumber(), 1);
+        gif.pause();
+        QVERIFY(gif.frameImage().pixelColor(0, 0).green() > 0);
+        QCOMPARE(gif.frame(0).image().pixelColor(0, 0), QColor(Qt::red));
+        gif.unpause();
+        QTRY_COMPARE(gif.frameNumber(), 0);
+        QTRY_COMPARE(gif.frameNumber(), 1);
+        gif.pause();
+        gif.restart();
+        QCOMPARE(gif.frameImage().pixelColor(0, 0), QColor(Qt::red));
+        gif.stripFirstFrame();
+        QCOMPARE(gif.numFrames(), 1);
+        QVERIFY(gif.frameImage().pixelColor(0, 0).green() > 0);
+    }
+
     void rankingCoolsAndAgesAndRoundTrips()
     {
         PsiEmoji::ReactionUsageModel usage(16);
@@ -96,17 +202,14 @@ private slots:
         QTRY_VERIFY(picker.isVisible());
         auto *ranked = picker.findChild<QWidget *>(QStringLiteral("recentSelect"));
         QVERIFY(ranked);
-        auto *button = ranked->findChild<QAbstractButton *>();
-        QVERIFY(button);
-        button->click();
+        QVERIFY(ranked->findChildren<QAbstractButton *>().isEmpty());
+        QTest::mouseClick(ranked, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
         QCOMPARE(reaction, emoji);
         QCOMPARE(composer.size(), 0);
         QVERIFY(!picker.isVisible());
         picker.popup(QPoint(50, 50));
         QTRY_VERIFY(picker.isVisible());
-        button = ranked->findChild<QAbstractButton *>();
-        QVERIFY(button);
-        button->click();
+        QTest::keyClick(ranked, Qt::Key_Return);
         QCOMPARE(composer.size(), 1);
         QCOMPARE(composer.first().first().toString(), emoji);
 
@@ -116,9 +219,158 @@ private slots:
         picker.close();
         picker.popup(QPoint(50, 50));
         QTRY_VERIFY(picker.isVisible());
-        ranked->findChild<QAbstractButton *>()->click();
+        QTest::mouseClick(ranked, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
         QCOMPARE(composer.size(), 2);
         QVERIFY(reaction.isEmpty());
+    }
+
+    void paintedGridFiltersPackWithoutChildButtons()
+    {
+        Iconset pack;
+        QPixmap pixmap(24, 24);
+        pixmap.fill(Qt::green);
+        for (int i = 0; i < 2000; ++i) {
+            PsiIcon icon;
+            icon.setName(QStringLiteral("test%1").arg(i));
+            icon.setText({ PsiIcon::IconText(QString(), QStringLiteral(":face%1:").arg(i)) });
+            icon.setImpix(Impix(pixmap));
+            pack.setIcon(icon.name(), icon);
+        }
+        IconSelectPopup picker;
+        picker.setIconset(pack);
+        picker.popup(QPoint(50, 50));
+        QTRY_VERIFY(picker.isVisible());
+        auto *grid = picker.findChild<QWidget *>(QStringLiteral("emotsSelect"));
+        auto *search = picker.findChild<QLineEdit *>();
+        QVERIFY(grid && search);
+        QVERIFY(grid->findChildren<QWidget *>().isEmpty());
+        const int height = grid->sizeHint().height();
+        QSignalSpy composer(&picker, &IconSelectPopup::textSelected);
+        search->setText(QStringLiteral("missing"));
+        QTest::mouseClick(grid, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        QCOMPARE(composer.size(), 0);
+        search->setText(QStringLiteral("FACE1999:"));
+        QVERIFY(grid->sizeHint().height() < height);
+        QVERIFY(grid->findChildren<QWidget *>().isEmpty());
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(composer.size(), 1);
+        QCOMPARE(composer.first().first().toString(), QStringLiteral(":face1999:"));
+    }
+
+    void visibleCopiesAnimateTogetherWithoutHover()
+    {
+        // Anim accepts a horizontal strip of square frames.
+        QImage strip(48, 24, QImage::Format_RGB32);
+        strip.fill(Qt::red);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 24; x < 48; ++x)
+                strip.setPixelColor(x, y, Qt::blue);
+        QBuffer buffer;
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(strip.save(&buffer, "PNG"));
+        PsiIcon icon;
+        const auto code = QString::fromUtf8("👍");
+        icon.setName(QStringLiteral("thumb"));
+        icon.setText({ PsiIcon::IconText(QString(), code) });
+        icon.setAnim(Anim(buffer.data()));
+        QVERIFY(icon.isAnimated());
+        Iconset pack;
+        pack.setIcon(icon.name(), icon);
+        const auto *shared = pack.icon(icon.name());
+        QVERIFY(shared && shared->anim());
+        IconSelectPopup picker;
+        picker.setIconset(pack);
+        picker.restoreRanking({}, { code });
+        picker.popup(QPoint(50, 50));
+        QTRY_VERIFY(picker.isVisible());
+        auto *grid = picker.findChild<QWidget *>(QStringLiteral("emotsSelect"));
+        auto *recent = picker.findChild<QWidget *>(QStringLiteral("recentSelect"));
+        auto *search = picker.findChild<QLineEdit *>();
+        QVERIFY(grid && recent && search);
+        QVERIFY(!shared->anim()->paused());
+        QTRY_COMPARE(shared->frameNumber(), 1);
+        QCOMPARE(grid->grab().toImage().pixelColor(8, 8), QColor(Qt::blue));
+        QCOMPARE(recent->grab().toImage().pixelColor(8, 8), QColor(Qt::blue));
+        search->setText(QStringLiteral("absent"));
+        // The same icon remains visible in the ranked section.
+        QVERIFY(!shared->anim()->paused());
+        picker.close();
+        QVERIFY(shared->anim()->paused());
+        QCOMPARE(shared->frameNumber(), 0);
+    }
+
+    void animateVisibleRowsAndKeepGridOutOfFramePaints()
+    {
+        QImage strip(48, 24, QImage::Format_RGB32);
+        strip.fill(Qt::cyan);
+        QBuffer buffer;
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(strip.save(&buffer, "PNG"));
+        Iconset pack;
+        for (int i = 0; i < 256; ++i) {
+            PsiIcon icon;
+            icon.setName(QStringLiteral("animated%1").arg(i));
+            icon.setAnim(Anim(buffer.data()));
+            pack.setIcon(icon.name(), icon);
+        }
+        IconSelectPopup picker;
+        picker.setIconset(pack);
+        picker.popup(QPoint(50, 50));
+        QTRY_VERIFY(picker.isVisible());
+        auto *grid = picker.findChild<QWidget *>(QStringLiteral("emotsSelect"));
+        QVERIFY(grid);
+        auto *layer = grid->findChild<QWidget *>(QStringLiteral("emojiAnimationLayer"));
+        QVERIFY(layer && layer->isVisible());
+        QVERIFY(layer->testAttribute(Qt::WA_OpaquePaintEvent));
+        QVERIFY(layer->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(grid->findChildren<QWidget *>().size(), 1);
+        const auto running = [&] {
+            QSet<const PsiIcon *> result;
+            for (const auto *icon : picker.iconset())
+                if (icon->anim() && !icon->anim()->paused())
+                    result.insert(icon);
+            return result;
+        };
+        auto *area = picker.findChild<QScrollArea *>();
+        auto *search = picker.findChild<QLineEdit *>();
+        QVERIFY(area && search);
+        auto *bar = area->verticalScrollBar();
+        QTRY_VERIFY(bar->maximum() > 0);
+        const auto initial = running();
+        QVERIFY(initial.size() > 1 && initial.size() < pack.count());
+        struct Counter final : QObject {
+            int paints = 0;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Paint)
+                    ++paints;
+                return false;
+            }
+        } gridCounter, layerCounter;
+        grid->installEventFilter(&gridCounter);
+        layer->installEventFilter(&layerCounter);
+        QTRY_VERIFY(layerCounter.paints >= 2);
+        gridCounter.paints = layerCounter.paints = 0;
+        QTRY_VERIFY(layerCounter.paints >= 3);
+        QCOMPARE(gridCounter.paints, 0);
+        QTest::keyClick(grid, Qt::Key_Right);
+        QVERIFY(running() == initial);
+        bar->setValue(bar->maximum());
+        const auto bottom = running();
+        QVERIFY(bottom.size() > 1 && bottom.size() < pack.count());
+        QVERIFY(!(initial - bottom).isEmpty());
+        QVERIFY(!(bottom - initial).isEmpty());
+        bar->setValue(0);
+        QVERIFY(running() == initial);
+        search->setText(QStringLiteral("animated255"));
+        QCOMPARE(running().size(), 1);
+        search->setText(QStringLiteral("not-in-pack"));
+        QVERIFY(running().isEmpty());
+        search->clear();
+        QTRY_VERIFY(running() == initial);
+        QCOMPARE(grid->findChildren<QWidget *>().size(), 1);
+        picker.close();
+        QVERIFY(running().isEmpty());
     }
 
     void classicSmileysConvertOnlyCompleteTokens()

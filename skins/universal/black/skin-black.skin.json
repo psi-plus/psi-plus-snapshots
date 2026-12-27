@@ -1,0 +1,15 @@
+{
+    "files": [
+        {
+            "path": "black.skn",
+            "sha256": "4640b032df399cf5fef87d15ac048fd543d83b70bd46798a475ce90f78672e9d",
+            "size": 24383
+        },
+        {
+            "path": "black.png",
+            "sha256": "1e089b2bfbeaeb71415797f9242e8e6e1e2dee50875b192f2643c79df3b9df32",
+            "size": 231927
+        }
+    ],
+    "version": 1
+}

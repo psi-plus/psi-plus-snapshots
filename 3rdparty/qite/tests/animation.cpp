@@ -8,6 +8,36 @@
 class AnimationTest final : public QObject {
     Q_OBJECT
 private slots:
+    void callerOwnedFrames()
+    {
+        auto &scheduler = ITEAnimationScheduler::instance();
+        QObject owner;
+        int calls = 0;
+        const auto id = scheduler.subscribeFrames(&owner, 10, [&] {
+            return ++calls == 2 ? -1 : 25;
+        });
+        QVERIFY(id);
+        QVERIFY(scheduler.pixmap(id).isNull());
+        QCOMPARE(scheduler.cachedPixmapCount(), 0);
+        QTRY_COMPARE(calls, 2);
+        QCOMPARE(scheduler.subscriptionCount(), 0);
+
+        auto *transient = new QObject;
+        int cancelled = 0;
+        const auto transientId = scheduler.subscribeFrames(transient, 20, [&] { return ++cancelled; });
+        QVERIFY(transientId);
+        delete transient;
+        QCOMPARE(scheduler.subscriptionCount(), 0);
+        ITEAnimationScheduler::Subscription self = 0;
+        self = scheduler.subscribeFrames(&owner, 20, [&] {
+            scheduler.unsubscribe(self);
+            return 20;
+        });
+        QVERIFY(self);
+        QTRY_COMPARE(scheduler.activeAnimationCount(), 0);
+        QCOMPARE(cancelled, 0);
+    }
+
     void independentDeadlines()
     {
         if (!QImageReader::supportedImageFormats().contains("gif"))

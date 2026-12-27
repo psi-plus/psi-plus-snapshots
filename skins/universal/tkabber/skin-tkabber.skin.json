@@ -1,0 +1,15 @@
+{
+    "files": [
+        {
+            "path": "tkabber.skn",
+            "sha256": "5ced997cece58f2dc50ae82de78cd9ee195317f82c3adfbdced78c871ada29bf",
+            "size": 13020
+        },
+        {
+            "path": "tkabber.png",
+            "sha256": "a77578635f5c0dfda7030a2fa2e25ac208bab01a8ae38199a8b6d30e1ff49930",
+            "size": 211768
+        }
+    ],
+    "version": 1
+}

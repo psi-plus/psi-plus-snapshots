@@ -1,4 +1,4 @@
-<skin version="0.3" author="tux-den" name="Native Mac (Top tabs)" path="/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac">
+<skin version="0.3" author="tux-den" name="Native Mac (Top tabs)" path="$PSI_SKIN_DIR$">
     <options>
         <options.ui.look.colors.chat.link-color type="QColor">#0000ff</options.ui.look.colors.chat.link-color>
         <options.ui.look.colors.chat.mailto-color type="QColor">#0000ff</options.ui.look.colors.chat.mailto-color>
@@ -48,7 +48,7 @@ TabDlg {
 /* ---------- HeaderFrame --------- */
 /* ------------------------ QFrame#headerFrame */
 QFrame#headerFrame {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #d0d0d0, stop: 0.5 #cacaca, stop: 1.0 #c2c2c2) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/logo_active.png) center center no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #d0d0d0, stop: 0.5 #cacaca, stop: 1.0 #c2c2c2) url("$PSI_SKIN_DIR$/images/logo_active.png") center center no-repeat;
     border-top: 2px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #d0d0d0, stop: 0.5 #d0d0d0, stop: 0.6 #e3e3e3, stop: 1.0 #e3e3e3);
     border-left: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
     border-right: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
@@ -58,7 +58,7 @@ QFrame#headerFrame {
 }
 
 QFrame:!active#headerFrame {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #ededed, stop: 0.5 #eaeaea, stop: 1.0 #e7e7e7) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/logo_no_active.png) center center no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #ededed, stop: 0.5 #eaeaea, stop: 1.0 #e7e7e7) url("$PSI_SKIN_DIR$/images/logo_no_active.png") center center no-repeat;
     border-top: 2px solid #f4f4f4;
     border-left: 2px solid #ececec;
     border-right: 2px solid #ececec;
@@ -71,7 +71,7 @@ QFrame:!active#headerFrame {
 
 /* ------------------------ QToolButton#hideButton */
 QToolButton#hideButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_hide.png) center center no-repeat;
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_hide.png") center center no-repeat;
     border-bottom: 0px solid #d0d0d0;
     icon-size: 0px;
     margin: 0px;
@@ -82,22 +82,22 @@ QToolButton#hideButton {
 }
 
 QToolButton:hover#hideButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_hide_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_hide_hover.png") center no-repeat argb(0,0,0,0);
 }
 
 QToolButton:hover#hideButton:!active {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_hide_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_hide_hover.png") center no-repeat argb(0,0,0,0);
 }
 
 QToolButton:pressed#hideButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_hide_pressed.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_hide_pressed.png") center no-repeat argb(0,0,0,0);
 }
 /* ------------------------ */
 
 
 /* ------------------------ QToolButton#maximizeButton */
 QToolButton#maximizeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_maximize.png) center center no-repeat;
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_maximize.png") center center no-repeat;
     icon-size: 0px;
     margin: 0px;
     margin-top: 0px;
@@ -106,22 +106,22 @@ QToolButton#maximizeButton {
 }
 
 QToolButton:hover#maximizeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_maximize_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_maximize_hover.png") center no-repeat argb(0,0,0,0);
 }
 
 QToolButton:!active:hover#maximizeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_maximize_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_maximize_hover.png") center no-repeat argb(0,0,0,0);
 }
 
 QToolButton:pressed#maximizeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_maximize_pressed.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_maximize_pressed.png") center no-repeat argb(0,0,0,0);
 }
 /* ------------------------ */
 
 
 /* ------------------------ QToolButton#closeButton */
 QToolButton#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_close.png) center center no-repeat;
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_close.png") center center no-repeat;
     icon-size: 0px;
     margin: 0px;
     margin-left: 2px;
@@ -131,25 +131,25 @@ QToolButton#closeButton {
 }
 
 QToolButton:hover#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_close_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_close_hover.png") center no-repeat argb(0,0,0,0);
     min-width: 14px;
     min-height: 15px;
 }
 
 QToolButton:!active:hover#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_close_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_close_hover.png") center no-repeat argb(0,0,0,0);
     min-width: 14px;
     min-height: 15px;
 }
 
 QToolButton:pressed#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_close_pressed.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_close_pressed.png") center no-repeat argb(0,0,0,0);
 }
 
 /* ------------------------ */
 
 QToolButton:!active#hideButton, QToolButton:!active#closeButton, QToolButton:!active#maximizeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/c_toolbutton/c_tb_all_no_active.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/c_toolbutton/c_tb_all_no_active.png") center no-repeat argb(0,0,0,0);
 }
 /* ------------------------ */
 /* End HeaderFrame--------- */
@@ -161,7 +161,7 @@ QToolButton:!active#hideButton, QToolButton:!active#closeButton, QToolButton:!ac
 /* ---------- TopFrame--------- */
 /* ------------------------ QFrame#topFrame */
 QFrame#topFrame {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/b_topframe.png) repeat-x #dddddd;
+    background: url("$PSI_SKIN_DIR$/images/b_topframe.png") repeat-x #dddddd;
     border-left: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
     border-right: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
     border-top: 0px solid #515151;
@@ -170,7 +170,7 @@ QFrame#topFrame {
 }
 
 QFrame:!active#topFrame {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/b_topframe_no_active.png) repeat-x #eeeeee;
+    background: url("$PSI_SKIN_DIR$/images/b_topframe_no_active.png") repeat-x #eeeeee;
     border-left: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
     border-right: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #b3b3b3, stop: 1.0 #bbbbbb);
     margin-left: -10px;
@@ -238,7 +238,7 @@ QComboBox {
 }
 
 QComboBox::drop-down {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c9c9c9, stop: 0.6 #909090, stop: 1.0 #818181) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/qcombobox.png) center center no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c9c9c9, stop: 0.6 #909090, stop: 1.0 #818181) url("$PSI_SKIN_DIR$/images/qcombobox.png") center center no-repeat;
     border: 1px solid #404040;
     border-left: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #2c2c2c, stop: 0.5 #222222, stop: 1.0 #2e2e2e);
     border-right: 1px solid qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #2c2c2c, stop: 0.5 #222222, stop: 1.0 #2e2e2e);
@@ -250,12 +250,12 @@ QComboBox::drop-down {
 }
 
 QComboBox::drop-down:pressed {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #949494, stop: 0.6 #616161, stop: 1.0 #4f4f4f) url(/Users/tuxden/Psi+/qcombobox.png) center center no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #949494, stop: 0.6 #616161, stop: 1.0 #4f4f4f) url("$PSI_SKIN_DIR$/images/qcombobox.png") center center no-repeat;
     border: 1px solid #666666;
 }
 
 QComboBox::drop-down:!active {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c9c9c9, stop: 0.6 #909090, stop: 1.0 #818181) url(/Users/tuxden/Psi+/qcombobox.png) center center no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c9c9c9, stop: 0.6 #909090, stop: 1.0 #818181) url("$PSI_SKIN_DIR$/images/qcombobox.png") center center no-repeat;
     border: 1px solid #666666;
 }
 
@@ -407,7 +407,7 @@ QFrame:!active#hsplitter {
 /* ---------- BottomFrame --------- */
 /* ------------------------ QFrame#bottomFrame */
 QFrame#bottomFrame {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cecece, stop: 0.7 #a7a7a7, stop: 1.0 #a7a7a7) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/res_active.png) no-repeat right bottom;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cecece, stop: 0.7 #a7a7a7, stop: 1.0 #a7a7a7) url("$PSI_SKIN_DIR$/images/res_active.png") no-repeat right bottom;
     border-radius: 5px;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
@@ -416,14 +416,14 @@ QFrame#bottomFrame {
 }
 
 QFrame:!active#bottomFrame {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cecece, stop: 0.1 #e5e5e5, stop: 0.5 #d8d8d8, stop: 1.0 #d8d8d8) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/res_no_active.png) no-repeat right bottom;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cecece, stop: 0.1 #e5e5e5, stop: 0.5 #d8d8d8, stop: 1.0 #d8d8d8) url("$PSI_SKIN_DIR$/images/res_no_active.png") no-repeat right bottom;
 }
 /* ------------------------ */
 
 
 /* ------------------------ TypeAheadFindBar>QLineEdit */
 TypeAheadFindBar>QLineEdit {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/find_user.png) no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url("$PSI_SKIN_DIR$/images/find_user.png") no-repeat;
     border: 1px solid #cccccc;
     border-top: 1px solid #5e5e5e;
     border-bottom: 1px solid #838383;
@@ -998,18 +998,18 @@ PsiFilteredContactListView {
 
 /* ------------------------ QStackedWidget>QWidget */
 QStackedWidget>QWidget {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/psi_filter_active.png) repeat-x;
+    background: url("$PSI_SKIN_DIR$/images/psi_filter_active.png") repeat-x;
 }
 
 QStackedWidget>QWidget:!active {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/psi_filter_no_active.png) repeat-x;
+    background: url("$PSI_SKIN_DIR$/images/psi_filter_no_active.png") repeat-x;
 }
 /* ------------------------ */
 
 
 /* ------------------------ QStackedWidget>QWidget>QLineEdit */
 QStackedWidget>QWidget>QLineEdit {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/find_user.png) no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url("$PSI_SKIN_DIR$/images/find_user.png") no-repeat;
     border: 1px solid #cccccc;
     border-top: 1px solid #5e5e5e;
     border-bottom: 1px solid #838383;
@@ -1025,7 +1025,7 @@ QStackedWidget>QWidget>QLineEdit {
 }
 
 QStackedWidget:hover:!active>QWidget>QLineEdit {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/find_user.png) no-repeat;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #c4c5c7, stop: 0.1 #dbdcdf, stop: 0.2 #e8e9ec, stop: 1.0 #fefefe) url("$PSI_SKIN_DIR$/images/find_user.png") no-repeat;
     border: 1px solid #cccccc;
     border-top: 1px solid #5e5e5e;
     border-bottom: 1px solid #838383;
@@ -1049,7 +1049,7 @@ QStackedWidget:hover:!active>QWidget>QLineEdit {
 /* ---------- QToolBar --------- */
 /* ------------------------ QToolBar */
 QToolBar {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cacaca, stop: 1.0 #a7a7a7) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/res_active.png) no-repeat right bottom;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #cacaca, stop: 1.0 #a7a7a7) url("$PSI_SKIN_DIR$/images/res_active.png") no-repeat right bottom;
     border: none;
     border-radius: 5px;
     border-top-left-radius: 0px;
@@ -1058,7 +1058,7 @@ QToolBar {
 }
 
 QToolBar:!active {
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #eaeaea, stop: 1.0 #d8d8d8) url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/images/res_no_active.png) no-repeat right bottom;
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #eaeaea, stop: 1.0 #d8d8d8) url("$PSI_SKIN_DIR$/images/res_no_active.png") no-repeat right bottom;
     border: none;
     border-radius: 5px;
     border-top-left-radius: 0px;
@@ -1176,32 +1176,32 @@ MLabel:!active {
         <options.ui.contactlist.show.self-contact type="bool">false</options.ui.contactlist.show.self-contact>
         <options.ui.notifications.passive-popups.css type="QString">
 QHBoxLayout#layout {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/g_tb_all.png) center center no-repeat argb(0,0,0,0);
+    background: argb(0,0,0,0);
 }
 
 QWidget#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/g_tb_all.png) center center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/g_toolbutton/g_tb_close.png") center center no-repeat argb(0,0,0,0);
     icon-size: 0px;
     min-width: 16px;
     min-height: 16px;
 }
 
 QToolButton:hover#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/g_tb_close_hover.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/g_toolbutton/g_tb_close_hover.png") center no-repeat argb(0,0,0,0);
     icon-size: 0px;
     min-width: 16px;
     min-height: 16px;
 }
 
 QToolButton:pressed#closeButton {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/g_tb_close_pressed.png) center no-repeat argb(0,0,0,0);
+    background: url("$PSI_SKIN_DIR$/images/g_toolbutton/g_tb_close_pressed.png") center no-repeat argb(0,0,0,0);
     icon-size: 0px;
     min-width: 16px;
     min-height: 16px;
 }
 
 QFrame#Frame {
-    background: url(/Applications/Psi+.app/Contents/Resources/skins/mac/native_mac/metal_active.png) repeat-x #a7a7a7;
+    background: #a7a7a7;
 }
 
 QLabel#lb_top1 {

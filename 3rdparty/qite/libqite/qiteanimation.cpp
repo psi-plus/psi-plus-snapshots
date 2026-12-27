@@ -23,6 +23,20 @@ SizeKey sizeKey(const QSize &size) { return {size.width(), size.height()}; }
 // delays from monopolizing the GUI thread.
 constexpr int MinimumDelayMs = 20;
 
+qint64 nextDeadline(qint64 previous, int duration, qint64 now)
+{
+    const int delay = qMax(MinimumDelayMs, duration);
+    const qint64 next = previous + delay;
+    return next > now ? next : now + delay;
+}
+
+struct FrameSource {
+    QPointer<QObject> owner;
+    std::shared_ptr<ITEAnimationScheduler::AdvanceFrame> advance;
+    QMetaObject::Connection destroyed;
+    qint64 deadline;
+};
+
 struct Animation {
     QString source;
     QByteArray format;
@@ -86,11 +100,9 @@ struct Animation {
         frame = nextFrame;
         for (auto &item : pixmaps)
             item.second.frame = scaled(item.first);
-        const int delay = qMax(MinimumDelayMs, reader->nextImageDelay());
         // Stay on the monotonic timeline in ordinary conditions. After a
         // long stall, don't execute a burst of obsolete frame decodes.
-        const qint64 next = deadline + delay;
-        deadline = next > now ? next : now + delay;
+        deadline = nextDeadline(deadline, reader->nextImageDelay(), now);
         return true;
     }
 };
@@ -123,6 +135,8 @@ public:
         for (const auto &item : animations)
             if (item.second.deadline >= 0)
                 next = qMin(next, item.second.deadline);
+        for (const auto &item : sources)
+            next = qMin(next, item.second.deadline);
         if (next == std::numeric_limits<qint64>::max()) {
             timer.stop();
             return;
@@ -140,6 +154,32 @@ public:
         for (const auto &item : animations)
             if (item.second.deadline >= 0 && item.second.deadline <= now)
                 due.push_back(item.first);
+
+        std::vector<Subscription> dueSources;
+        for (const auto &item : sources)
+            if (item.second.deadline <= now)
+                dueSources.push_back(item.first);
+
+        for (const auto id : dueSources) {
+            auto source = sources.find(id);
+            if (source == sources.end())
+                continue;
+            if (!source->second.owner) {
+                q->unsubscribe(id);
+                continue;
+            }
+            // A callback can synchronously replace itself, cancel a peer,
+            // or delete its owner. Do not retain references across the call.
+            const auto advance = source->second.advance;
+            const int duration = (*advance)();
+            source = sources.find(id);
+            if (source == sources.end())
+                continue;
+            if (duration < 0)
+                q->unsubscribe(id);
+            else
+                source->second.deadline = nextDeadline(source->second.deadline, duration, clock.elapsed());
+        }
 
         for (const auto &key : due) {
             // Copy identities, not iterators: visibility and frame callbacks
@@ -179,6 +219,7 @@ public:
     QTimer timer;
     std::map<QString, Animation> animations;
     std::map<Subscription, Listener> subscriptions;
+    std::map<Subscription, FrameSource> sources;
     Subscription nextId = 0;
     bool ticking = false;
 };
@@ -239,9 +280,30 @@ ITEAnimationScheduler::Subscription ITEAnimationScheduler::subscribe(
     return id;
 }
 
+ITEAnimationScheduler::Subscription ITEAnimationScheduler::subscribeFrames(
+    QObject *owner, int firstDelayMs, AdvanceFrame advance)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!owner || owner->thread() != thread() || !advance || firstDelayMs < 0)
+        return 0;
+    const Subscription id = ++d->nextId;
+    const auto destroyed = connect(owner, &QObject::destroyed, this, [this, id] { unsubscribe(id); });
+    d->sources.emplace(id, FrameSource{owner, std::make_shared<AdvanceFrame>(std::move(advance)), destroyed,
+                                       d->clock.elapsed() + qMax(MinimumDelayMs, firstDelayMs)});
+    d->arm();
+    return id;
+}
+
 void ITEAnimationScheduler::unsubscribe(Subscription id)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    const auto source = d->sources.find(id);
+    if (source != d->sources.end()) {
+        disconnect(source->second.destroyed);
+        d->sources.erase(source);
+        d->arm();
+        return;
+    }
     const auto found = d->subscriptions.find(id);
     if (found == d->subscriptions.end())
         return;
@@ -273,8 +335,8 @@ QPixmap ITEAnimationScheduler::pixmap(Subscription id) const
     return d->animations.at(it->second.key).pixmaps.at(it->second.size).frame;
 }
 
-int ITEAnimationScheduler::activeAnimationCount() const { return int(d->animations.size()); }
-int ITEAnimationScheduler::subscriptionCount() const { return int(d->subscriptions.size()); }
+int ITEAnimationScheduler::activeAnimationCount() const { return int(d->animations.size() + d->sources.size()); }
+int ITEAnimationScheduler::subscriptionCount() const { return int(d->subscriptions.size() + d->sources.size()); }
 int ITEAnimationScheduler::cachedPixmapCount() const
 {
     int count = 0;

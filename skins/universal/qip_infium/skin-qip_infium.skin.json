@@ -1,0 +1,15 @@
+{
+    "files": [
+        {
+            "path": "qip_infium.skn",
+            "sha256": "d8af88a2aacc075a5777d3824afba78531bf82b52d227a434f90a34f411bff35",
+            "size": 17644
+        },
+        {
+            "path": "qip_infium.png",
+            "sha256": "44dfa802ed38c4a661e43ffda51bb1042d90c935bbc5b4c3df6a7f11d34370a1",
+            "size": 256487
+        }
+    ],
+    "version": 1
+}

@@ -1,0 +1,20 @@
+{
+    "files": [
+        {
+            "path": "brushed_metal.skn",
+            "sha256": "69eb62fe689cfda91cd31b3c8fc641d5535d85ebb43c9103ecc1ec8c75c292c3",
+            "size": 19312
+        },
+        {
+            "path": "brushed_metal.png",
+            "sha256": "4eca2f38c63e53a7100d5ba7d53c2a0b6bfff7013ca8920d0eed77014eade8b1",
+            "size": 201993
+        },
+        {
+            "path": "images/brush.png",
+            "sha256": "ab9ade43ec075b2c1221ae82abdc0e54db10ab46d6abb0b38240ad998380ca72",
+            "size": 235
+        }
+    ],
+    "version": 1
+}

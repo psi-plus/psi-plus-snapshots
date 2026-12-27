@@ -1,0 +1,15 @@
+{
+    "files": [
+        {
+            "path": "breath_dark.skn",
+            "sha256": "e9b27ba7fed71748acf0ea9b36e406dac5c2ae7caed04eb8fb34724cf8ef60e6",
+            "size": 34760
+        },
+        {
+            "path": "breath_dark.png",
+            "sha256": "980a06aba816aac090a6e93c3794fffc13bcad1e3e4564ae24f764e809183d16",
+            "size": 145819
+        }
+    ],
+    "version": 1
+}

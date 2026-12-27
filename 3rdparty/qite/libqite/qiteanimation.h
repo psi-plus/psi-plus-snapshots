@@ -27,6 +27,12 @@ public:
     // subsequent notifications are delivered only for due frames.
     Subscription subscribe(const QString &source, const QByteArray &format, const QSize &size,
                            QObject *owner, FrameChanged changed, Visible visible = {});
+    // Drive frames owned by the caller on the same clock as decoded images.
+    // The callback advances one frame and returns its duration in milliseconds
+    // (negative to finish). It may unsubscribe or destroy its owner. No pixmap
+    // is stored for these subscriptions. All calls run on the GUI thread.
+    using AdvanceFrame = std::function<int()>;
+    Subscription subscribeFrames(QObject *owner, int firstDelayMs, AdvanceFrame advance);
     void unsubscribe(Subscription id);
     QPixmap pixmap(Subscription id) const;
 

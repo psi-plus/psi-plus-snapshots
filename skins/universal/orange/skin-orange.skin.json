@@ -1,0 +1,95 @@
+{
+    "files": [
+        {
+            "path": "orange.skn",
+            "sha256": "5ced28c1831dabdc43cff0a1a423dd2eebda518f959fd60878a1e76c35aeab91",
+            "size": 29842
+        },
+        {
+            "path": "orange.png",
+            "sha256": "7891b56a8e0d46696a9ef59b5bf47c1422af8600855e1dd6a6b0081ce1a58089",
+            "size": 251508
+        },
+        {
+            "path": "images/chat.png",
+            "sha256": "219303d3b8dfc7731faab6c0db73b50379d91c273ffb08d11559dcbb71205ec0",
+            "size": 9202
+        },
+        {
+            "path": "images/down.png",
+            "sha256": "9022fbc5b5c4e5446913053ba4891552408c56379b7ddf56ff7c858484680167",
+            "size": 344
+        },
+        {
+            "path": "images/down_pres.png",
+            "sha256": "25f4919d6426605ad42a056856e246df34640a8f670aeb711af81dac81542305",
+            "size": 332
+        },
+        {
+            "path": "images/left.png",
+            "sha256": "732ac2afe55e392301c93cb5c3e0273749dc053de8bca904c25f0ecc55be924c",
+            "size": 371
+        },
+        {
+            "path": "images/left_pres.png",
+            "sha256": "ed3bc0c5c5ba2f661857dc8bc5c8e4234858fc1a79ecce63a43bdc373a8bd201",
+            "size": 339
+        },
+        {
+            "path": "images/menu.png",
+            "sha256": "4fb2b9acd1647b9e8116a279796da33375e53b7e9d09af2c8914b1875347da8e",
+            "size": 7760
+        },
+        {
+            "path": "images/orange.png",
+            "sha256": "4ab9f049eb0fad392cb0b583522dcb22da13e389434533b2d4c8b81c0d2dda6d",
+            "size": 8994
+        },
+        {
+            "path": "images/psi.png",
+            "sha256": "2ff308aba2a1b66fe12273b883d26652406ec05050032e5dfcc668e336d017ee",
+            "size": 5659
+        },
+        {
+            "path": "images/right.png",
+            "sha256": "f4f63c9af7908da050021b1ca692744286d4d5bea122f1a80f4cc9b27015d871",
+            "size": 373
+        },
+        {
+            "path": "images/right_pres.png",
+            "sha256": "b94d13ec1bec2a31ef4335db89f6e73a4355cf853e4a03a0872972d6ab9011e5",
+            "size": 356
+        },
+        {
+            "path": "images/splitter_hor.png",
+            "sha256": "09b075c8e9ef3d64205b587778f526b6a88d3be4494a147dd7aa2fa8dcd4a6e8",
+            "size": 413
+        },
+        {
+            "path": "images/splitter_ver.png",
+            "sha256": "db47beabb3a02f7f0f06ae2d5847c0a503f420eb7b8856b129378ac0f90e85da",
+            "size": 419
+        },
+        {
+            "path": "images/tbar.png",
+            "sha256": "2c5fb3143d5e99e7e120f3004f7a05ac21bb705b9bead11ef14aa32f4d3fc23f",
+            "size": 7558
+        },
+        {
+            "path": "images/tooltip.png",
+            "sha256": "9b0cff314b19655e163ca0547970d98f8d72a3ad6eb4839e87447572aa476a1c",
+            "size": 6358
+        },
+        {
+            "path": "images/up.png",
+            "sha256": "3c1b48d28dfb150fb73e542356dc6092cdb0497e1e18b26fa8a5092dfccec139",
+            "size": 342
+        },
+        {
+            "path": "images/up_pres.png",
+            "sha256": "4da9214cfff96560272385c0034de39575e8499ccf733673b4e34cfa4f95628d",
+            "size": 329
+        }
+    ],
+    "version": 1
+}
