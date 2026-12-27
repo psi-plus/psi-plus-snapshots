@@ -308,6 +308,21 @@ jobs:
 
           ls -lh release-assets
 
+      - name: Assemble source archive including pinned submodule sources
+        if: steps.existing_release.outputs.exists != 'true' || inputs.rebuild_assets
+        shell: bash
+        env:
+          TAG: ${{ steps.release_tag.outputs.tag }}
+          SOURCE_SHA: ${{ steps.release_tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if git ls-tree "$SOURCE_SHA" -- 3rdparty/QNatPortMapper | grep -q '^160000'; then
+            git submodule update --init -- 3rdparty/QNatPortMapper
+            revision=$(git rev-parse "$SOURCE_SHA:3rdparty/QNatPortMapper")
+            git -C 3rdparty/QNatPortMapper cat-file -e "$revision^{commit}" || git -C 3rdparty/QNatPortMapper fetch origin "$revision"
+          fi
+          bash admin/source-archive.sh "$SOURCE_SHA" "${TAG#v}" release-assets
+
       - name: Replace existing release assets
         if: steps.existing_release.outputs.exists == 'true' && inputs.rebuild_assets
         shell: bash
@@ -316,7 +331,7 @@ jobs:
           TAG: ${{ steps.release_tag.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" release-assets/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" release-assets/*.zip release-assets/*.tar.xz --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Create GitHub release
         if: steps.existing_release.outputs.exists != 'true'
@@ -326,7 +341,7 @@ jobs:
           TAG: ${{ steps.release_tag.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" release-assets/*.zip \
+          gh release create "$TAG" release-assets/*.zip release-assets/*.tar.xz \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --generate-notes \

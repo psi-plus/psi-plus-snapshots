@@ -184,7 +184,7 @@ static void gather(bool expose, bool trickle, bool reject, bool tcp = false)
     QObject::connect(&ice, &Ice176::error, [&](Ice176::Error) { failed = true; });
     Ice176::Features features = trickle ? Ice176::Features(Ice176::Trickle) : Ice176::Features();
     if (tcp || !expose)
-        features |= Ice176::Tcp | Ice176::TcpPortMapping;
+        features |= Ice176::Tcp | Ice176::TcpPortMapping | Ice176::UdpPortMapping;
     ice.setLocalFeatures(features);
     TurnServer udp(false);
     const auto udpAddress = tcp ? udp.address() : server.address();

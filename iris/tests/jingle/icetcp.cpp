@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include <iris/ice176.h>
-#include "icetcpmapping.h"
+#include <QUdpSocket>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QThread>
@@ -24,51 +24,6 @@ static bool waitFor(const std::function<bool()> &done, int timeout = 7000)
         QThread::msleep(1);
     }
     return done();
-}
-
-static void mapping()
-{
-    const QHostAddress local(QHostAddress::LocalHost);
-    check(IceTcpMapping::gatewayFor(local).isNull(), "Loopback must not request router mappings");
-    QUdpSocket router;
-    check(router.bind(local, 0), "Cannot bind test gateway");
-    int requests = 0, releases = 0;
-    QObject::connect(&router, &QUdpSocket::readyRead, [&] {
-        while (router.hasPendingDatagrams()) {
-            QHostAddress ip;
-            quint16 port;
-            QByteArray packet(32, 0);
-            packet.resize(int(router.readDatagram(packet.data(), packet.size(), &ip, &port)));
-            QByteArray reply;
-            if (packet == QByteArray(2, 0))
-                reply = QByteArray::fromHex("0080000000000001cb00710a");
-            else {
-                check(packet.size() == 12 && packet.left(6) == QByteArray::fromHex("000200001234"),
-                      "Wrong NAT-PMP operation or private port");
-                if (packet.mid(6) == QByteArray(6, 0)) {
-                    ++releases;
-                    continue;
-                }
-                check(packet.mid(6) == QByteArray::fromHex(requests ? "abcd00000078" : "000000000078"),
-                      "Unexpected lease or renewal");
-                ++requests;
-                // An unrelated mapping response must not complete gathering.
-                router.writeDatagram(QByteArray::fromHex("00820000000000011235ffff00000002"), ip, port);
-                reply = QByteArray::fromHex("00820000000000011234abcd00000002");
-            }
-            router.writeDatagram(reply, ip, port);
-        }
-    });
-    int completed = 0;
-    IceTcpMapping lease;
-    QObject::connect(&lease, &IceTcpMapping::finished, [&](const TransportAddress &external) {
-        check(external == TransportAddress(QHostAddress("203.0.113.10"), 0xabcd), "Wrong mapped address");
-        ++completed;
-    });
-    check(lease.start({ local, 0x1234 }, { local, router.localPort() }), "Cannot start mapping");
-    check(waitFor([&] { return requests == 2 && completed == 1; }), "Lease acquisition or renewal failed");
-    lease.stop();
-    check(waitFor([&] { return releases == 1; }), "Lease not released");
 }
 
 enum class Udp { Omit, Reachable, Silent };
@@ -166,7 +121,6 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
-    mapping();
     exchange(true, 2);
     exchange(false, 1);
     exchange(true, 2, true);

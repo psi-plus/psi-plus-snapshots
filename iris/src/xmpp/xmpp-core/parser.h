@@ -24,6 +24,7 @@
 #include <QExplicitlySharedDataPointer>
 #include <QXmlStreamAttributes>
 
+#include <functional>
 #include <memory>
 
 namespace XMPP {
@@ -78,6 +79,11 @@ public:
     // Parse one complete XML document using the stream parser's DOM builder.
     // Returns a null document for malformed or restricted XML.
     static QDomDocument parseDocument(const QByteArray &xml);
+
+    // Visit direct children one at a time. Visitors must stage their
+    // results until the complete document has been accepted.
+    static bool visitDocumentChildren(const QByteArray &xml, const QString &root,
+                                      const std::function<void(const QDomElement &)> &visit);
 
     Parser();
     ~Parser();

@@ -403,6 +403,7 @@ public:
             if (stunRelayTcpAddr.isValid())
                 c.ic->setStunRelayTcpService(stunRelayTcpAddr, stunRelayTcpUser, stunRelayTcpPass);
 
+            c.ic->setUdpPortMappingEnabled(localFeatures.testFlag(UdpPortMapping));
             c.ic->setTcpEnabled(localFeatures.testFlag(Tcp), localFeatures.testFlag(TcpPortMapping));
             c.ic->setUseLocal(useLocal && allowIpExposure);
             c.ic->setUseStunBind(useStunBind && allowIpExposure);

@@ -17,6 +17,9 @@ class Selection(unittest.TestCase):
     def test_unrelated_changes_only_run_baseline(self):
         self.check(["README.md", "docs/xep-audit.md", "src/xmpp/xmpp-im/xmpp_vcard4.cpp"])
 
+    def test_mapper_routes_to_jingle(self):
+        self.check(["3rdparty/QNatPortMapper"], jingle=True)
+
     def test_extdisco_routes_to_jingle(self):
         self.check(["src/xmpp/xmpp-im/xmpp_externalservicediscovery.cpp"], jingle=True)
 

@@ -287,7 +287,7 @@ public:
         curElement.appendChild(node);
     }
 
-    void collectEvents()
+    void collectEvents(bool singleEvent = false)
     {
         auto tt = reader.readNext();
         while (tt != QXmlStreamReader::NoToken && tt != QXmlStreamReader::Invalid) {
@@ -311,6 +311,8 @@ public:
                 Q_ASSERT_X(tt != QXmlStreamReader::EntityReference, "xml parser",
                            qPrintable(QString("unexpected xml entity: %1").arg(reader.text())));
             }
+            if (singleEvent && !events.empty())
+                return;
             tt = reader.readNext();
         }
         if (tt == QXmlStreamReader::Invalid) {
@@ -355,6 +357,39 @@ QDomDocument Parser::parseDocument(const QByteArray &xml)
     // clone or import the tree. QDomDocument is explicitly shared.
     parser.doc.appendChild(parser.events.front().element());
     return parser.doc;
+}
+
+bool Parser::visitDocumentChildren(const QByteArray &xml, const QString &root,
+                                   const std::function<void(const QDomElement &)> &visit)
+{
+    Private parser;
+    parser.documentMode = true;
+    // Leave streamOpened false so the root supplies namespace bindings
+    // without becoming a DOM parent retaining all completed children.
+    parser.reader.addData(xml);
+    bool closed = false;
+    while (!parser.reader.atEnd()) {
+        parser.collectEvents(true);
+        if (parser.events.empty())
+            break;
+        const auto event = parser.events.front();
+        parser.events.pop();
+        switch (event.type()) {
+        case Event::DocumentOpen:
+            if (event.localName() != root)
+                return false;
+            break;
+        case Event::Element:
+            visit(event.element());
+            break;
+        case Event::DocumentClose:
+            closed = true;
+            break;
+        default:
+            return false;
+        }
+    }
+    return closed && parser.reader.tokenType() == QXmlStreamReader::EndDocument;
 }
 
 Parser::Parser() { reset(); }

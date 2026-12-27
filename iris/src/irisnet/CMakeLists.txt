@@ -6,6 +6,22 @@ list(APPEND CMAKE_MODULE_PATH
 )
 
 add_library(irisnet STATIC)
+# Embed the object files so static SDK consumers need no additional library.
+set(_mapper_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty/QNatPortMapper")
+option(IRIS_ENABLE_PORT_MAPPING "Enable optional router mappings" ON)
+if(IRIS_ENABLE_PORT_MAPPING)
+    if(NOT TARGET QNatPortMapper::QNatPortMapper AND EXISTS "${_mapper_dir}/CMakeLists.txt")
+        add_subdirectory("${_mapper_dir}" "${CMAKE_CURRENT_BINARY_DIR}/portmapper" EXCLUDE_FROM_ALL)
+    endif()
+    if(TARGET QNatPortMapper::QNatPortMapper)
+        target_sources(irisnet PRIVATE $<TARGET_OBJECTS:QNatPortMapper::QNatPortMapper>)
+        target_include_directories(irisnet PRIVATE
+            $<TARGET_PROPERTY:QNatPortMapper::QNatPortMapper,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_definitions(irisnet PRIVATE IRIS_PORT_MAPPING)
+    else()
+        message(WARNING "QNatPortMapper missing. Initialize submodules to enable optional port mapping.")
+    endif()
+endif()
 set_target_properties(irisnet PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES
@@ -54,6 +70,7 @@ set(IRISNET_NONCORE_HEADERS
     noncore/stunbinding.h
     noncore/stunmessage.h
     noncore/stuntransaction.h
+    noncore/portmapping.h
     noncore/tcpportreserver.h
     noncore/transportaddress.h
     noncore/turnclient.h
@@ -104,8 +121,6 @@ target_sources(irisnet PRIVATE
     noncore/icecomponent.cpp
     noncore/icelocaltransport.cpp
     noncore/iceturntransport.cpp
-    noncore/icetcpmapping.cpp
-    noncore/icetcpmapping.h
     noncore/icetcptransport.cpp
     noncore/icetcptransport.h
     noncore/processquit.cpp
@@ -115,6 +130,7 @@ target_sources(irisnet PRIVATE
     noncore/stuntransaction.cpp
     noncore/turnclient.cpp
     noncore/udpportreserver.cpp
+    noncore/portmapping.cpp
     noncore/tcpportreserver.cpp
     noncore/dtls.cpp
 

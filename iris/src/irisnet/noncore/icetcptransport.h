@@ -18,6 +18,7 @@ public:
     explicit IceTcpTransport(const QHostAddress &local, bool passive);
     ~IceTcpTransport() override;
     quint16 port() const;
+    QTcpServer *listener() const { return server_; }
     void selectPeer(const TransportAddress &peer);
     void stop() override;
     bool hasPendingDatagrams(int) const override { return !frames_.isEmpty(); }

@@ -233,3 +233,27 @@ For implementation details, see [OMEMO](docs/omemo.md) and
 ## What's up with the name 'Iris'?
 
 Iris is the Greek goddess of messaging and the rainbow. She works part-time delivering XML.
+
+### Optional port mapping
+
+Use a recursive checkout (`git submodule update --init`) or the release asset
+`iris-<version>.tar.xz` to include QNatPortMapper. The automatic GitHub
+source snapshots omit submodules. The build embeds the mapper objects into
+irisnet without downloading anything. A parent build may provide its own
+`QNatPortMapper::QNatPortMapper` object target. Use
+`-DIRIS_ENABLE_PORT_MAPPING=OFF` to omit it. Applications must explicitly
+opt in at runtime. See [XEP-0371](docs/xep-audit.md) for the ICE API.
+
+IrisNet exposes `XMPP::PortMapping::request()` for a listening QTcpServer or
+bound QUdpSocket on a specific interface. TCP users such as S5B can call
+`TcpPortServer::requestPortMapping()`. This does not advertise an address.
+Check for null, observe `changed()` and inspect `state()` immediately since
+another user of the socket may have already established the mapping.
+Only publish `externalAddress()` while active and subject to application policy.
+
+The socket owns one shared lease. Call `release()` to retire it for all users.
+UDP close and socket destruction trigger cleanup. TCP close without destruction
+is detected by polling once per second. Normal shutdown requests best-effort
+removal. If the process dies, renewal stops and a compliant gateway expires the
+mapping within 120 seconds of its last grant. No local process can enforce
+expiry on a gateway that ignores the lease.

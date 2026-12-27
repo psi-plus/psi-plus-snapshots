@@ -34,8 +34,14 @@ static bool pumpUntil(Endpoint &a, Endpoint &b, const std::function<bool()> &don
 {
     QElapsedTimer timer;
     timer.start();
-    while (!done() && timer.elapsed() < timeoutMs) {
+    while (timer.elapsed() < timeoutMs) {
+        // A replacement channel can still report the previous sync state
+        // until its ready callback runs. Keep waiting if draining queued
+        // events starts a new synchronization round.
+        const bool ready = done();
         pump(a, b);
+        if (ready && done())
+            return true;
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         QThread::msleep(2);
     }

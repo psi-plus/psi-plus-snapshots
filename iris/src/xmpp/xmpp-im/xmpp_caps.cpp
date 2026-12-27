@@ -125,32 +125,18 @@ void CapsRegistry::load()
         return;
     }
 
-    // Load settings
-    // Use the same namespace-aware DOM builder as XMPP. Qt 5's SAX
-    // QDom parser truncates supplementary numeric character references.
-    const auto doc = Parser::parseDocument(data);
-    if (doc.documentElement().isNull()) {
-        qWarning() << "CapsRegistry: Cannot parse input";
-        return;
-    }
-
-    QDomElement caps = doc.documentElement();
-    if (caps.tagName() != "capabilities") {
-        qWarning("caps.cpp: Invalid capabilities element");
-        return;
-    }
-
-    // keep unseen info for last 3 month. adjust if required
-    QDateTime validTime = QDateTime::currentDateTime().addMonths(-3);
-    for (auto i = caps.firstChildElement(); !i.isNull(); i = i.nextSiblingElement()) {
+    // Stage verified records so a malformed tail cannot partially update the registry.
+    auto pending = capsInfo_;
+    const auto validTime = QDateTime::currentDateTime().addMonths(-3);
+    const auto loadEntry = [&](const QDomElement &i) {
         if (i.tagName() == "info") {
             const auto node = i.attribute("node");
             const auto sep = node.lastIndexOf(QLatin1Char('#'));
             if (sep <= 0 || sep + 1 >= node.length())
-                continue;
+                return;
             const auto info = CapsInfo::fromXml(i);
             if (!info.isValid() || info.lastSeen() <= validTime)
-                continue;
+                return;
 
             const auto version = node.mid(sep + 1);
             const auto &algorithms = CapsSpec::cryptoMap();
@@ -163,15 +149,20 @@ void CapsRegistry::load()
                 if (info.disco().capsHash(algo.value()) != version)
                     continue;
                 const CapsSpec spec(node.left(sep), algo.value(), version);
-                const auto *existing = find(spec);
-                if (!existing || existing->lastSeen() < info.lastSeen())
-                    capsInfo_.insert(spec, info);
+                const auto existing = pending.constFind(spec);
+                if (existing == pending.cend() || existing->lastSeen() < info.lastSeen())
+                    pending.insert(spec, info);
                 break;
             }
         } else {
             qWarning("capsregistry.cpp: Unknown element");
         }
+    };
+    if (!Parser::visitDocumentChildren(data, QStringLiteral("capabilities"), loadEntry)) {
+        qWarning("CapsRegistry: Cannot parse input");
+        return;
     }
+    capsInfo_.swap(pending);
 }
 
 /**

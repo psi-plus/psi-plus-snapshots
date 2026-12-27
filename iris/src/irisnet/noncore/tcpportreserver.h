@@ -21,6 +21,7 @@
 #define TCPPORTRESERVER_H
 
 #include <iris/iris_export.h>
+#include <iris/irisnet/noncore/portmapping.h>
 
 #include <QObject>
 #include <QSharedPointer>
@@ -47,6 +48,8 @@ public:
     inline void            setPortInfo(const Port &port) { this->port = port; }
     inline QHostAddress    serverAddress() const { return serverSocket->serverAddress(); }
     inline quint16         serverPort() const { return serverSocket->serverPort(); }
+    // Explicit opt-in. Shared by all clients of this listener, including S5B.
+    PortMapping *requestPortMapping(const TransportAddress &gateway = {}) { return PortMapping::request(serverSocket, gateway); }
     inline const QString  &publishHost() const { return port.publishHost; }
     inline quint16         publishPort() const { return port.publishPort; }
     inline PortType        portType() const { return port.portType; }

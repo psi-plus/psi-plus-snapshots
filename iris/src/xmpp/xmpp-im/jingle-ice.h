@@ -149,7 +149,9 @@ namespace Jingle { namespace ICE {
         void setExternalAddress(const QString &host);
         void setSelfAddress(const QHostAddress &addr);
         void setAllowIpExposure(bool allow);
-        // Request temporary NAT-PMP mappings for passive ICE-TCP listeners (default off).
+        // Opt into temporary gateway mappings for UDP and passive TCP (default off).
+        void setPortMappingEnabled(bool enabled);
+        // Set the TCP policy independently without changing UDP mapping.
         void setTcpPortMappingEnabled(bool enabled);
         void setStunBindService(const QString &host, int port);
         void setStunRelayUdpService(const QString &host, int port, const QString &user, const QString &pass);

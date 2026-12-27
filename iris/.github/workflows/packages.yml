@@ -30,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.source_ref || github.ref }}
           fetch-depth: 0
 
@@ -91,6 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.source_sha }}
           fetch-depth: 0
 
@@ -132,6 +134,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git sudo build-essential gh python3 jq
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.source_sha }}
           fetch-depth: 0
 
@@ -173,6 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
@@ -238,6 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.source_sha }}
           fetch-depth: 0
 

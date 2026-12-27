@@ -105,6 +105,7 @@ public:
 
     // these all start out enabled, but can be disabled for diagnostic
     //   purposes
+    void setUdpPortMappingEnabled(bool enabled);
     void setTcpEnabled(bool enabled, bool mapPorts);
     void setUseLocal(bool enabled); // where to make local host candidates
     void setUseStunBind(bool enabled);

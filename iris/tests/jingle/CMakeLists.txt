@@ -457,3 +457,10 @@ add_executable(jingle_extdiscoaddress_test extdiscoaddress.cpp)
 target_link_libraries(jingle_extdiscoaddress_test PRIVATE iris Qt${QT_DEFAULT_MAJOR_VERSION}::Core
     Qt${QT_DEFAULT_MAJOR_VERSION}::Network Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
 add_test(NAME jingle_extdiscoaddress COMMAND jingle_extdiscoaddress_test)
+
+if(IRIS_ENABLE_PORT_MAPPING AND TARGET QNatPortMapper)
+    add_executable(jingle_portmapping_test portmapping.cpp)
+    target_link_libraries(jingle_portmapping_test PRIVATE irisnet iris Qt${QT_DEFAULT_MAJOR_VERSION}::Network)
+    add_test(NAME jingle_portmapping COMMAND jingle_portmapping_test)
+    set_tests_properties(jingle_portmapping PROPERTIES TIMEOUT 12)
+endif()

@@ -175,6 +175,11 @@ static void checkPersistentCaps()
           "Cache mixed verification algorithms for the same wire node");
     writer.save();
 
+    MemoryCapsRegistry malformed;
+    malformed.bytes = writer.bytes + QByteArrayLiteral("<extra/>");
+    malformed.load();
+    check(!malformed.isRegistered(spec), "Malformed cache tail committed a partial result");
+
     MemoryCapsRegistry reader;
     reader.bytes = writer.bytes;
     reader.load();
@@ -190,6 +195,23 @@ static void checkPersistentCaps()
     QDomDocument cache;
     check(XMLHelper::parseDocument(cache, writer.bytes), "Cannot parse serialized cache");
     auto entry = cache.documentElement().firstChildElement(QStringLiteral("info"));
+    QDomDocument many = cache.cloneNode(true).toDocument();
+    const auto first = many.documentElement().firstChildElement();
+    for (int n = 0; n < 256; ++n) {
+        auto copy = first.cloneNode(true).toElement();
+        copy.setAttribute(QStringLiteral("node"), QString::number(n) + QLatin1Char('#') + spec.version());
+        many.documentElement().appendChild(copy);
+    }
+    MemoryCapsRegistry batch;
+    batch.bytes = many.toByteArray();
+    batch.load();
+    check(batch.isRegistered(spec)
+              && batch.isRegistered(CapsSpec(QStringLiteral("255"), QCryptographicHash::Sha256, spec.version())),
+          "Streaming cache load lost first or last entry");
+    batch.bytes = writer.bytes.left(writer.bytes.lastIndexOf("</capabilities>"));
+    batch.load();
+    check(batch.isRegistered(spec), "Truncated input damaged the existing registry");
+
     entry.removeAttribute(QStringLiteral("hash"));
     const auto atime = entry.firstChildElement(QStringLiteral("atime"));
     const auto observed = QDateTime::currentDateTimeUtc().addMonths(-2).toString(Qt::ISODate);

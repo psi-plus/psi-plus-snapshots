@@ -28,6 +28,7 @@ PUBSUB = (
     "src/xmpp/xmpp-im/xmpp_serverinfomanager*",
 )
 JINGLE = (
+    "3rdparty/QNatPortMapper", "3rdparty/QNatPortMapper/*",
     "src/xmpp/xmpp-im/jingle*", "src/xmpp/xmpp-im/*stun*",
     "src/xmpp/xmpp-im/*turn*", "src/xmpp/xmpp-im/*ice*",
     "src/xmpp/xmpp-im/*s5b*", "src/xmpp/xmpp-im/*ibb*",

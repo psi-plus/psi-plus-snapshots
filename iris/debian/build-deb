@@ -16,6 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/source"
 git -C "$root" archive "$ref" -- . ':!debian' | tar -x -C "$work/source"
+(cd "$root" && bash admin/export-portmapper.sh "$ref" "$work/source")
 cp -a "$packaging" "$work/source/debian"
 # Binary SDKs retain the upstream version; source uploads use quilt revisions.
 printf 'iris (%s) unstable; urgency=medium\n\n  * Build Iris SDK.\n\n -- Iris maintainers <rion4ik@gmail.com>  %s\n' "$version" "$(date -R)" > "$work/source/debian/changelog"

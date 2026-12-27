@@ -125,7 +125,8 @@ public:
         RTPOptimization      = 0x8, // Different formula for RTO, not used in RFC8445
         GatheringComplete    = 0x10, // XEP-0371 end of candidates
         Tcp                  = 0x20, // RFC 6544 active and passive candidates
-        TcpPortMapping       = 0x40, // request a temporary NAT-PMP mapping for passive TCP
+        TcpPortMapping       = 0x40, // temporary mapping for passive TCP
+        UdpPortMapping       = 0x80, // temporary mapping for direct UDP
     };
     Q_DECLARE_FLAGS(Features, Feature)
 

@@ -312,6 +312,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
         int               basePort        = -1;
         bool              allowIpExposure = true;
         bool         tcpPortMapping  = false;
+        bool         udpPortMapping  = false;
         QHostAddress      selfAddr;
         TurnClient::Proxy stunProxy;
 
@@ -635,6 +636,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
         QHostAddress selfAddr;
         bool         allowIpExposure = true;
         bool         tcpPortMapping  = false;
+        bool         udpPortMapping  = false;
 
         QString stunBindHost;
         int     stunBindPort = 0;
@@ -955,6 +957,8 @@ namespace XMPP { namespace Jingle { namespace ICE {
             if (runtime->tcpPortMapping)
                 localFeatures |= Ice176::TcpPortMapping;
         }
+        if (runtime->allowIpExposure && runtime->udpPortMapping)
+            localFeatures |= Ice176::UdpPortMapping;
         ice->setLocalFeatures(localFeatures);
         runtime->applyRemoteCandidates();
         if (runtime->remoteGatheringComplete)
@@ -1412,6 +1416,7 @@ namespace XMPP { namespace Jingle { namespace ICE {
             runtime->basePort         = manager->basePort;
             runtime->allowIpExposure  = manager->allowIpExposure;
             runtime->tcpPortMapping   = manager->tcpPortMapping;
+            runtime->udpPortMapping   = manager->udpPortMapping;
             runtime->selfAddr         = manager->selfAddr;
             runtime->stunProxy        = manager->stunProxy;
             runtime->stunBindPort     = manager->stunBindPort;
@@ -2572,6 +2577,12 @@ namespace XMPP { namespace Jingle { namespace ICE {
     void Manager::setExternalAddress(const QString &host) { d->extHost = host; }
 
     void Manager::setSelfAddress(const QHostAddress &addr) { d->selfAddr = addr; }
+
+    void Manager::setPortMappingEnabled(bool enabled)
+    {
+        d->tcpPortMapping = enabled;
+        d->udpPortMapping = enabled;
+    }
 
     void Manager::setTcpPortMappingEnabled(bool enabled) { d->tcpPortMapping = enabled; }
 
