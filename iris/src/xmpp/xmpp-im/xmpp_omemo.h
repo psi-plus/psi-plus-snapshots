@@ -61,6 +61,9 @@ class IRIS_EXPORT OmemoEncryption final : public EncryptionMethod {
 public:
     explicit OmemoEncryption(Client *client, OmemoStorage *storage = nullptr,
                              EncryptionTrustStorage *trustStorage = nullptr, QObject *parent = nullptr);
+    /** Restrict publication and message processing to the requested locally available profiles. */
+    OmemoEncryption(Client *client, OmemoStorage *storage, EncryptionTrustStorage *trustStorage,
+                    OmemoProtocols profiles, QObject *parent);
     ~OmemoEncryption() override;
 
     static QString methodId();

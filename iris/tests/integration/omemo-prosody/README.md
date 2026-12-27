@@ -35,3 +35,11 @@ malformed stanzas.
 
 The server configuration intentionally permits unencrypted authentication
 on loopback and uses disposable credentials. Never deploy it elsewhere.
+
+The OMEMO 2 run also connects two Alice resources restricted to Legacy
+and OMEMO 2 respectively, alongside the existing dual-profile clients.
+Automatic direct text sends use one stanza and one ID. The test checks
+both encrypted blocks and their exact device sets, then verifies the
+plaintext after direct delivery, sent and received Carbons, and a note
+sent to Alice's own Legacy resource. Explicit profile requests keep
+using a single format.

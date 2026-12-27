@@ -973,8 +973,7 @@ int main(int argc, char **argv)
         }
     }
 
-    // A chat message goes with legacy OMEMO when a device of the recipient has no OMEMO 2 bundle but a legacy one,
-    // and every device OMEMO 2 would reach is reachable with legacy OMEMO too. Otherwise it stays OMEMO 2.
+    // A missing modern bundle on one device must not downgrade the others.
     if (alice.omemo->supportedProtocols().testFlag(OmemoProtocol::Legacy)) {
         Endpoint dave(QStringLiteral("dave"));
         Endpoint erin(QStringLiteral("erin"));
@@ -1018,9 +1017,13 @@ int main(int argc, char **argv)
                   "the encrypted file URL escaped into the outer stanza");
             check(job->stanza().firstChildElement(QStringLiteral("reference")).isNull(),
                   "the protected reference escaped into the outer stanza");
-            return job->stanza().firstChildElement(QStringLiteral("encrypted")).namespaceURI();
+            QStringList profiles;
+            for (auto block = job->stanza().firstChildElement(QStringLiteral("encrypted")); !block.isNull();
+                 block = block.nextSiblingElement(QStringLiteral("encrypted")))
+                profiles.append(block.namespaceURI());
+            return profiles;
         };
-        check(send(erinJid) == OmemoEncryption::namespaceUri(),
+        check(send(erinJid) == QStringList{OmemoEncryption::namespaceUri()},
               "a message to devices with OMEMO 2 bundles left OMEMO 2");
 
         // No cached PEP state or full-resource caps for this legacy-only recipient.
@@ -1029,7 +1032,7 @@ int main(int argc, char **argv)
         const auto frankJid = frank.jid.bare();
         pep[frankJid].remove(OmemoEncryption::devicesNode());
         pep[frankJid].remove(OmemoEncryption::bundlesNode());
-        check(send(frankJid) == legacyNs,
+        check(send(frankJid) == QStringList{legacyNs},
               "a cold bare-JID send did not fall back after an empty OMEMO 2 list");
 
         pep[erinJid][OmemoEncryption::devicesNode()][QStringLiteral("current")]
@@ -1042,8 +1045,8 @@ int main(int argc, char **argv)
         auto refresh       = wait(dave.omemo->refreshDevices(erin.jid, OmemoProtocol::Omemo2, false), dave, erin);
         auto refreshLegacy = wait(dave.omemo->refreshDevices(erin.jid, OmemoProtocol::Legacy, false), dave, erin);
         check(refresh->success() && refreshLegacy->success(), "erin's device lists were not read");
-        check(send(erinJid) == legacyNs,
-              "a message did not fall back to legacy OMEMO for a device without an OMEMO 2 bundle");
+        check(send(erinJid) == QStringList{OmemoEncryption::namespaceUri(), legacyNs},
+              "missing mixed coverage for a device without an OMEMO 2 bundle");
     }
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);

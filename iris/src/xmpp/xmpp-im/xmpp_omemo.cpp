@@ -370,6 +370,30 @@ namespace {
         return std::nullopt;
     }
 
+    QDomElement recipientKey(const EncryptedElement &block, const QString &owner, uint32_t device)
+    {
+        const auto ns = protocolNamespace(block.protocol);
+        const auto header = directChildNS(block.element, QStringLiteral("header"), ns);
+        const auto keyForDevice = [&](const QDomElement &parent) -> QDomElement {
+            for (const auto &key : directChildrenNS(parent, QStringLiteral("key"), ns)) {
+                uint32_t rid = 0;
+                if (parsePositiveInt32(key.attribute(QStringLiteral("rid")), &rid) && rid == device)
+                    return key;
+            }
+            return {};
+        };
+        if (block.protocol == OmemoProtocol::Legacy)
+            return keyForDevice(header);
+        for (const auto &keys : directChildrenNS(header, QStringLiteral("keys"), ns)) {
+            if (Jid(keys.attribute(QStringLiteral("jid"))).bare() == owner) {
+                auto key = keyForDevice(keys);
+                if (!key.isNull())
+                    return key;
+            }
+        }
+        return {};
+    }
+
     bool appendCiphertextElement(QDataStream &data, const QDomElement &element, int depth)
     {
         // encrypted/header/keys/key is the deepest OMEMO 2 path. Do not
@@ -3363,7 +3387,8 @@ public:
     }
 
     QList<QPair<QString, uint32_t>> selectTargets(const QDomElement &stanza, const EncryptionContext &context,
-                                                  OmemoProtocol protocol, QStringList *owners, QString *error) const
+                                                  OmemoProtocol protocol, QStringList *owners, QString *error,
+                                                  bool partial = false) const
     {
         QStringList logicalOwners;
         for (const auto &jid : context.recipients) {
@@ -3410,6 +3435,9 @@ public:
                     targets.append(target);
             }
         }
+
+        if (partial)
+            return targets; // Check coverage across both profiles after session setup.
 
         // It is valid to have no secondary device for our own account, but an
         // outgoing OMEMO stanza must cover at least one device of every remote
@@ -3468,18 +3496,170 @@ public:
             job->fail(EncryptionJob::Error::Unsupported, protocolError);
             return job;
         }
-        // A wire profile chosen explicitly (a reply, the caller's option) is kept.
-        const bool legacyFallback = !groupchat && *protocolValue == OmemoProtocol::Omemo2 && !context.replyTo
-            && !context.options.contains(QLatin1String(OmemoProtocolOption)) && !context.requireFullContent
-            && available.testFlag(OmemoProtocol::Legacy);
-        encryptWith(xml, *protocolValue, legacyFallback, context, job);
+        // Discovery for one online resource cannot describe its offline siblings.
+        // Only ordinary direct text has a representation in both wire formats.
+        const auto ready = method_->readyProtocols();
+        const bool mixed = !groupchat && localName(xml) == QLatin1String("message") && !context.replyTo
+            && !context.options.contains(QLatin1String(OmemoProtocolOption))
+            && !context.options.contains(QLatin1String(OmemoDevicesOption)) && !context.requireFullContent
+            && ready.testFlag(OmemoProtocol::Omemo2) && ready.testFlag(OmemoProtocol::Legacy)
+            && !xml.firstChildElement(QStringLiteral("body")).isNull();
+        encryptWith(xml, mixed ? OmemoProtocol::Omemo2 : *protocolValue, mixed, context, job);
         return job;
     }
 
-    // With @a legacyFallback an OMEMO 2 message is encrypted with legacy OMEMO instead when that reaches more of
-    // the recipients' devices: a server keeping one item per PEP node holds only the OMEMO 2 bundle published
-    // last by an account's devices, while legacy OMEMO keeps a node per device.
-    void encryptWith(const QDomElement &xml, OmemoProtocol protocol, bool legacyFallback,
+    using Targets = QList<QPair<QString, uint32_t>>;
+    using Prepared = std::function<void(const Targets &, const Targets &, const QStringList &)>;
+
+    // Finish discovery and trust checks for both device sets before wrapping
+    // any keys. Device IDs are scoped to one account, not to the whole chat.
+    void prepareRecipients(QPointer<EncryptionJob> job, const QDomDocument &input, const EncryptionContext &context,
+                           const QStringList &owners, OmemoProtocol protocol, bool mixed, Targets modern,
+                           const Prepared &done)
+    {
+        auto *d = method_->d.get();
+        d->ensureDeviceLists(owners, protocol, 0, [this, job, input, context, owners, protocol, mixed, modern, done](
+                                                      bool ok, const QString &error) {
+            if (!job)
+                return;
+            if (!ok) {
+                job->fail(JobError::NetworkError, error);
+                return;
+            }
+            auto *d = method_->d.get();
+            QStringList ignored;
+            QString reason;
+            auto targets = d->selectTargets(input.documentElement(), context, protocol, &ignored, &reason, mixed);
+            for (const auto &target : modern)
+                targets.removeAll(target);
+            if (!mixed && targets.isEmpty()) {
+                job->fail(JobError::NoRecipients, reason.isEmpty() ? QStringLiteral("No active OMEMO recipient devices")
+                                                                  : reason);
+                return;
+            }
+            d->ensureSessions(targets, protocol, 0, true,
+                [this, job, input, context, owners, protocol, mixed, modern, done](
+                    bool success, JobError code, const QString &error, const Targets &ready, const QStringList &skipped) {
+                    if (!job)
+                        return;
+                    if (!success) {
+                        EncryptionMetadata metadata;
+                        metadata.methodId = OmemoEncryption::methodId();
+                        metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
+                        job->fail(code, error, metadata);
+                        return;
+                    }
+                    if (mixed && protocol == OmemoProtocol::Omemo2) {
+                        prepareRecipients(job, input, context, owners, OmemoProtocol::Legacy, true, ready,
+                            [done, skipped](const Targets &first, const Targets &second, const QStringList &missing) {
+                                done(first, second, skipped + missing);
+                            });
+                    } else if (mixed) {
+                        done(modern, ready, skipped);
+                    } else {
+                        done(ready, {}, skipped);
+                    }
+                });
+        });
+    }
+
+    bool appendBlock(QDomDocument &outputDocument, OmemoProtocol protocol, const QByteArray &plaintext,
+                     bool legacyHasPayload, const Targets &readyTargets, QList<OmemoBatchStorage::Update> *updates,
+                     EncryptionMetadata &result, EncryptionJob *job)
+    {
+        auto *d = method_->d.get();
+        QByteArray keyMaterial;
+        QByteArray payload;
+        QByteArray legacyIv;
+        QString    cryptoError;
+        if (protocol == OmemoProtocol::Omemo2) {
+            if (!d->encryptPayload(plaintext, &keyMaterial, &payload, &cryptoError)) {
+                job->fail(EncryptionJob::Error::CryptoError, cryptoError);
+                return false;
+            }
+        } else {
+            keyMaterial = randomBytes(16);
+            legacyIv    = randomBytes(12);
+            if (keyMaterial.size() != 16 || legacyIv.size() != 12) {
+                job->fail(EncryptionJob::Error::CryptoError,
+                                 QStringLiteral("Could not generate legacy OMEMO payload material"));
+                return false;
+            }
+            if (legacyHasPayload) {
+                const auto encrypted = qcaAesGcm(true, keyMaterial, legacyIv, plaintext);
+                if (!encrypted || encrypted->tag.size() != 16) {
+                    job->fail(EncryptionJob::Error::CryptoError,
+                                     QStringLiteral("QCA AES-128-GCM encryption failed"));
+                    return false;
+                }
+                payload = encrypted->data;
+                keyMaterial += encrypted->tag;
+            }
+        }
+
+        QList<OmemoEncryption::Private::EncryptedKey> keys;
+        for (const auto &target : readyTargets) {
+            OmemoEncryption::Private::EncryptedKey encrypted;
+            const int code = d->encryptKey(target.first, target.second, protocol, keyMaterial,
+                                           &encrypted, &cryptoError, updates);
+            if (code != SG_SUCCESS) {
+                EncryptionMetadata metadata;
+                metadata.methodId = OmemoEncryption::methodId();
+                metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
+                job->fail(signalErrorToJob(code), cryptoError, metadata);
+                return false;
+            }
+            keys.append(encrypted);
+        }
+
+        const auto ns        = protocolNamespace(protocol);
+        auto       encrypted = outputDocument.createElementNS(ns, QStringLiteral("encrypted"));
+        auto       header    = outputDocument.createElementNS(ns, QStringLiteral("header"));
+        header.setAttribute(QStringLiteral("sid"), QString::number(d->data.ownDevice->id));
+
+        if (protocol == OmemoProtocol::Legacy) {
+            appendBase64(outputDocument, header, QStringLiteral("iv"), legacyIv, ns);
+            for (const auto &keyValue : keys) {
+                auto key = outputDocument.createElementNS(ns, QStringLiteral("key"));
+                key.setAttribute(QStringLiteral("rid"), QString::number(keyValue.deviceId));
+                if (keyValue.keyExchange)
+                    key.setAttribute(QStringLiteral("prekey"), QStringLiteral("true"));
+                key.appendChild(
+                    outputDocument.createTextNode(QString::fromLatin1(keyValue.data.toBase64())));
+                header.appendChild(key);
+            }
+        } else {
+            QMap<QString, QList<OmemoEncryption::Private::EncryptedKey>> byOwner;
+            for (const auto &key : keys)
+                byOwner[key.owner].append(key);
+            for (auto it = byOwner.cbegin(); it != byOwner.cend(); ++it) {
+                auto ownerKeys = outputDocument.createElementNS(ns, QStringLiteral("keys"));
+                ownerKeys.setAttribute(QStringLiteral("jid"), it.key());
+                for (const auto &keyValue : it.value()) {
+                    auto key = outputDocument.createElementNS(ns, QStringLiteral("key"));
+                    key.setAttribute(QStringLiteral("rid"), QString::number(keyValue.deviceId));
+                    if (keyValue.keyExchange)
+                        key.setAttribute(QStringLiteral("kex"), QStringLiteral("true"));
+                    key.appendChild(
+                        outputDocument.createTextNode(QString::fromLatin1(keyValue.data.toBase64())));
+                    ownerKeys.appendChild(key);
+                }
+                header.appendChild(ownerKeys);
+            }
+        }
+        encrypted.appendChild(header);
+        if (protocol == OmemoProtocol::Omemo2 || legacyHasPayload)
+            appendBase64(outputDocument, encrypted, QStringLiteral("payload"), payload, ns);
+
+        outputDocument.documentElement().appendChild(encrypted);
+        if (protocol == OmemoProtocol::Legacy && !legacyHasPayload) {
+            result.details.insert(QLatin1String(TransportKeyDetail), keyMaterial);
+            result.details.insert(QLatin1String(TransportIvDetail), legacyIv);
+        }
+        return true;
+    }
+
+    void encryptWith(const QDomElement &xml, OmemoProtocol protocol, bool mixed,
                      const EncryptionContext &context, EncryptionJob *job)
     {
         auto d = method_->d.get();
@@ -3543,292 +3723,146 @@ public:
         }
 
         QPointer<EncryptionJob> guardedJob(job);
-        d->ensureDeviceLists(
-            owners, protocol, 0,
-            [this, guardedJob, preparedOuter, plaintext, legacyHasPayload, context, owners, protocol, legacyFallback,
-             inputDocument, stanza](bool ok, const QString &error) {
-                if (!guardedJob)
-                    return;
-                auto d = method_->d.get();
-                if (!ok) {
-                    guardedJob->fail(EncryptionJob::Error::NetworkError, error);
+        prepareRecipients(guardedJob, inputDocument, context, owners, protocol, mixed, {},
+            [this, guardedJob, preparedOuter, plaintext, legacyHasPayload, owners, protocol, mixed, context,
+             inputDocument](const Targets &primary, const Targets &legacy, const QStringList &skippedTargets) {
+                auto *d = method_->d.get();
+                if (primary.isEmpty() && legacy.isEmpty()) {
+                    guardedJob->fail(JobError::NoRecipients, QStringLiteral("No active OMEMO recipient devices"));
                     return;
                 }
-                if (d->profileState(protocol) != OmemoEncryption::ProfileState::Ready) {
+                if (mixed && primary.isEmpty()) {
+                    // Keep legacy-only body fallback and its normal outer extensions.
+                    encryptWith(inputDocument.documentElement(), OmemoProtocol::Legacy, false, context, guardedJob);
+                    return;
+                }
+                if (d->profileState(protocol) != OmemoEncryption::ProfileState::Ready
+                    || (!legacy.isEmpty() && d->profileState(OmemoProtocol::Legacy) != OmemoEncryption::ProfileState::Ready)) {
                     guardedJob->fail(JobError::NoSession, QStringLiteral("The OMEMO wire profile is not ready"));
                     return;
                 }
-                // A successful empty modern device-list response (including item-not-found)
-                // is different from a network error or a list of distrusted devices.
-                // With no modern remote devices, an automatic private-message send may
-                // try the ready legacy profile. Never override explicit profile selection.
-                if (legacyFallback && d->profileState(OmemoProtocol::Legacy) == OmemoEncryption::ProfileState::Ready) {
-                    const auto ownBare = d->client->jid().bare();
-                    bool hasRemote = false;
-                    bool hasModern = false;
-                    for (const auto &owner : owners) {
-                        if (owner == ownBare)
-                            continue;
-                        hasRemote = true;
-                        hasModern |= d->knownProtocolsFor(owner).testFlag(OmemoProtocol::Omemo2);
-                    }
-                    if (hasRemote && !hasModern) {
-                        Q_UNUSED(inputDocument)
-                        encryptWith(stanza, OmemoProtocol::Legacy, false, context, guardedJob);
+                const auto readyTargets = primary + legacy;
+                const auto  ownBare = d->client->jid().bare();
+                QStringList omittedRecipients;
+                bool        remoteCovered = false;
+                for (const auto &owner : owners) {
+                    if (owner == ownBare)
+                        continue;
+                    const bool covered
+                        = std::any_of(readyTargets.cbegin(), readyTargets.cend(),
+                                      [&owner](const auto &target) { return target.first == owner; });
+                    if (covered) {
+                        remoteCovered = true;
+                    } else if (d->mayOmitRoomRecipient(preparedOuter.documentElement(), context, owner,
+                                                       protocol)) {
+                        omittedRecipients.append(owner);
+                    } else {
+                        guardedJob->fail(EncryptionJob::Error::NoRecipients,
+                                         QStringLiteral("No usable OMEMO bundle for %1").arg(owner));
                         return;
                     }
                 }
-
-                QStringList ignored;
-                QString     targetError;
-                const auto  targets
-                    = d->selectTargets(preparedOuter.documentElement(), context, protocol, &ignored, &targetError);
-                if (targets.isEmpty()) {
+                if (!omittedRecipients.isEmpty() && !remoteCovered) {
                     guardedJob->fail(EncryptionJob::Error::NoRecipients,
-                                     targetError.isEmpty() ? QStringLiteral("No active OMEMO recipient devices")
-                                                           : targetError);
+                                     QStringLiteral("No remote OMEMO recipient devices"));
                     return;
                 }
-                d->ensureSessions(
-                    targets, protocol, 0, true,
-                    [this, guardedJob, preparedOuter, plaintext, legacyHasPayload, owners, protocol, legacyFallback,
-                     targets, context, inputDocument,
-                     stanza](bool sessionsOk, EncryptionJob::Error sessionError, const QString &sessionErrorString,
-                             QList<QPair<QString, uint32_t>> readyTargets, const QStringList &skippedTargets) {
-                        if (!guardedJob)
-                            return;
-                        auto d = method_->d.get();
-                        if (!sessionsOk) {
-                            EncryptionMetadata metadata;
-                            metadata.methodId = OmemoEncryption::methodId();
-                            metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
-                            guardedJob->fail(sessionError, sessionErrorString, metadata);
-                            return;
-                        }
-                        if (d->profileState(protocol) != OmemoEncryption::ProfileState::Ready) {
-                            guardedJob->fail(JobError::NoSession,
-                                             QStringLiteral("The OMEMO wire profile is not ready"));
-                            return;
-                        }
+                // A device without a bundle cannot receive anything (a stale device id, or a bundle the
+                // server no longer holds): it is left out quietly. A broken bundle is worth a warning.
+                QStringList broken;
+                for (const auto &skipped : skippedTargets) {
+                    if (OmemoEncryption::Private::isMissingBundle(skipped))
+                        qInfo("OMEMO skipped a recipient device: %s", qUtf8Printable(skipped));
+                    else
+                        broken.append(skipped);
+                }
+                if (!broken.isEmpty()) {
+                    emit method_->warning(QStringLiteral("OMEMO skipped unusable recipient device(s): %1")
+                                              .arg(broken.join(QStringLiteral("; "))));
+                }
 
-                        if (legacyFallback && !skippedTargets.isEmpty()
-                            && d->profileState(OmemoProtocol::Legacy) == OmemoEncryption::ProfileState::Ready) {
-                            bool keepsReady = true, reachesSkipped = false;
-                            for (const auto &target : targets) {
-                                const bool legacy
-                                    = d->activeDevicesFor(target.first, OmemoProtocol::Legacy).contains(target);
-                                if (readyTargets.contains(target))
-                                    keepsReady = keepsReady && legacy;
-                                else
-                                    reachesSkipped = reachesSkipped || legacy;
-                            }
-                            if (keepsReady && reachesSkipped) {
-                                qInfo("OMEMO: device(s) without an OMEMO 2 bundle are reachable with legacy OMEMO; "
-                                      "encrypting with legacy OMEMO");
-                                Q_UNUSED(inputDocument) // keeps the stanza's document alive
-                                encryptWith(stanza, OmemoProtocol::Legacy, false, context, guardedJob);
-                                return;
-                            }
-                        }
+                // selectTargets deduplicates addresses. Stage only the synchronous
+                // ratchet advances, never device discovery or session creation.
+                auto *batch = dynamic_cast<OmemoBatchStorage *>(d->storage);
+                QList<OmemoBatchStorage::Update> updates;
+                QElapsedTimer timer;
+                timer.start();
+                QDomDocument outputDocument;
+                auto outer = outputDocument.importNode(preparedOuter.documentElement(), true).toElement();
+                outputDocument.appendChild(outer);
+                if (protocol == OmemoProtocol::Legacy && legacyHasPayload) {
+                    const auto body = outer.firstChildElement(QStringLiteral("body"));
+                    if (!body.isNull())
+                        outer.removeChild(body);
+                    const auto html = outer.firstChildElement(QStringLiteral("html"));
+                    if (!html.isNull())
+                        outer.removeChild(html);
+                }
 
-                        const auto  ownBare = d->client->jid().bare();
-                        QStringList omittedRecipients;
-                        bool        remoteCovered = false;
-                        for (const auto &owner : owners) {
-                            if (owner == ownBare)
-                                continue;
-                            const bool covered
-                                = std::any_of(readyTargets.cbegin(), readyTargets.cend(),
-                                              [&owner](const auto &target) { return target.first == owner; });
-                            if (covered) {
-                                remoteCovered = true;
-                            } else if (d->mayOmitRoomRecipient(preparedOuter.documentElement(), context, owner,
-                                                               protocol)) {
-                                omittedRecipients.append(owner);
-                            } else {
-                                guardedJob->fail(EncryptionJob::Error::NoRecipients,
-                                                 QStringLiteral("No usable OMEMO bundle for %1").arg(owner));
-                                return;
-                            }
-                        }
-                        if (!omittedRecipients.isEmpty() && !remoteCovered) {
-                            guardedJob->fail(EncryptionJob::Error::NoRecipients,
-                                             QStringLiteral("No remote OMEMO recipient devices"));
-                            return;
-                        }
-                        // A device without a bundle cannot receive anything (a stale device id, or a bundle the
-                        // server no longer holds): it is left out quietly. A broken bundle is worth a warning.
-                        QStringList broken;
-                        for (const auto &skipped : skippedTargets) {
-                            if (OmemoEncryption::Private::isMissingBundle(skipped))
-                                qInfo("OMEMO skipped a recipient device: %s", qUtf8Printable(skipped));
-                            else
-                                broken.append(skipped);
-                        }
-                        if (!broken.isEmpty()) {
-                            emit method_->warning(QStringLiteral("OMEMO skipped unusable recipient device(s): %1")
-                                                      .arg(broken.join(QStringLiteral("; "))));
-                        }
+                EncryptionMetadata metadata;
+                auto *pending = batch ? &updates : nullptr;
+                if (!appendBlock(outputDocument, protocol, plaintext, legacyHasPayload, primary, pending,
+                                 metadata, guardedJob))
+                    return;
+                if (!legacy.isEmpty()) {
+                    const auto body = inputDocument.documentElement().firstChildElement(QStringLiteral("body"));
+                    if (!appendBlock(outputDocument, OmemoProtocol::Legacy, body.text().toUtf8(), true,
+                                     legacy, pending, metadata, guardedJob))
+                        return;
+                }
 
-                        QByteArray keyMaterial;
-                        QByteArray payload;
-                        QByteArray legacyIv;
-                        QString    cryptoError;
-                        if (protocol == OmemoProtocol::Omemo2) {
-                            if (!d->encryptPayload(plaintext, &keyMaterial, &payload, &cryptoError)) {
-                                guardedJob->fail(EncryptionJob::Error::CryptoError, cryptoError);
-                                return;
-                            }
-                        } else {
-                            keyMaterial = randomBytes(16);
-                            legacyIv    = randomBytes(12);
-                            if (keyMaterial.size() != 16 || legacyIv.size() != 12) {
-                                guardedJob->fail(EncryptionJob::Error::CryptoError,
-                                                 QStringLiteral("Could not generate legacy OMEMO payload material"));
-                                return;
-                            }
-                            if (legacyHasPayload) {
-                                const auto encrypted = qcaAesGcm(true, keyMaterial, legacyIv, plaintext);
-                                if (!encrypted || encrypted->tag.size() != 16) {
-                                    guardedJob->fail(EncryptionJob::Error::CryptoError,
-                                                     QStringLiteral("QCA AES-128-GCM encryption failed"));
-                                    return;
-                                }
-                                payload = encrypted->data;
-                                keyMaterial += encrypted->tag;
-                            }
-                        }
+                const auto encryptMs = timer.restart();
+                if (batch) {
+                    // Do not publish ciphertext or advance the in-memory sessions
+                    // until the complete set is durable. No UI metadata changed.
+                    if (updates.size() != readyTargets.size() || !batch->storeDevices(updates)) {
+                        guardedJob->fail(EncryptionJob::Error::StorageError,
+                                         QStringLiteral("Could not persist outgoing OMEMO sessions"));
+                        return;
+                    }
+                    for (const auto &update : std::as_const(updates))
+                        d->data.devices[update.owner][update.id] = update.device;
+                }
+                qCDebug(omemoTiming) << "devices" << readyTargets.size() << "batched" << bool(batch)
+                                     << "wrapMs" << encryptMs << "commitMs" << timer.elapsed();
 
-                        // selectTargets deduplicates addresses. Stage only the synchronous
-                        // ratchet advances, never device discovery or session creation.
-                        auto *batch = dynamic_cast<OmemoBatchStorage *>(d->storage);
-                        QList<OmemoBatchStorage::Update> updates;
-                        QElapsedTimer timer;
-                        timer.start();
-                        QList<OmemoEncryption::Private::EncryptedKey> keys;
-                        for (const auto &target : readyTargets) {
-                            OmemoEncryption::Private::EncryptedKey encrypted;
-                            const int code = d->encryptKey(target.first, target.second, protocol, keyMaterial,
-                                                           &encrypted, &cryptoError, batch ? &updates : nullptr);
-                            if (code != SG_SUCCESS) {
-                                EncryptionMetadata metadata;
-                                metadata.methodId = OmemoEncryption::methodId();
-                                metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
-                                guardedJob->fail(signalErrorToJob(code), cryptoError, metadata);
-                                return;
-                            }
-                            keys.append(encrypted);
-                        }
+                const auto ns = protocolNamespace(protocol);
+                // Message Processing Hints and EME are message-only extensions.
+                // An IQ must have exactly one direct child payload; adding either
+                // alongside OMEMO's <encrypted/> makes compliant IQ parsers reject
+                // the stanza before its encrypted content can be decrypted.
+                if (localName(outer) == QLatin1String("message")) {
+                    // Preserve explicit ephemeral-message policy. Adding
+                    // store alongside no-store/no-permanent-store is contradictory.
+                    if (directChildNS(outer, QStringLiteral("store"), QLatin1String(HintsNs)).isNull()
+                        && directChildNS(outer, QStringLiteral("no-store"), QLatin1String(HintsNs)).isNull()
+                        && directChildNS(outer, QStringLiteral("no-permanent-store"),
+                                         QLatin1String(HintsNs)).isNull())
+                        outer.appendChild(
+                            outputDocument.createElementNS(QLatin1String(HintsNs), QStringLiteral("store")));
+                    if (directChildNS(outer, QStringLiteral("encryption"), QLatin1String(EmeNs)).isNull()) {
+                        auto eme = outputDocument.createElementNS(QLatin1String(EmeNs),
+                                                                  QStringLiteral("encryption"));
+                        eme.setAttribute(QStringLiteral("namespace"), ns);
+                        eme.setAttribute(QStringLiteral("name"), QLatin1String(OmemoName));
+                        outer.appendChild(eme);
+                    }
+                }
+                if (protocol == OmemoProtocol::Legacy && legacyHasPayload) {
+                    auto fallback = outputDocument.createElement(QStringLiteral("body"));
+                    fallback.appendChild(outputDocument.createTextNode(QStringLiteral(
+                        "You received a message encrypted with OMEMO but your client does not support it.")));
+                    outer.appendChild(fallback);
+                }
 
-                        const auto encryptMs = timer.restart();
-                        if (batch) {
-                            // Do not publish ciphertext or advance the in-memory sessions
-                            // until the complete set is durable. No UI metadata changed.
-                            if (updates.size() != keys.size() || !batch->storeDevices(updates)) {
-                                guardedJob->fail(EncryptionJob::Error::StorageError,
-                                                 QStringLiteral("Could not persist outgoing OMEMO sessions"));
-                                return;
-                            }
-                            for (const auto &update : std::as_const(updates))
-                                d->data.devices[update.owner][update.id] = update.device;
-                        }
-                        qCDebug(omemoTiming) << "devices" << keys.size() << "batched" << bool(batch)
-                                             << "wrapMs" << encryptMs << "commitMs" << timer.elapsed();
-
-                        QDomDocument outputDocument;
-                        auto outer = outputDocument.importNode(preparedOuter.documentElement(), true).toElement();
-                        outputDocument.appendChild(outer);
-                        const auto ns        = protocolNamespace(protocol);
-                        auto       encrypted = outputDocument.createElementNS(ns, QStringLiteral("encrypted"));
-                        auto       header    = outputDocument.createElementNS(ns, QStringLiteral("header"));
-                        header.setAttribute(QStringLiteral("sid"), QString::number(d->data.ownDevice->id));
-
-                        if (protocol == OmemoProtocol::Legacy) {
-                            appendBase64(outputDocument, header, QStringLiteral("iv"), legacyIv, ns);
-                            for (const auto &keyValue : keys) {
-                                auto key = outputDocument.createElementNS(ns, QStringLiteral("key"));
-                                key.setAttribute(QStringLiteral("rid"), QString::number(keyValue.deviceId));
-                                if (keyValue.keyExchange)
-                                    key.setAttribute(QStringLiteral("prekey"), QStringLiteral("true"));
-                                key.appendChild(
-                                    outputDocument.createTextNode(QString::fromLatin1(keyValue.data.toBase64())));
-                                header.appendChild(key);
-                            }
-                        } else {
-                            QMap<QString, QList<OmemoEncryption::Private::EncryptedKey>> byOwner;
-                            for (const auto &key : keys)
-                                byOwner[key.owner].append(key);
-                            for (auto it = byOwner.cbegin(); it != byOwner.cend(); ++it) {
-                                auto ownerKeys = outputDocument.createElementNS(ns, QStringLiteral("keys"));
-                                ownerKeys.setAttribute(QStringLiteral("jid"), it.key());
-                                for (const auto &keyValue : it.value()) {
-                                    auto key = outputDocument.createElementNS(ns, QStringLiteral("key"));
-                                    key.setAttribute(QStringLiteral("rid"), QString::number(keyValue.deviceId));
-                                    if (keyValue.keyExchange)
-                                        key.setAttribute(QStringLiteral("kex"), QStringLiteral("true"));
-                                    key.appendChild(
-                                        outputDocument.createTextNode(QString::fromLatin1(keyValue.data.toBase64())));
-                                    ownerKeys.appendChild(key);
-                                }
-                                header.appendChild(ownerKeys);
-                            }
-                        }
-                        encrypted.appendChild(header);
-                        if (protocol == OmemoProtocol::Omemo2 || legacyHasPayload)
-                            appendBase64(outputDocument, encrypted, QStringLiteral("payload"), payload, ns);
-
-                        if (protocol == OmemoProtocol::Legacy && legacyHasPayload) {
-                            const auto body = outer.firstChildElement(QStringLiteral("body"));
-                            if (!body.isNull())
-                                outer.removeChild(body);
-                            const auto html = outer.firstChildElement(QStringLiteral("html"));
-                            if (!html.isNull())
-                                outer.removeChild(html);
-                        }
-                        outer.appendChild(encrypted);
-
-                        // Message Processing Hints and EME are message-only extensions.
-                        // An IQ must have exactly one direct child payload; adding either
-                        // alongside OMEMO's <encrypted/> makes compliant IQ parsers reject
-                        // the stanza before its encrypted content can be decrypted.
-                        if (localName(outer) == QLatin1String("message")) {
-                            // Preserve explicit ephemeral-message policy. Adding
-                            // store alongside no-store/no-permanent-store is contradictory.
-                            if (directChildNS(outer, QStringLiteral("store"), QLatin1String(HintsNs)).isNull()
-                                && directChildNS(outer, QStringLiteral("no-store"), QLatin1String(HintsNs)).isNull()
-                                && directChildNS(outer, QStringLiteral("no-permanent-store"),
-                                                 QLatin1String(HintsNs)).isNull())
-                                outer.appendChild(
-                                    outputDocument.createElementNS(QLatin1String(HintsNs), QStringLiteral("store")));
-                            if (directChildNS(outer, QStringLiteral("encryption"), QLatin1String(EmeNs)).isNull()) {
-                                auto eme = outputDocument.createElementNS(QLatin1String(EmeNs),
-                                                                          QStringLiteral("encryption"));
-                                eme.setAttribute(QStringLiteral("namespace"), ns);
-                                eme.setAttribute(QStringLiteral("name"), QLatin1String(OmemoName));
-                                outer.appendChild(eme);
-                            }
-                        }
-                        if (protocol == OmemoProtocol::Legacy && legacyHasPayload) {
-                            auto fallback = outputDocument.createElement(QStringLiteral("body"));
-                            fallback.appendChild(outputDocument.createTextNode(QStringLiteral(
-                                "You received a message encrypted with OMEMO but your client does not support it.")));
-                            outer.appendChild(fallback);
-                        }
-
-                        EncryptionMetadata metadata;
-                        metadata.methodId     = OmemoEncryption::methodId();
-                        metadata.protocolOnly = protocol == OmemoProtocol::Legacy && !legacyHasPayload;
-                        if (protocol == OmemoProtocol::Legacy && !legacyHasPayload) {
-                            metadata.details.insert(QLatin1String(TransportKeyDetail), keyMaterial);
-                            metadata.details.insert(QLatin1String(TransportIvDetail), legacyIv);
-                        }
-                        metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
-                        if (localName(outer) == QLatin1String("message"))
-                            metadata.ciphertextFingerprint = OmemoEncryption::ciphertextFingerprint(outer);
-                        if (!omittedRecipients.isEmpty())
-                            metadata.details.insert(QStringLiteral("uncoveredRecipients"), omittedRecipients);
-                        guardedJob->complete(outer, metadata);
-                    });
+                metadata.methodId = OmemoEncryption::methodId();
+                metadata.protocolOnly = protocol == OmemoProtocol::Legacy && !legacyHasPayload;
+                metadata.details.insert(QLatin1String(OmemoProtocolOption), protocolName(protocol));
+                if (localName(outer) == QLatin1String("message"))
+                    metadata.ciphertextFingerprint = OmemoEncryption::ciphertextFingerprint(outer);
+                if (!omittedRecipients.isEmpty())
+                    metadata.details.insert(QStringLiteral("uncoveredRecipients"), omittedRecipients);
+                guardedJob->complete(outer, metadata);
             });
     }
 
@@ -3840,7 +3874,15 @@ public:
             job->fail(EncryptionJob::Error::NoSession, QStringLiteral("OMEMO local device is unavailable"));
             return job;
         }
-        const auto encryptedInfo = findOmemoElement(xml);
+        auto encryptedInfo = findOmemoElement(xml);
+        // Select by addressed device before touching either session. Never
+        // retry the other profile after a decryption or authentication error.
+        const auto legacy = directChildNS(xml, QStringLiteral("encrypted"), QLatin1String(LegacyOmemoNs));
+        if (!legacy.isNull() && encryptedInfo && encryptedInfo->protocol == OmemoProtocol::Omemo2
+            && d->supportedProtocols.testFlag(OmemoProtocol::Legacy)
+            && (!d->supportedProtocols.testFlag(OmemoProtocol::Omemo2)
+                || recipientKey(*encryptedInfo, d->client->jid().bare(), d->data.ownDevice->id).isNull()))
+            encryptedInfo = EncryptedElement { OmemoProtocol::Legacy, legacy };
         if (!encryptedInfo) {
             job->fail(EncryptionJob::Error::ProtocolError, QStringLiteral("Stanza does not contain OMEMO"));
             return job;
@@ -3877,31 +3919,7 @@ public:
             }
         }
 
-        QDomElement ourKey;
-        if (protocol == OmemoProtocol::Legacy) {
-            for (const auto &key : directChildrenNS(header, QStringLiteral("key"), ns)) {
-                uint32_t recipientDevice = 0;
-                if (parsePositiveInt32(key.attribute(QStringLiteral("rid")), &recipientDevice)
-                    && recipientDevice == d->data.ownDevice->id) {
-                    ourKey = key;
-                    break;
-                }
-            }
-        } else {
-            const auto ownBare = d->client->jid().bare();
-            for (const auto &keys : directChildrenNS(header, QStringLiteral("keys"), ns)) {
-                if (Jid(keys.attribute(QStringLiteral("jid"))).bare() != ownBare)
-                    continue;
-                for (const auto &key : directChildrenNS(keys, QStringLiteral("key"), ns)) {
-                    uint32_t recipientDevice = 0;
-                    if (parsePositiveInt32(key.attribute(QStringLiteral("rid")), &recipientDevice)
-                        && recipientDevice == d->data.ownDevice->id) {
-                        ourKey = key;
-                        break;
-                    }
-                }
-            }
-        }
+        const auto ourKey = recipientKey(*encryptedInfo, d->client->jid().bare(), d->data.ownDevice->id);
         if (ourKey.isNull()) {
             job->fail(EncryptionJob::Error::NoRecipients,
                       QStringLiteral("OMEMO stanza has no encrypted key for this device"));
@@ -3966,6 +3984,10 @@ public:
             const auto encryptedCopy = directChildNS(restoredStanza, QStringLiteral("encrypted"), ns);
             if (!encryptedCopy.isNull())
                 restoredStanza.removeChild(encryptedCopy);
+
+            const auto modern = directChildNS(restoredStanza, QStringLiteral("encrypted"), QLatin1String(OmemoNs));
+            if (!modern.isNull())
+                restoredStanza.removeChild(modern);
 
             if (payloadElement.isNull()) {
                 // A key transport message: its key and IV may key another channel (JET).
@@ -4171,6 +4193,12 @@ QString OmemoEncryption::ciphertextFingerprint(const QDomElement &message)
     data.setVersion(QDataStream::Qt_5_0);
     if (!appendCiphertextElement(data, encrypted->element, 0))
         return {};
+    // Canonical profile order, independent of server serialization. Preserve
+    // historical fingerprints for messages containing just one profile.
+    const auto legacy = directChildNS(message, QStringLiteral("encrypted"), QLatin1String(LegacyOmemoNs));
+    if (encrypted->protocol == OmemoProtocol::Omemo2 && !legacy.isNull()
+        && !appendCiphertextElement(data, legacy, 0))
+        return {};
     return QString::fromLatin1(QCryptographicHash::hash(serialized, QCryptographicHash::Sha256).toHex());
 }
 
@@ -4181,8 +4209,15 @@ QString OmemoEncryption::stanzaFingerprint(const QDomElement &stanza) const
 
 OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, EncryptionTrustStorage *trustStorage,
                                  QObject *parent) :
+    OmemoEncryption(client, storage, trustStorage, OmemoProtocol::Omemo2 | OmemoProtocol::Legacy, parent)
+{
+}
+
+OmemoEncryption::OmemoEncryption(Client *client, OmemoStorage *storage, EncryptionTrustStorage *trustStorage,
+                                 OmemoProtocols profiles, QObject *parent) :
     EncryptionMethod(parent ? parent : client), d(std::make_unique<Private>(this, client, storage, trustStorage))
 {
+    d->supportedProtocols &= profiles;
     if (!client) {
         emit warning(QStringLiteral("OMEMO requires an XMPP Client"));
         return;
@@ -4279,7 +4314,9 @@ Features OmemoEncryption::features() const
 bool OmemoEncryption::canDecrypt(const QDomElement &stanza) const
 {
     const auto encrypted = findOmemoElement(stanza);
-    return encrypted && d->supportedProtocols.testFlag(encrypted->protocol);
+    return encrypted && (d->supportedProtocols.testFlag(encrypted->protocol)
+        || (d->supportedProtocols.testFlag(OmemoProtocol::Legacy)
+            && !directChildNS(stanza, QStringLiteral("encrypted"), QLatin1String(LegacyOmemoNs)).isNull()));
 }
 
 bool OmemoEncryption::isProtocolOnlyStanza(const QDomElement &stanza) const

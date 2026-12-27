@@ -73,10 +73,11 @@ class Endpoint final : public QObject {
     Q_OBJECT
 public:
     Endpoint(const QString &address, const QString &password,
-             const MemoryOmemoStorage &savedStorage = {}, const MemoryEncryptionTrustStorage &savedTrust = {})
+             const MemoryOmemoStorage &savedStorage = {}, const MemoryEncryptionTrustStorage &savedTrust = {},
+             OmemoProtocols profiles = OmemoProtocol::Omemo2 | OmemoProtocol::Legacy)
         : jid(address), storage(savedStorage), trust(savedTrust), password_(password)
     {
-        omemo = new OmemoEncryption(&client, &storage, &trust);
+        omemo = new OmemoEncryption(&client, &storage, &trust, profiles, nullptr);
         client.setIncomingEncryptedStanzaHandler([this](const QDomElement &stanza, const QString &method,
                                                         const EncryptionContext &context,
                                                         Client::EncryptionSessionPurpose purpose) {
@@ -138,6 +139,12 @@ public:
                         recipients.insert(rid);
                     }
                     wireRecipients.insert(id, recipients);
+                    if (id.startsWith(QLatin1String("ci-omemo-mixed-"))) {
+                        require(!mixedWire.contains(id), QStringLiteral("Multiple stanzas for one mixed message"));
+                        QDomDocument copy;
+                        copy.appendChild(copy.importNode(stanza, true));
+                        mixedWire.insert(id, copy);
+                    }
                 }
                 if (!encrypted.isNull() && encrypted.firstChildElement(QStringLiteral("payload")).isNull()) {
                     require(!stanza.firstChildElement(QStringLiteral("no-copy")).isNull()
@@ -270,7 +277,8 @@ public:
             message.setMessageReceipt(ReceiptRequest);
         EncryptionContext context;
         context.recipients = { recipient.jid.withResource({}) };
-        context.options.insert(QStringLiteral("omemoProtocol"), profile);
+        if (!profile.isEmpty())
+            context.options.insert(QStringLiteral("omemoProtocol"), profile);
         succeeded(client.sendMessageEncrypted(message, OmemoEncryption::methodId(), context), id);
     }
 
@@ -284,6 +292,30 @@ public:
                 QStringLiteral("Incorrect decoded message: ") + id);
         require(message.forwarded().type() == forwarding,
                 QStringLiteral("Incorrect forwarding type: ") + id);
+    }
+
+    void expectMixed(const QString &id, const QSet<uint32_t> &modern, const QSet<uint32_t> &legacy)
+    {
+        const auto wire = mixedWire.value(id).documentElement();
+        require(!wire.isNull() && wire.firstChildElement(QStringLiteral("body")).isNull(),
+                QStringLiteral("Missing mixed stanza or exposed body"));
+        QSet<QString> profiles;
+        for (auto block = wire.firstChildElement(QStringLiteral("encrypted")); !block.isNull();
+             block = block.nextSiblingElement(QStringLiteral("encrypted"))) {
+            const auto ns = block.namespaceURI();
+            require(!profiles.contains(ns) && !block.firstChildElement(QStringLiteral("payload")).isNull(),
+                    QStringLiteral("Repeated profile or missing payload"));
+            profiles.insert(ns);
+            QSet<uint32_t> ids;
+            const auto keys = block.elementsByTagName(QStringLiteral("key"));
+            for (int i = 0; i < keys.size(); ++i)
+                ids.insert(keys.at(i).toElement().attribute(QStringLiteral("rid")).toUInt());
+            require(ids.size() == keys.size()
+                        && ids == (ns == OmemoEncryption::namespaceUri() ? modern : legacy),
+                    QStringLiteral("Unexpected device assignment in ") + id + QLatin1Char(' ') + ns);
+        }
+        require(profiles == QSet<QString>{OmemoEncryption::namespaceUri(), OmemoEncryption::legacyNamespaceUri()},
+                QStringLiteral("Expected both OMEMO profiles"));
     }
 
     void expectRecipients(const QString &id, const QSet<uint32_t> &included, const QSet<uint32_t> &excluded = {})
@@ -337,6 +369,7 @@ private:
     QHash<QString, QPointer<EncryptedSession>> sessions;
     QMap<QString, int> pepRequests;
     QHash<QString, QSet<uint32_t>> wireRecipients;
+    QHash<QString, QDomDocument> mixedWire;
     QStringList controlTargets;
 };
 
@@ -380,6 +413,66 @@ void replayArchive(Endpoint &phone, const Endpoint &bob, const QString &first, c
     archived->deleteLater();
     session->close();
     require(!phone.messages.contains(second), QStringLiteral("Disabled Carbons still delivered the second message"));
+}
+
+void exerciseMixed(Endpoint &desktop, Endpoint &phone, Endpoint &bob)
+{
+    Endpoint legacy(QStringLiteral("alice@localhost/legacy"), QStringLiteral("ci-alice"), {}, {}, OmemoProtocol::Legacy);
+    Endpoint modern(QStringLiteral("alice@localhost/modern"), QStringLiteral("ci-alice"), {}, {}, OmemoProtocol::Omemo2);
+    for (auto *endpoint : { &legacy, &modern }) {
+        endpoint->connectAndSetUp();
+        endpoint->carbons(true);
+    }
+    require(legacy.omemo->readyProtocols() == OmemoProtocols(OmemoProtocol::Legacy)
+                && modern.omemo->readyProtocols() == OmemoProtocols(OmemoProtocol::Omemo2),
+            QStringLiteral("Single-profile clients published unexpected profiles"));
+    const auto alice = desktop.jid.withResource({});
+    for (auto *sender : { &desktop, &bob }) {
+        for (auto protocol : { OmemoProtocol::Omemo2, OmemoProtocol::Legacy })
+            succeeded(sender->omemo->refreshDevices(alice, protocol, false), QStringLiteral("Refresh mixed PEP lists"));
+    }
+    const auto oldId = legacy.omemo->ownDeviceId();
+    const auto newId = modern.omemo->ownDeviceId();
+    const auto phoneId = phone.omemo->ownDeviceId();
+    const auto desktopId = desktop.omemo->ownDeviceId();
+    const auto bobId = bob.omemo->ownDeviceId();
+
+    const auto incoming = QStringLiteral("ci-omemo-mixed-incoming");
+    bob.send(desktop, {}, incoming);
+    bob.expectMixed(incoming, { desktopId, phoneId, newId }, { oldId });
+    desktop.expect(incoming, Forwarding::ForwardedNone);
+    legacy.expect(incoming, Forwarding::ForwardedCarbonsReceived);
+    modern.expect(incoming, Forwarding::ForwardedCarbonsReceived);
+
+    const auto outgoing = QStringLiteral("ci-omemo-mixed-outgoing");
+    desktop.send(bob, {}, outgoing);
+    desktop.expectMixed(outgoing, { bobId, phoneId, newId }, { oldId });
+    bob.expect(outgoing, Forwarding::ForwardedNone);
+    for (auto *endpoint : { &legacy, &modern })
+        endpoint->expect(outgoing, Forwarding::ForwardedCarbonsSent);
+
+    // With Carbons disabled, the Legacy-only reader must also recover its
+    // block from MAM, while the preceding live delivery remains a duplicate.
+    legacy.carbons(false);
+    const auto archived = QStringLiteral("ci-omemo-mixed-archive");
+    desktop.send(bob, {}, archived);
+    desktop.expectMixed(archived, { bobId, phoneId, newId }, { oldId });
+    bob.expect(archived, Forwarding::ForwardedNone);
+    modern.expect(archived, Forwarding::ForwardedCarbonsSent);
+    replayArchive(legacy, bob, outgoing, archived);
+
+    // Direct the note to the legacy resource. The modern resource
+    // receives a Carbon of the same self-message.
+    const auto self = QStringLiteral("ci-omemo-mixed-self");
+    desktop.send(legacy, {}, self);
+    desktop.expectMixed(self, { phoneId, newId }, { oldId });
+    legacy.expect(self, Forwarding::ForwardedNone);
+    await(&modern, &Endpoint::changed, [&] { return modern.messages.contains(self); }, self);
+    const auto kind = modern.messages.value(self).first().forwarded().type();
+    require(kind == Forwarding::ForwardedCarbonsSent || kind == Forwarding::ForwardedCarbonsReceived,
+            QStringLiteral("Missing self-message Carbon"));
+    modern.expect(self, kind);
+    qInfo("LIVE_OMEMO_MIXED=success");
 }
 } // namespace
 
@@ -543,6 +636,11 @@ int main(int argc, char **argv)
             QStringLiteral("Single-device send did not fail safely"));
     job->deleteLater();
     qInfo().noquote() << "LIVE_OMEMO_SELF=second-device-delivered single-device-no-recipients" << profile;
+    if (protocol == OmemoProtocol::Omemo2) {
+        succeeded(desktop.omemo->retireOwnDevice(tabletId, OmemoProtocol::Legacy),
+                  QStringLiteral("Retire offline tablet from legacy PEP"));
+        exerciseMixed(desktop, phone, bob);
+    }
     qInfo().noquote() << "LIVE_OMEMO_RESULT=success" << profile;
     return 0;
 }

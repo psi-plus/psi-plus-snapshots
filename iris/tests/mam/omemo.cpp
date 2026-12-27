@@ -452,6 +452,63 @@ void exerciseSentCarbon(const QString &profile)
     pepNodeOptions.clear();
     qInfo("Multi-device sent Carbon OMEMO %s replay passed", qPrintable(profile));
 }
+
+void exerciseMixedSelfArchive()
+{
+    Endpoint sender(QStringLiteral("alice"), QStringLiteral("desktop"));
+    Endpoint phone(QStringLiteral("alice"), QStringLiteral("phone"));
+    Endpoint tablet(QStringLiteral("alice"), QStringLiteral("tablet"));
+    for (auto *device : { &phone, &tablet, &sender })
+        check(wait(device->omemo->setUp(), *device, device == &sender ? phone : sender)->success(),
+              "Mixed self-chat setup failed");
+
+    // Both readers understand both formats, but each is listed under only one.
+    // The archive reader must locate its own key regardless of element order.
+    check(wait(sender.omemo->retireOwnDevice(phone.omemo->ownDeviceId(), OmemoProtocol::Omemo2), sender, phone)
+              ->success(), "Cannot restrict phone to Legacy");
+    check(wait(sender.omemo->retireOwnDevice(tablet.omemo->ownDeviceId(), OmemoProtocol::Legacy), sender, tablet)
+              ->success(), "Cannot restrict tablet to OMEMO 2");
+
+    const auto bare = sender.jid.withResource({});
+    EncryptionContext context;
+    context.recipients = { bare };
+    Message note(bare);
+    note.setFrom(sender.jid);
+    note.setId(QStringLiteral("mixed-self"));
+    note.setType(Message::Type::Chat);
+    note.setBody(QStringLiteral("Shared archive note"));
+    auto *out = sender.omemo->startSession(EncryptionMethod::XmppStanza, context);
+    check(out != nullptr, "No mixed self-chat session");
+    auto *sent = wait(out->encrypt(note.toStanza(&sender.stream).element()), sender, phone);
+    check(sent->success(), "Bare self-addressed note was not encrypted");
+    QDomDocument wire;
+    auto root = wire.importNode(sent->stanza(), true).toElement();
+    wire.appendChild(root);
+    out->close();
+    const auto fingerprint = OmemoEncryption::ciphertextFingerprint(root);
+    check(!fingerprint.isEmpty() && root.elementsByTagName(QStringLiteral("encrypted")).size() == 2,
+          "Mixed message lacks an encrypted block");
+    for (auto *reader : { &phone, &tablet }) {
+        auto *session = reader->omemo->startSession(EncryptionMethod::XmppStanza, context);
+        check(session != nullptr, "No mixed archive session");
+        EncryptionContext replay;
+        replay.setArchiveReplay();
+        auto *job = wait(session->decrypt(root, replay), *reader, sender);
+        check(job->success() && job->metadata().ciphertextFingerprint == fingerprint
+                  && job->stanza().firstChildElement(QStringLiteral("body")).text() == note.body()
+                  && job->stanza().firstChildElement(QStringLiteral("encrypted")).isNull(),
+              "Mixed self-archive did not restore just the selected plaintext");
+        auto *duplicate = wait(session->decrypt(root, replay), *reader, sender);
+        check(!duplicate->success() && duplicate->error() == EncryptionJob::Error::DuplicateMessage,
+              "A second profile was tried on replay");
+        session->close();
+        root.appendChild(root.firstChildElement(QStringLiteral("encrypted")));
+        check(OmemoEncryption::ciphertextFingerprint(root) == fingerprint, "Block order changed archive identity");
+    }
+    pep.clear();
+    pepItemOrder.clear();
+    pepNodeOptions.clear();
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -469,6 +526,8 @@ int main(int argc, char **argv)
         exerciseSentCarbon(QStringLiteral("omemo2"));
     }
     if (supported.testFlag(OmemoProtocol::Legacy)) {
+        if (supported.testFlag(OmemoProtocol::Omemo2))
+            exerciseMixedSelfArchive();
         exerciseLegacyEmptyBodies();
         exercise(QStringLiteral("legacy"));
         exerciseSentCarbon(QStringLiteral("legacy"));
