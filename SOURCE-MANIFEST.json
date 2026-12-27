@@ -1,7 +1,7 @@
 {
-  "version": "2.1.21",
+  "version": "2.1.25",
   "revisions": {
-    ".": "2a19792d178ce4feabb50394da056967215728aa",
+    ".": "8e36e1e388ae082878b18945b0b1ab787f875355",
     "3rdparty/http-parser": "ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d",
     "3rdparty/qhttp": "12655cbf310935f9671109c7d213809416d5055c",
     "3rdparty/qite": "1fe92b427fef2aee008532215ebfad631e87075b",
@@ -10,7 +10,7 @@
     "iris/3rdparty/jdns": "2933d52d00476b2404015167e4719774270d16e6",
     "iris/3rdparty/qca": "e51b5da90d8bd0869cf5c55579b3edeb5edaedb8",
     "iris/3rdparty/usrsctp": "fd070e05a7474f38c7fecdf4d4b6005d2547ee00",
-    "plugins": "d4cfc277658b1df99be5d6aa3de4f2a98a10bfdd",
+    "plugins": "2de203f49ae6945ecc8137c1c2528a016b6f963a",
     "plugins/generic/psimedia": "f2136ada8180b87f49114ca9e04e691cfd77aeeb",
     "resources": "73c63cedb8ce88cbad3fd094ec21ca8945dc7f80"
   }

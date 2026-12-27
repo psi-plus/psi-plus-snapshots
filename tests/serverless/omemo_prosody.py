@@ -36,7 +36,7 @@ def roster_empty(client):
     return not ET.fromstring(client.iq("empty-roster")).findall(".//{jabber:iq:roster}item")
 
 
-def prepare_file_room(clients):
+def prepare_file_room(clients, solo=False):
     room = "files@rooms.localhost"
     owner = clients[0]
     owner.send(f"<presence to='{room}/Setup'><x xmlns='http://jabber.org/protocol/muc'/></presence>")
@@ -59,7 +59,8 @@ def prepare_file_room(clients):
                "<item jid='user02@localhost' affiliation='owner'/></query></iq>")
     owner.iq("grant")
     owner.send(f"<presence to='{room}/Setup' type='unavailable'/>")
-    for client, nick in zip(clients, ("Alice", "Bob")):
+    owner.until(b"</presence>")
+    for client, nick in zip(clients, ("Alice",) if solo else ("Alice", "Bob")):
         client.send("<iq type='set' id='bookmarks'><query xmlns='jabber:iq:private'>"
                     f"<storage xmlns='storage:bookmarks'><conference jid='{room}' autojoin='true' name='Files'>"
                     f"<nick>{nick}</nick></conference></storage></query></iq>")
@@ -196,7 +197,7 @@ def run(args, base):
     history = not pgp and not otr and (args.history or args.session_only)
     session_only = history and args.session_only
     jingle = args.no_upload or args.over_limit or args.muc_jingle
-    files = not pgp and not otr and (args.files or jingle)
+    files = args.files or jingle
     file_inputs = {}
     renamed_inputs = {}
     if files:
@@ -231,8 +232,8 @@ def run(args, base):
                 mixed_id, mixed_key = generate_key(keyrings["mixed"], "Mixed import probe <mixed@localhost>")
         for user in roles.values():
             clients.append(fixture(args.port, user))
-        if args.muc_jingle:
-            prepare_file_room(clients)
+        if args.muc_jingle or args.solo_muc:
+            prepare_file_room(clients, args.solo_muc)
         if args.over_limit:
             verify_upload_limit(clients[0], file_inputs)
         if not all(roster_empty(client) for client in clients):
@@ -564,6 +565,44 @@ def run(args, base):
                 raise RuntimeError("Missing eviction proof")
             print("OMEMO_UI_HISTORY_PASS", flush=True)
 
+        if args.solo_muc:
+            def alice_marker(label):
+                return label in (logs / "alice.log").read_text()
+
+            (barriers / "solo").touch()
+            (barriers / "room-start").touch()
+            wait_for(lambda: alice_marker("UI-PROBE OMEMO ROOM READY"), "Alice alone in room", processes)
+            (barriers / "room-original").touch()
+            wait_for(lambda: alice_marker("UI-PROBE OMEMO ROOM ORIGINAL"), "first occupant echo", processes)
+            # Bob remains affiliated between visits. Check both encrypted history
+            # entries from the server, including actual coverage of Bob's account.
+            visitor = fixture(args.port, "user02")
+            clients.append(visitor)
+            room = "files@rooms.localhost/Visitor"
+            for visit in range(2):
+                visitor.send(f"<presence to='{room}'><x xmlns='http://jabber.org/protocol/muc'>"
+                             "<history maxstanzas='1'/></x></presence>")
+                visitor.until(b"110")
+                packet = visitor.until(b"</message>")
+                start = packet.rfind(b"<message ")
+                if start < 0:
+                    raise RuntimeError("Missing room history")
+                message = ET.fromstring(packet[start:])
+                keys = message.findall(".//{urn:xmpp:omemo:2}keys")
+                if (message.get("from") != "files@rooms.localhost/Alice"
+                        or not any(k.get("jid") == "user02@localhost" and len(k) for k in keys)):
+                    raise RuntimeError("Missing encrypted history for absent member")
+                if visit == 0:
+                    first_id = message.get("id")
+                    visitor.send(f"<presence to='{room}' type='unavailable'/>")
+                    visitor.until(b"unavailable")
+                    visitor.until(b"</presence>")
+                    (barriers / "solo-last").touch()
+                    wait_for(lambda: alice_marker("UI-PROBE SOLO LAST"), "last occupant echo", processes)
+                elif message.get("id") == first_id:
+                    raise RuntimeError("Replayed first room message instead of the last")
+            print("OMEMO_SOLO_MUC_PASS first-and-last", flush=True)
+
         if args.muc_jingle:
             (barriers / "room-start").touch()
             wait_for(lambda: marker("UI-PROBE OMEMO ROOM READY"), "both encrypted room windows", processes)
@@ -580,6 +619,10 @@ def run(args, base):
             if not marker("UI-PROBE OMEMO FILE CANCELLED"):
                 raise RuntimeError("File sharing cancellation was not exercised")
 
+            if otr:
+                wait_for(lambda: marker("UI-PROBE OTR FILE CAPTION RECEIVED"),
+                         "both live OTR file captions", processes)
+
             def received_share(role, renamed=False):
                 suffix = "-renamed" if renamed else ""
                 other = "bob" if role == "alice" else "alice"
@@ -594,6 +637,14 @@ def run(args, base):
                                            "xmpp:%?jingle;id=psi-omemo-%" if jingle else "aesgcm://%")).fetchall()
                 except sqlite3.OperationalError:
                     return None
+                if otr:
+                    # OTR messages carry no-permanent-store. Read only the redacted
+                    # transport path from the receiver's downloader diagnostics.
+                    if caption or links or cancelled:
+                        raise RuntimeError(f"{role}: OTR attachment persisted in history")
+                    log = (logs / (role + ".log")).read_text()
+                    path = re.search(r'source selected .*QUrl\("aesgcm://localhost:55324(/file_share/[a-zA-Z0-9./_-]+)"\)', log)
+                    return "https://localhost:55324" + path.group(1) if path else None
                 expected = 2 if renamed else 1
                 if cancelled or len(caption) > 1 or len(links) > expected:
                     raise RuntimeError(f"{role}: cancelled or duplicate encrypted file delivery")
@@ -622,14 +673,14 @@ def run(args, base):
                     if not any(element.tag.endswith("}media-type") and element.text == "image/png"
                                for sharing in sfs for element in ET.fromstring(sharing).iter()):
                         raise RuntimeError(f"{role}: OMEMO 2 lost original image MIME")
-                elif not parsed.path.lower().endswith(".png"):
+                elif args.profile == "legacy" and not parsed.path.lower().endswith(".png"):
                     raise RuntimeError(f"{role}: legacy encrypted URL lost the image extension")
                 return urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, ""))
 
             for role in roles:
                 other = "bob" if role == "alice" else "alice"
                 if not args.muc_jingle:
-                    wait_for(lambda: received_share(role), f"{role} encrypted attachment in EDB", processes, 30)
+                    wait_for(lambda: received_share(role), f"{role} encrypted attachment delivery", processes, 30)
                 clipboard = args.muc_jingle and other == "alice"
                 plain = (base / "clipboard.png" if clipboard else file_inputs[other]).read_bytes()
                 if not jingle:
@@ -695,7 +746,7 @@ def run(args, base):
                 if pending or any(process.poll() is not None for process in processes):
                     raise RuntimeError(f"Missing exit presence before shutdown: {pending}")
                 print("MUC_CLOSE_UNAVAILABLE_PASS tab=Alice window=Bob", flush=True)
-            print("OMEMO_UI_FILE_PASS", flush=True)
+            print(f"ENCRYPTED_UI_FILE_PASS profile={args.profile}", flush=True)
 
         (barriers / "finish").touch()
         for process in processes:
@@ -744,6 +795,8 @@ def main():
                         help="Test bounded encrypted history with account logging disabled")
     parser.add_argument("--over-limit", action="store_true",
                         help="Verify JinglePub when files exceed the advertised HTTP upload limit")
+    parser.add_argument("--solo-muc", action="store_true",
+                        help="Send as the first and last occupant of a members-only OMEMO room")
     parser.add_argument("--muc-jingle", action="store_true",
                         help="Share files and exchange private messages in an OMEMO 2 room without HTTP Upload")
     parser.add_argument("--no-upload", action="store_true",
