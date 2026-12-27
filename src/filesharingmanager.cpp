@@ -423,12 +423,16 @@ void FileSharingDeviceOpener::populatePlayerActions(const QUrl &url, QWidget *pl
     if (!acc || !player)
         return;
     const auto *resource = acc->psi()->fileSharingManager()->item(urlToSourceId(url), acc);
-    if (!resource || !resource->mimeType().startsWith(QLatin1String("video/")))
+    if (!resource)
+        return;
+    const bool audio = resource->mimeType().startsWith(QLatin1String("audio/"));
+    if (!audio && !resource->mimeType().startsWith(QLatin1String("video/")))
         return;
     QUrl external;
     for (const auto &address : resource->uris()) {
         const QUrl candidate(address);
-        if (candidate.scheme() == QLatin1String("https") || candidate.scheme() == QLatin1String("http")) {
+        if (candidate.isValid() && !candidate.host().isEmpty()
+            && (candidate.scheme() == QLatin1String("https") || candidate.scheme() == QLatin1String("http"))) {
             external = candidate;
             break;
         }
@@ -452,7 +456,7 @@ void FileSharingDeviceOpener::populatePlayerActions(const QUrl &url, QWidget *pl
         copyIcon = QIcon(pixmap);
     }
     auto *action = new QAction(copyIcon, tr("Copy link"), player);
-    action->setToolTip(tr("Copy video link"));
+    action->setToolTip(audio ? tr("Copy audio link") : tr("Copy video link"));
     const QString link = external.toString(QUrl::FullyEncoded);
     connect(action, &QAction::triggered, player, [link] {
         if (auto *clipboard = QGuiApplication::clipboard())
@@ -751,9 +755,11 @@ void FileSharingManager::fillMessageView(MessageView &mv, const Message &m, PsiA
     // Views may download files by themselves only up to this size.
     const quint64 autoLimit = autoDownloadLimit(m, acc);
     const QString autoAttr  = autoLimit ? QString::fromLatin1(" auto=\"%1\"").arg(autoLimit) : QString();
-    const QString previewAttr = MediaDownloadPolicy::previewsEnabled(mediaDownloadSettings(),
-                                    m.type() == Message::Type::Groupchat)
-        ? QString() : QStringLiteral(" preview=\"false\"");
+    const bool previews = MediaDownloadPolicy::previewsEnabled(mediaDownloadSettings(),
+                                                               m.type() == Message::Type::Groupchat);
+    if (!previews && !files.isEmpty() && files.first().previewOnly)
+        return;
+    const QString previewAttr = previews ? QString() : QStringLiteral(" preview=\"false\"");
 
     QString tailReferences;
     QString desc = m.body();
