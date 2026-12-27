@@ -35,6 +35,7 @@
 #include "applicationinfo.h"
 #include "avcall/avcall.h"
 #include "avcall/calldlg.h"
+#include "avcall/mediadevices.h"
 #include "bosskey.h"
 #include "chatdlg.h"
 #include "common.h"
@@ -394,8 +395,9 @@ bool PsiCon::init()
     // check active profiles
     if (!ActiveProfiles::instance()->setThisProfile(activeProfile))
         return false;
+    MediaDevices::installAudioHooks();
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     qApp->setFallbackSessionManagementEnabled(false);
 #endif
     connect(qApp, SIGNAL(commitDataRequest(QSessionManager &)), SLOT(forceSavePreferences(QSessionManager &)));
@@ -405,11 +407,9 @@ bool PsiCon::init()
     PGPUtil::instance();
 #endif
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 7, 0)
     if (QGuiApplication::desktopFileName().isEmpty()) {
         QGuiApplication::setDesktopFileName(ApplicationInfo::desktopFileBaseName());
     }
-#endif
 
     d->contactList = new PsiContactList(this);
 
@@ -1553,12 +1553,8 @@ void PsiCon::optionChanged(const QString &option)
             auto langs = LanguageManager::deserializeLanguageSet(PsiOptions::instance()->getOption(option).toString());
             if (langs.isEmpty()) {
                 langs = SpellChecker::instance()->getAllLanguages();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
                 auto list = LanguageManager::bestUiMatch(langs);
                 langs     = QSet<LanguageManager::LangId>(list.begin(), list.end());
-#else
-                langs = LanguageManager::bestUiMatch(langs).toSet();
-#endif
             }
             SpellChecker::instance()->setActiveLanguages(langs);
         }

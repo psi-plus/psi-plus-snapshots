@@ -18,6 +18,7 @@
  */
 
 #include "common.h"
+#include "avcall/mediadevices.h"
 
 #ifdef Q_OS_MACOS
 #include "CocoaUtilities/cocoacommon.h"
@@ -44,6 +45,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSoundEffect>
+#include <utility>
 #include <QUrl>
 #include <QUuid>
 
@@ -303,12 +305,20 @@ void soundPlay(const QString &s)
 #endif
 
     static QHash<QString, QSoundEffect *> effects;
-    auto                                  effect = effects.value(s);
+    static QByteArray output;
+    const auto selected = MediaDevices::qtId(MediaDevices::Speakers);
+    if (output != selected) {
+        for (auto *cached : std::as_const(effects))
+            cached->deleteLater();
+        effects.clear();
+        output = selected;
+    }
+    auto *effect = effects.value(s);
     if (!effect) {
         if (fullPath.isEmpty() && (fullPath = existingFullResourcePath(s)).isEmpty()) {
             return;
         }
-        effect = effects[s] = new QSoundEffect(qApp);
+        effect = effects[s] = MediaDevices::soundEffect(output, qApp);
         effect->setSource(QUrl::fromLocalFile(fullPath));
     }
     effect->play();
@@ -567,41 +577,6 @@ bool ToolbarPrefs::operator==(const ToolbarPrefs &other) const
         // index == other.index &&
         nl == other.nl;
     // extraOffset == other.extraOffset;
-}
-
-int versionStringToInt(const char *version)
-{
-    QString str = QString::fromLatin1(version);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-    QStringList parts = str.split('.', Qt::KeepEmptyParts);
-#else
-    QStringList parts = str.split('.', QString::KeepEmptyParts);
-#endif
-    if (parts.count() != 3) {
-        return 0;
-    }
-
-    int versionInt = 0;
-    for (int n = 0; n < 3; ++n) {
-        bool ok;
-        int  x = parts[n].toInt(&ok);
-        if (ok && x >= 0 && x <= 0xff) {
-            versionInt <<= 8;
-            versionInt += x;
-        } else {
-            return 0;
-        }
-    }
-    return versionInt;
-}
-
-int qVersionInt()
-{
-    static int out = -1;
-    if (out == -1) {
-        out = versionStringToInt(qVersion());
-    }
-    return out;
 }
 
 QString activityIconName(const Activity &activity)

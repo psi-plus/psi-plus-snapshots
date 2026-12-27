@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "qitevideo.h"
+#include "qiteaudiodevices.h"
 #include "qitemedia_p.h"
 #include "qitemediaplayer_p.h"
 #include "qitevideoframe_p.h"
@@ -1187,6 +1188,8 @@ private:
             connect(player, QOverload<QMediaPlayer::Error>::of(&QMediaPlayer::error), this,
                     [this](QMediaPlayer::Error) { showError(player->errorString()); });
 #endif
+            if (auto configure = ITEAudioDevices::instance().configureOutput)
+                configure(player);
             connect(player, &QMediaPlayer::seekableChanged, this, [this](bool seekable) {
                 slider->setEnabled(seekable);
                 if (seekable && initialPosition) {

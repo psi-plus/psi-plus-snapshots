@@ -19,6 +19,7 @@ set(qite_HEADERS
     ${CMAKE_CURRENT_LIST_DIR}/qitevideo.h
     ${CMAKE_CURRENT_LIST_DIR}/qitevideoframe_p.h
     ${CMAKE_CURRENT_LIST_DIR}/qiteaudio.h
+    ${CMAKE_CURRENT_LIST_DIR}/qiteaudiodevices.h
     ${CMAKE_CURRENT_LIST_DIR}/qiteprogress.h
     ${CMAKE_CURRENT_LIST_DIR}/qiteaudiorecorder.h
     )

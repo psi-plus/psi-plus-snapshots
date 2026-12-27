@@ -18,6 +18,7 @@ under the License.
 */
 
 #include "qiteaudio.h"
+#include "qiteaudiodevices.h"
 #include "qitemedia_p.h"
 #include "qitemediaplayer_p.h"
 
@@ -478,6 +479,8 @@ bool ITEAudioController::mouseEvent(const Event &event, const QRect &rect, QText
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
                     player->setAudioOutput(new QAudioOutput(player));
 #endif
+                    if (auto configure = ITEAudioDevices::instance().configureOutput)
+                        configure(player);
                     player->setProperty("playerId", playerId);
                     player->setProperty("cursorPos", selected.anchor());
                     activePlayers.insert(playerId, player);

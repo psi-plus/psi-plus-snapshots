@@ -1,10 +1,10 @@
 {
-  "version": "2.1.41",
+  "version": "2.1.44",
   "revisions": {
-    ".": "2fb03054574687aa03b79d726887e2481c7bfde8",
+    ".": "65fc12d1ab2ad954fa0150877c12d2da4f873700",
     "3rdparty/http-parser": "ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d",
     "3rdparty/qhttp": "12655cbf310935f9671109c7d213809416d5055c",
-    "3rdparty/qite": "43019da994f54d955b7279a0aac3e6ad1902d758",
+    "3rdparty/qite": "09585b62113b8a6c3c86cfec890c04b871697145",
     "3rdparty/qsourcehighlite": "d78f0d4171580a18646b15425c449db3f2bb240a",
     "iris": "a16262c6e371de99c0d089b92c4c953c721d855e",
     "iris/3rdparty/jdns": "2933d52d00476b2404015167e4719774270d16e6",

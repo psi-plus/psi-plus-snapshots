@@ -26,6 +26,7 @@ list(APPEND HEADERS
     opt_roster_main.h
     opt_roster_muc.h
     opt_groupchat.h
+    opt_media.h
     opt_sound.h
     opt_messages.h
     opt_messages_common.h
@@ -64,6 +65,7 @@ list(APPEND SOURCES
     opt_roster_main.cpp
     opt_roster_muc.cpp
     opt_shortcuts.cpp
+    opt_media.cpp
     opt_sound.cpp
     opt_input.cpp
     opt_status.cpp
@@ -112,5 +114,5 @@ list(APPEND FORMS
 
 qt_wrap_ui(UI_FORMS ${FORMS})
 add_library(options STATIC ${SOURCES} ${HEADERS} ${UI_FORMS})
-target_link_libraries(options ${QT_LIBRARIES} tools widgets tabs)
+target_link_libraries(options psi_qr_dialog ${QT_LIBRARIES} tools widgets tabs)
 target_include_directories(options PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})

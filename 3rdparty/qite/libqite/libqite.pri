@@ -19,6 +19,7 @@ HEADERS += \
     $$PWD/qitevideo.h \
     $$PWD/qitevideoframe_p.h \
     $$PWD/qiteaudio.h \
+    $$PWD/qiteaudiodevices.h \
     $$PWD/qiteprogress.h \
     $$PWD/qiteaudiorecorder.h
 

@@ -18,6 +18,7 @@ under the License.
 */
 
 #include "qiteaudiorecorder.h"
+#include "qiteaudiodevices.h"
 #include "qiteaudio.h"
 
 #include <QAudioBuffer>
@@ -312,12 +313,16 @@ AudioRecorder::AudioRecorder(QObject *parent) : QObject(parent)
     audioSettings.setCodec("audio/x-opus");
     audioSettings.setQuality(QMultimedia::HighQuality);
     _recorder->setEncodingSettings(audioSettings, QVideoEncoderSettings(), "video/quicktime, variant=(string)iso");
+    if (auto configure = ITEAudioDevices::instance().configureInput)
+        configure(_recorder);
 #else
     QMediaFormat mediaFormat(QMediaFormat::MPEG4);
     mediaFormat.setAudioCodec(QMediaFormat::AudioCodec::AAC);
 
     _audioInput = new QAudioInput(this);
     _audioInput->setDevice(QMediaDevices::defaultAudioInput());
+    if (auto configure = ITEAudioDevices::instance().configureInput)
+        configure(_audioInput);
     _audioInput->setMuted(false);
 
     _recorder->setQuality(QMediaRecorder::HighQuality);
