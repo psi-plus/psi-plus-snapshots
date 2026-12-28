@@ -460,6 +460,7 @@ void Client::cancelPendingDecryptionJobs()
 {
     // Each stanza has an independent job; disconnect cancels them all.
     // Destroy the jobs now, not in a later event-loop iteration.
+    d->encryptionManager->resetLiveMessages();
     auto pending = std::move(d->pendingIncomingDecryptionJobs);
     d->pendingIncomingDecryptionJobs.clear();
     qDeleteAll(pending);
@@ -591,6 +592,35 @@ static EncryptionJob *missingEncryptionSession(EncryptionManager *registry, cons
     return job;
 }
 
+static bool isDirectChat(const QDomElement &xml)
+{
+    const auto type = xml.attribute(QStringLiteral("type"));
+    return xml.tagName() == QLatin1String("message")
+        && (type.isEmpty() || type == QLatin1String("normal") || type == QLatin1String("chat"));
+}
+
+EncryptionJob *Client::decryptIncoming(const QDomElement &xml, EncryptionMethod *method, const EncryptionContext &context,
+                                        EncryptionSessionPurpose purpose)
+{
+    const auto methodId = method->id();
+    const auto decrypt = [&] {
+        auto *job = d->incomingEncryptedStanzaHandler
+            ? d->incomingEncryptedStanzaHandler(xml, methodId, context, purpose) : nullptr;
+        return job ? job : missingEncryptionSession(d->encryptionManager, methodId);
+    };
+    const bool direct = purpose == EncryptionSessionPurpose::Message;
+    if ((!direct && purpose != EncryptionSessionPurpose::Carbon) || !isDirectChat(xml) || context.isArchiveReplay())
+        return decrypt();
+    const Jid from(xml.attribute(QStringLiteral("from")));
+    const Jid to(xml.attribute(QStringLiteral("to")));
+    if (from.resource().isEmpty() || !from.compare(jid(), false)
+        || !(to.compare(jid(), false) || (direct && !xml.hasAttribute(QStringLiteral("to")))))
+        return decrypt();
+    // The carbon wrapper was validated by CarbonsManager before this call.
+    const bool received = direct || xml.parentNode().parentNode().toElement().tagName() == QLatin1String("received");
+    return d->encryptionManager->receiveSelfMessage(from, xml, method, received, decrypt);
+}
+
 void Client::distribute(const QDomElement &x)
 {
     static QString fromAttr(QStringLiteral("from"));
@@ -699,11 +729,9 @@ void Client::distribute(const QDomElement &x)
         const auto     purpose = x.tagName() != QLatin1String("message") ? EncryptionSessionPurpose::Protocol
                 : x.attribute(QStringLiteral("type")) == QLatin1String("groupchat") ? EncryptionSessionPurpose::Groupchat
                                                                                     : EncryptionSessionPurpose::Message;
-        EncryptionJob *job     = d->incomingEncryptedStanzaHandler
-                ? d->incomingEncryptedStanzaHandler(x, method->id(), context, purpose)
-                : nullptr;
+        auto *job = decryptIncoming(x, method, context, purpose);
         if (!job)
-            job = missingEncryptionSession(d->encryptionManager, method->id());
+            return;
         const QString methodId = method->id();
         const QPointer<EncryptionMethod> methodGuard(method);
         auto          finish   = [this, job, methodId, peer, archiveReplay, deliverFailure, methodGuard, x]() {
@@ -760,11 +788,9 @@ bool Client::distributeEncryptedCarbon(const QDomElement &x)
     const Jid         peer = forwardedFrom.bare() == jid().bare() ? forwardedTo : forwardedFrom;
     EncryptionContext context;
     context.options.insert(QStringLiteral("forwardedCarbon"), true);
-    EncryptionJob *job = d->incomingEncryptedStanzaHandler
-        ? d->incomingEncryptedStanzaHandler(forwarded, method->id(), context, EncryptionSessionPurpose::Carbon)
-        : nullptr;
+    auto *job = decryptIncoming(forwarded, method, context, EncryptionSessionPurpose::Carbon);
     if (!job)
-        job = missingEncryptionSession(d->encryptionManager, method->id());
+        return true;
     const QString     methodId = method->id();
     const QDomElement original = x;
     const QPointer<EncryptionMethod> methodGuard(method);
@@ -945,6 +971,9 @@ EncryptionJob *Client::sendEncrypted(const QDomElement &stanza, EncryptedSession
         // The transport may synchronously deliver the echo during write.
         if (!original.isNull())
             d->mucManager->rememberEncryptedEcho(original.documentElement(), metadata);
+        else if (isDirectChat(outgoing.element())
+                 && Jid(outgoing.element().attribute(QStringLiteral("to"))).compare(jid(), false))
+            d->encryptionManager->rememberSelfSend(jid(), outgoing.element(), job->metadata());
         stream->write(outgoing);
     };
     if (job->isFinished())

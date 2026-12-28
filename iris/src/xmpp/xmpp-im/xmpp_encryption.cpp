@@ -9,6 +9,7 @@
 
 #include "xmpp_encryption.h"
 
+#include <QCache>
 #include <QPointer>
 #include <QSet>
 
@@ -315,12 +316,127 @@ EncryptionJob *EncryptionMethod::prepareDecryptionRecovery(const EncryptionMetad
 
 EncryptionJob *EncryptionMethod::recoverDecryption(const EncryptionMetadata &) { return unsupportedJob(this); }
 
+Jid EncryptionMethod::prepareRoutedMessage(const Jid &address, const Jid &, EncryptionContext &) const
+{
+    return address;
+}
+
+QString EncryptionMethod::liveMessageKey(const QDomElement &) const { return {}; }
+
 class EncryptionManager::Private {
 public:
     QList<QPointer<EncryptionMethod>> methods;
+
+    // No plaintext, XML or session references survive a completed operation.
+    struct Delivery {
+        QString id, origin;
+        bool    received = false;
+    };
+    QCache<QString, Delivery> completed { 256 };
+    QHash<QString, std::shared_ptr<Delivery>> pending;
+
+    static QString key(const QString &method, const Jid &from, const QString &fingerprint)
+    {
+        return method + QChar(0) + from.full() + QChar(0) + fingerprint;
+    }
 };
 
-EncryptionManager::EncryptionManager(QObject *parent) : QObject(parent), d(std::make_unique<Private>()) { }
+void EncryptionManager::resetLiveMessages()
+{
+    d->pending.clear();
+    d->completed.clear();
+}
+
+void EncryptionManager::rememberSelfSend(const Jid &owner, const QDomElement &wire, const EncryptionMetadata &metadata)
+{
+    auto *provider = method(metadata.methodId);
+    if (!provider || owner.resource().isEmpty() || metadata.protocolOnly || metadata.ciphertextFingerprint.isEmpty())
+        return;
+    const auto fingerprint = provider->liveMessageKey(wire);
+    if (fingerprint != metadata.ciphertextFingerprint)
+        return;
+    const auto id = wire.attribute(QStringLiteral("id"));
+    d->completed.insert(Private::key(metadata.methodId, owner, fingerprint), new Private::Delivery { id, {}, false });
+}
+
+EncryptionJob *EncryptionManager::receiveSelfMessage(const Jid &from, const QDomElement &wire, EncryptionMethod *method,
+                                                       bool received, const std::function<EncryptionJob *()> &decrypt)
+{
+    const auto fingerprint = method->liveMessageKey(wire);
+    if (fingerprint.isEmpty())
+        return decrypt();
+    const auto methodId = method->id();
+    const auto key = Private::key(methodId, from, fingerprint);
+    if (auto *done = d->completed.object(key)) {
+        if (received && !done->received) {
+            done->received = true;
+            const auto copy = *done;
+            emit selfMessageDelivered(from, copy.id, copy.origin);
+        }
+        return nullptr;
+    }
+    if (auto pending = d->pending.value(key)) {
+        pending->received |= received;
+        return nullptr;
+    }
+
+    // Reserve before calling the host: a synchronous decrypt can re-enter
+    // stanza dispatch. Only the first envelope owns the actual job.
+    const auto entry = std::make_shared<Private::Delivery>();
+    entry->received = received;
+    d->pending.insert(key, entry);
+    auto *job = decrypt();
+    const auto discard = [this, key, entry] {
+        if (d->pending.value(key) == entry)
+            d->pending.remove(key);
+    };
+    if (!job) {
+        discard();
+        return nullptr;
+    }
+    const auto finish = [this, key, entry, job, methodId, fingerprint, from, received] {
+        if (d->pending.value(key) != entry)
+            return;
+        d->pending.remove(key);
+        const auto &metadata = job->metadata();
+        if (!job->success() || metadata.protocolOnly || metadata.methodId != methodId
+            || metadata.ciphertextFingerprint != fingerprint)
+            return;
+        const auto plain = job->stanza();
+        entry->id = plain.attribute(QStringLiteral("id"));
+        for (auto child = plain.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+            if (child.namespaceURI() == QLatin1String("urn:xmpp:sid:0") && child.localName() == QLatin1String("origin-id")) {
+                entry->origin = child.attribute(QStringLiteral("id"));
+                break;
+            }
+        }
+        d->completed.insert(key, new Private::Delivery(*entry));
+        // A direct first copy carries delivery itself. A sent carbon needs
+        // the separate delivery observed while its job was pending.
+        if (!received && entry->received)
+            emit selfMessageDelivered(from, entry->id, entry->origin);
+    };
+    if (job->isFinished())
+        finish();
+    else {
+        connect(job, &QObject::destroyed, this, discard);
+        connect(job, &EncryptionJob::finished, this, finish);
+    }
+    return job;
+}
+
+EncryptionManager::EncryptionManager(QObject *parent) : QObject(parent), d(std::make_unique<Private>())
+{
+    connect(this, &EncryptionManager::methodUnregistered, this, [this](const QString &id) {
+        const auto prefix = id + QChar(0);
+        for (const auto &key : d->completed.keys())
+            if (key.startsWith(prefix))
+                d->completed.remove(key);
+        for (const auto &key : d->pending.keys())
+            if (key.startsWith(prefix))
+                d->pending.remove(key);
+    });
+}
 EncryptionManager::~EncryptionManager() = default;
 
 bool EncryptionManager::registerMethod(EncryptionMethod *method)

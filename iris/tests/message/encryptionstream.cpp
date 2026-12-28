@@ -161,6 +161,7 @@ public:
             return {};
         return stanza.firstChildElement(QStringLiteral("encrypted")).attribute(QStringLiteral("digest"));
     }
+    QString liveMessageKey(const QDomElement &stanza) const override { return stanzaFingerprint(stanza); }
     bool             canDecrypt(const QDomElement &stanza) const override
     {
         return stanza.firstChildElement(QStringLiteral("encrypted")).namespaceURI()
@@ -208,6 +209,81 @@ public:
         return caps.testFlag(XmppStanza) ? new Session(this, context) : nullptr;
     }
 };
+
+static void exerciseSelfDelivery()
+{
+    TestConnector connector;
+    TestStream stream(&connector);
+    DeferredMethod method;
+    Client client;
+    const Jid owner("bob@example.test/device"), sibling("bob@example.test/mobile");
+    client.start(owner.domain(), owner.node(), {}, owner.resource());
+    client.connectToServer(&stream, owner);
+    auto *registry = client.encryptionManager();
+    check(registry->registerMethod(&method), "Cannot register self delivery method");
+    EncryptionContext operation;
+    check(method.prepareRoutedMessage(sibling, {}, operation) == sibling && operation.recipients.isEmpty(),
+          "Default method changed private route");
+    auto *session = registry->startSession(method.id(), EncryptionMethod::XmppStanza);
+    check(session, "Cannot create test session");
+    client.setIncomingEncryptedStanzaHandler([session](const QDomElement &wire, const QString &,
+                                                       const EncryptionContext &ctx, Client::EncryptionSessionPurpose) {
+        return session->decrypt(wire, ctx);
+    });
+    QStringList confirmations;
+    QObject::connect(registry, &EncryptionManager::selfMessageDelivered, &client,
+                     [&](const Jid &from, const QString &id, const QString &origin) {
+                         confirmations.append(from.full() + id + origin);
+                     });
+
+    Message note(owner.bare());
+    note.setType(Message::Type::Chat);
+    note.setId(QStringLiteral("wire"));
+    note.setBody(QStringLiteral("hello"));
+    auto *sent = client.sendMessageEncrypted(note, session);
+    check(sent->success(), "Failed self send");
+    auto xml = sent->stanza().cloneNode(true).toElement();
+    xml.setAttribute(QStringLiteral("from"), owner.full());
+    stream.inject(xml);
+    stream.inject(xml);
+    check(method.pending.isEmpty() && confirmations == QStringList { owner.full() + note.id() },
+          "Local echo decrypted or confirmed twice");
+
+    // Same ciphertext but a different resource. A received copy arrives
+    // before the sent carbon has revealed its protected origin ID.
+    xml.setAttribute(QStringLiteral("from"), sibling.full());
+    QDomDocument doc;
+    auto outer = doc.createElementNS(QStringLiteral("jabber:client"), QStringLiteral("message"));
+    doc.appendChild(outer);
+    outer.setAttribute(QStringLiteral("from"), owner.bare());
+    outer.setAttribute(QStringLiteral("to"), owner.full());
+    auto carbon = doc.createElementNS(QStringLiteral("urn:xmpp:carbons:2"), QStringLiteral("sent"));
+    outer.appendChild(carbon);
+    auto forwarded = doc.createElementNS(QStringLiteral("urn:xmpp:forward:0"), QStringLiteral("forwarded"));
+    carbon.appendChild(forwarded);
+    forwarded.appendChild(doc.importNode(xml, true));
+    stream.inject(outer);
+    xml.removeAttribute(QStringLiteral("to"));
+    stream.inject(xml);
+    check(method.pending.size() == 1 && confirmations.size() == 1, "Duplicate started a second job or confirmed early");
+    note.setFrom(sibling);
+    note.setOriginId(QStringLiteral("protected"));
+    EncryptionMetadata metadata;
+    metadata.methodId = method.id();
+    metadata.ciphertextFingerprint = method.stanzaFingerprint(xml);
+    method.pending.first().job->complete(note.toStanza(&stream).element(), metadata);
+    stream.inject(xml);
+    check(method.pending.size() == 1 && confirmations.size() == 2
+              && confirmations.last() == sibling.full() + note.id() + note.originId(),
+          "Deferred self delivery lost the protected identity or delivered twice");
+    xml.firstChildElement(QStringLiteral("encrypted")).setAttribute(QStringLiteral("digest"), QStringLiteral("new"));
+    stream.inject(xml);
+    check(method.pending.size() == 2, "Reused message ID suppressed different ciphertext");
+    method.pending.last().job->fail(EncryptionJob::Error::Cancelled);
+    stream.inject(xml);
+    check(method.pending.size() == 3, "Failed decryption poisoned later retry");
+    client.close();
+}
 
 static void exercisePendingIncomingCancellation()
 {
@@ -791,6 +867,7 @@ int main(int argc, char **argv)
     manager.unregisterMethod(&method);
     check(registrySession->isClosing(), "Unregistering a method did not close its sessions");
     check(!registrySession->encryptChunk(QByteArray("more"))->success(), "A closed session accepted another operation");
+    exerciseSelfDelivery();
     exercisePendingIncomingCancellation();
     qInfo("Stream session routing, pending-job cancellation and final authentication passed");
     return 0;

@@ -287,6 +287,8 @@ private:
     void requestRoster();
     void distribute(const QDomElement &);
     bool distributeEncryptedCarbon(const QDomElement &);
+    EncryptionJob *decryptIncoming(const QDomElement &, EncryptionMethod *, const EncryptionContext &,
+                                   EncryptionSessionPurpose);
     void distributeDecrypted(const QDomElement &, const EncryptionMetadata *metadata,
                              const QDomElement &decryptedStanza = {});
     void importRoster(const Roster &);

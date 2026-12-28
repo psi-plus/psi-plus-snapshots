@@ -79,6 +79,8 @@ public:
     /** Identifies the ciphertext independently of its stanza envelope. */
     static QString ciphertextFingerprint(const QDomElement &message);
     QString stanzaFingerprint(const QDomElement &stanza) const override;
+    QString liveMessageKey(const QDomElement &stanza) const override;
+    Jid prepareRoutedMessage(const Jid &address, const Jid &identity, EncryptionContext &operation) const override;
 
     QString               id() const override;
     QString               name() const override;

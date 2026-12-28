@@ -32,6 +32,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -321,6 +322,18 @@ public:
      */
     virtual EncryptionJob *recoverDecryption(const EncryptionMetadata &metadata);
 
+    // A service routes a private message through address (e.g. room/nick).
+    // identity is the verified peer, or empty if unknown. Configure only this
+    // operation and return the peer for trust/discovery, or an invalid JID to
+    // reject the route. Never change the conversation or XML destination.
+    virtual Jid prepareRoutedMessage(const Jid &address, const Jid &identity, EncryptionContext &operation) const;
+
+    // Opt in to coalescing live copies of a message on the same route.
+    // Return the complete ciphertext fingerprint used in successful metadata,
+    // or empty when each envelope needs independent processing. A history
+    // fingerprint alone does not imply interchangeable live deliveries.
+    virtual QString liveMessageKey(const QDomElement &stanza) const;
+
 signals:
     void featuresChanged();
 };
@@ -363,8 +376,16 @@ signals:
     void featuresChanged();
     void methodRegistered(const QString &id);
     void methodUnregistered(const QString &id);
+    // A suppressed direct delivery or received carbon confirmed a message
+    // sent to this account. IDs belong to the original send/decoded message.
+    void selfMessageDelivered(const Jid &from, const QString &id, const QString &originId);
 
 private:
+    friend class Client;
+    void resetLiveMessages();
+    void rememberSelfSend(const Jid &owner, const QDomElement &wire, const EncryptionMetadata &metadata);
+    EncryptionJob *receiveSelfMessage(const Jid &from, const QDomElement &wire, EncryptionMethod *method,
+                                      bool received, const std::function<EncryptionJob *()> &decrypt);
     class Private;
     std::unique_ptr<Private> d;
 };

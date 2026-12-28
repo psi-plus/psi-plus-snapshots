@@ -3459,6 +3459,25 @@ public:
     }
 };
 
+// The host establishes the routing facts. Only OMEMO needs to use the
+// underlying account for device discovery, trust and SCE verification.
+static const auto OmemoRouteOption = QStringLiteral("omemoRoute");
+
+Jid OmemoEncryption::prepareRoutedMessage(const Jid &address, const Jid &identity, EncryptionContext &operation) const
+{
+    if (!address.isValid() || address.resource().isEmpty() || !identity.isValid() || identity.node().isEmpty()
+        || address.compare(identity, false) || operation.isArchiveReplay())
+        return {};
+    operation.recipients = { identity };
+    operation.options.insert(OmemoRouteOption, address.full());
+    return identity;
+}
+
+QString OmemoEncryption::liveMessageKey(const QDomElement &stanza) const
+{
+    return isProtocolOnlyStanza(stanza) ? QString() : ciphertextFingerprint(stanza);
+}
+
 class OmemoEncryptedSession final : public EncryptedSession {
 public:
     OmemoEncryptedSession(OmemoEncryption *method, const EncryptionContext &context) :
@@ -3479,6 +3498,12 @@ public:
             return job;
         }
 
+        if (context.options.contains(OmemoRouteOption)
+            && (context.isArchiveReplay() || Jid(xml.attribute(QStringLiteral("to"))).full()
+                    != context.options.value(OmemoRouteOption).toString())) {
+            job->fail(EncryptionJob::Error::InvalidInput, QStringLiteral("Stale OMEMO recipient route"));
+            return job;
+        }
         const bool groupchat = xml.attribute(QStringLiteral("type")) == QLatin1String("groupchat");
         if (groupchat && context.recipients.isEmpty()) {
             job->fail(EncryptionJob::Error::NoRecipients, QStringLiteral("OMEMO groupchat requires member JIDs"));
@@ -3909,7 +3934,17 @@ public:
             return job;
         }
         Jid sender = outerSender;
-        if (isMuc) {
+        const bool routed = context.options.contains(OmemoRouteOption);
+        if (routed) {
+            if (context.isArchiveReplay() || xml.attribute(QStringLiteral("type")) != QLatin1String("chat")
+                || outerSender.full() != context.options.value(OmemoRouteOption).toString()
+                || context.recipients.size() != 1 || context.recipients.first().node().isEmpty()
+                || context.recipients.first().compare(outerSender, false)) {
+                job->fail(EncryptionJob::Error::AuthenticationFailed, QStringLiteral("Invalid OMEMO sender route"));
+                return job;
+            }
+            sender = context.recipients.first();
+        } else if (isMuc) {
             sender = Jid(context.options.value(QStringLiteral("mucRealSender")).toString());
             if (outerSender.resource().isEmpty() || !sender.isValid() || sender.node().isEmpty()
                 || !sender.resource().isEmpty()) {
@@ -4063,7 +4098,7 @@ public:
             profile.affixes = StanzaContentEncryption::RandomPadding | StanzaContentEncryption::From;
             // OMEMO §5.5.1 requires <to/> for MUC, even when the MUC
             // service rewrites the stanza's outer 'to' to our full JID.
-            if (isMuc || !xml.attribute(QStringLiteral("to")).isEmpty())
+            if (isMuc || routed || !xml.attribute(QStringLiteral("to")).isEmpty())
                 profile.affixes |= StanzaContentEncryption::To;
             profile.minimumEnvelopeSize = d->minimumEnvelopeSize;
 
@@ -4073,7 +4108,7 @@ public:
             // for delivery after verifying BOTH affixes.
             QDomDocument checkedDocument;
             QDomElement  checkedOuter = xml;
-            if (isMuc) {
+            if (isMuc || routed) {
                 checkedOuter = checkedDocument.importNode(xml, true).toElement();
                 checkedDocument.appendChild(checkedOuter);
                 checkedOuter.setAttribute(QStringLiteral("from"), sender.bare());
@@ -4088,7 +4123,7 @@ public:
             }
             restoredDocument = std::move(*restored);
             restoredStanza   = restoredDocument.documentElement();
-            if (isMuc) {
+            if (isMuc || routed) {
                 restoredStanza.setAttribute(QStringLiteral("from"), outerSender.full());
                 if (xml.hasAttribute(QStringLiteral("to")))
                     restoredStanza.setAttribute(QStringLiteral("to"), xml.attribute(QStringLiteral("to")));

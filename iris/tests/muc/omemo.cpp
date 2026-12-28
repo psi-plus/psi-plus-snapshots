@@ -73,6 +73,45 @@ void exerciseHostOwnedIncomingSessions(Endpoint &alice, Endpoint &bob)
     qInfo("OMEMO host-owned incoming session routing passed");
 }
 
+void exercisePrivateRoute(Endpoint &alice, Endpoint &bob)
+{
+    const Jid source(QStringLiteral("room@conference.example.test/Alice"));
+    const Jid target(QStringLiteral("room@conference.example.test/Bob"));
+    EncryptionContext send, receive;
+    check(!alice.omemo->prepareRoutedMessage(target, {}, send).isValid(), "Accepted anonymous route");
+    check(!alice.omemo->prepareRoutedMessage(target, source, send).isValid(), "Accepted room as real peer");
+    check(alice.omemo->prepareRoutedMessage(target, bob.jid, send) == bob.jid, "Wrong trust peer");
+    check(bob.omemo->prepareRoutedMessage(source, alice.jid, receive) == alice.jid, "Wrong sender route");
+    send.options.insert(QStringLiteral("omemoProtocol"), QStringLiteral("omemo2"));
+    Message plain(target);
+    plain.setType(Message::Type::Chat);
+    plain.setFrom(alice.jid);
+    plain.setBody(QStringLiteral("private"));
+    auto *tx = alice.client.encryptionManager()->startSession(OmemoEncryption::methodId(), EncryptionMethod::XmppStanza);
+    auto *rx = bob.client.encryptionManager()->startSession(OmemoEncryption::methodId(), EncryptionMethod::XmppStanza);
+    check(tx && rx, "Cannot create private sessions");
+    auto *job = wait(tx->encrypt(plain.toStanza(&alice.stream).element(), send), alice, bob);
+    check(job->success() && job->stanza().attribute(QStringLiteral("to")) == target.full(), "Private route changed");
+    auto wire = job->stanza().cloneNode(true).toElement();
+    wire.setAttribute(QStringLiteral("from"), source.full());
+    wire.removeAttribute(QStringLiteral("to"));
+    auto replay = receive;
+    replay.setArchiveReplay();
+    check(!wait(rx->decrypt(wire, replay), alice, bob)->success(), "Used today's occupant for an archive");
+    auto other = wire.cloneNode(true).toElement();
+    other.setAttribute(QStringLiteral("from"), target.full());
+    check(!wait(rx->decrypt(other, receive), alice, bob)->success(), "Reused route for another occupant");
+    auto *opened = wait(rx->decrypt(wire, receive), alice, bob);
+    check(opened->success() && opened->metadata().sender.compare(alice.jid, false)
+              && !opened->metadata().ciphertextFingerprint.isEmpty()
+              && opened->stanza().attribute(QStringLiteral("from")) == source.full()
+              && !opened->stanza().hasAttribute(QStringLiteral("to"))
+              && opened->stanza().firstChildElement(QStringLiteral("body")).text() == QStringLiteral("private"),
+          "Private OMEMO did not separate identity and address");
+    tx->close();
+    rx->close();
+}
+
 void exerciseMuc(Endpoint &alice, Endpoint &bob)
 {
     const Jid room(QStringLiteral("garden@conference.example.test"));
@@ -533,6 +572,7 @@ int main(int argc, char **argv)
                   == (EncryptionMethod::MembersOnly | EncryptionMethod::NonAnonymous | EncryptionMethod::MemberJids),
               "Incorrect OMEMO groupchat requirements");
         exerciseHostOwnedIncomingSessions(alice, bob);
+        exercisePrivateRoute(alice, bob);
         exerciseMuc(alice, bob);
         exerciseMucSelfEcho(alice, bob);
         exerciseGroupchatTrustDiscovery();
