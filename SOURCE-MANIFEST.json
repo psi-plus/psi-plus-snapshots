@@ -1,7 +1,7 @@
 {
-  "version": "2.1.48",
+  "version": "2.1.49",
   "revisions": {
-    ".": "3d545083783c3b902365a30efbc0f0ba23802202",
+    ".": "ecb9a271dfa7f8448813bd1ac21ca3887fa715ee",
     "3rdparty/http-parser": "ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d",
     "3rdparty/qhttp": "12655cbf310935f9671109c7d213809416d5055c",
     "3rdparty/qite": "09585b62113b8a6c3c86cfec890c04b871697145",
