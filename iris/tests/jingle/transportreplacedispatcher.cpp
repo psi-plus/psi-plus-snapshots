@@ -173,6 +173,38 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
+    {
+        Fixture f;
+        int     terminated = 0;
+        QObject::connect(&f.session, &J::Session::terminated, [&] { ++terminated; });
+        auto sendInfo = [&] {
+            const auto before = f.stream.written.size();
+            f.transports.first()->setHasUpdates(true);
+            emit f.apps.first()->updated();
+            flush();
+            check(f.stream.written.size() == before + 1, "expected one pending transport update");
+            return f.sent("transport-info");
+        };
+        f.acknowledge(sendInfo(), true);
+        check(f.session.state() == J::State::Pending, "transport ACK must not accept the session");
+        const auto update = sendInfo();
+        const auto count  = f.stream.written.size();
+        auto       iq     = f.client.doc()->createElement("iq");
+        iq.setAttribute("from", f.peer.full());
+        iq.setAttribute("id", update.attribute("id"));
+        iq.setAttribute("type", "error");
+        auto error = J::ErrorUtil::make(*f.client.doc(), J::ErrorUtil::UnknownSession,
+                                        Stanza::Error::ErrorType::Cancel, Stanza::Error::ErrorCond::ItemNotFound);
+        iq.appendChild(error.toXml(*f.client.doc(), "jabber:client"));
+        check(f.client.rootTask()->take(iq), "transport error did not reach JT");
+        flush();
+        check(terminated == 1 && f.session.state() == J::State::Finished, "unknown SID left session pending");
+        for (auto content : f.apps)
+            check(content->state() == J::State::Finished, "unknown SID stranded a sibling application");
+        check(f.session.lastError() && J::ErrorUtil::jingleCondition(*f.session.lastError()) == J::ErrorUtil::UnknownSession,
+              "session lost the peer error");
+        check(f.stream.written.size() == count, "sent another IQ for an unknown SID");
+    }
     for (bool success : { true, false }) {
         Fixture    f;
         const auto proposal  = f.propose();

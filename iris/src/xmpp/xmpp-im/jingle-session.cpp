@@ -227,6 +227,7 @@ namespace XMPP { namespace Jingle {
 
         QString sid;
         Jid     origFrom;   // "from" attr of IQ.
+        bool    mucPeer = false;
         Jid     otherParty; // either "from" or initiator/responder. it's where to send all requests.
         Jid     localParty; // that one will be set as initiator/responder if provided
         Session::PeerAuthentication peerAuthentication;
@@ -338,11 +339,13 @@ namespace XMPP { namespace Jingle {
         {
             QDomDocument &doc = *manager->client()->doc();
             Jingle        jingle(action, sid);
-            if (action == Action::SessionInitiate) {
-                jingle.setInitiator(manager->client()->jid());
-            }
-            if (action == Action::SessionAccept) {
-                jingle.setResponder(manager->client()->jid());
+            // A MUC rewrites the IQ envelope, not Jingle payload attributes.
+            // Let the occupant address identify us, regardless of room visibility.
+            if (!mucPeer) {
+                if (action == Action::SessionInitiate)
+                    jingle.setInitiator(manager->client()->jid());
+                else if (action == Action::SessionAccept)
+                    jingle.setResponder(manager->client()->jid());
             }
             auto                xml = jingle.toXml(&doc);
             QList<ContentGroup> includedGroups;
@@ -425,6 +428,16 @@ namespace XMPP { namespace Jingle {
                 waitingAck = false;
                 const auto error
                     = jt->success() ? std::optional<Stanza::Error>() : std::optional<Stanza::Error>(jt->error());
+                // XEP-0166 unknown-session applies to the whole SID, even on a
+                // transport-info sent before session-accept. There is no peer
+                // session left to retry, replace a transport or terminate.
+                if (error && ErrorUtil::jingleCondition(*error) == ErrorUtil::UnknownSession) {
+                    lastError = error;
+                    if (!terminateReason.isValid())
+                        terminateReason = Reason(Reason::Gone, QStringLiteral("Peer reported unknown-session"));
+                    setSessionFinished();
+                    return;
+                }
                 QPointer<Session> session(q);
                 q->tieBreaker()->outgoingFinished(tieBreakTransaction, error);
                 if (!session)
@@ -2837,6 +2850,8 @@ namespace XMPP { namespace Jingle {
         d->role                           = role;
         d->manager                        = manager;
         d->otherParty                     = peer;
+        // Remember the route even if we leave during asynchronous preparation.
+        d->mucPeer                        = !manager->client()->groupChatNick(peer.domain(), peer.node()).isEmpty();
         d->groupingAllowed                = checkPeerCaps(QLatin1String("urn:ietf:rfc:5888"));
         d->contentAddTieBreakRegistration = tieBreaker_.registerResolver(Action::ContentAdd, &d->contentAddTieBreak);
         d->stepTimer.setSingleShot(true);
@@ -3563,7 +3578,7 @@ namespace XMPP { namespace Jingle {
         }
         d->sid      = jingle.sid();
         d->origFrom = d->otherParty;
-        if (jingle.initiator().isValid() && !jingle.initiator().compare(d->origFrom)) {
+        if (!d->mucPeer && jingle.initiator().isValid() && !jingle.initiator().compare(d->origFrom)) {
             d->otherParty = jingle.initiator();
         }
 

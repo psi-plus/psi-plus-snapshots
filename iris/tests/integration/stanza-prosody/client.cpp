@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "../prosody-common/xmppendpoint.h"
 
+#include <iris/jingle-ft.h>
+#include <iris/jingle-session.h>
 #include <iris/xmpp_discoitem.h>
 #include <iris/xmpp_message.h>
 #include <iris/xmpp_tasks.h>
@@ -10,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDomDocument>
 #include <QEventLoop>
+#include <QPointer>
 #include <QTimer>
 #include <QXmlStreamReader>
 
@@ -294,6 +297,110 @@ bool discoCaps(Client *requester, Client *responder)
         && readControl;
 }
 
+namespace J = XMPP::Jingle;
+
+// Inspect both deliveries after server routing. Keep IBB deterministic and
+// stop after signaling, before supplying any file bytes.
+bool jingleHandshake(Client *alice, Client *bob, const Jid &aliceAddress, const Jid &bobAddress, bool muc)
+{
+    QObject scope;
+    bool offer = false, answer = false, activated = false, ended = false;
+    auto observe = [&](Client *receiver, const Jid &from, const QString &action, const QString &attr, bool &seen) {
+        QObject::connect(receiver, &Client::xmlIncoming, &scope, [&, from, action, attr](const QString &xml) {
+            const auto iq = parseWire(xml).documentElement().firstChildElement();
+            const auto jingle = iq.firstChildElement("jingle");
+            if (iq.attribute("type") != "set" || iq.attribute("from") != from.full()
+                || jingle.namespaceURI() != "urn:xmpp:jingle:1" || jingle.attribute("action") != action)
+                return;
+            if (!muc) {
+                seen = jingle.attribute(attr) == from.full();
+                return;
+            }
+            // The recipient's real JID belongs in the delivered IQ's outer "to".
+            QDomDocument payload;
+            payload.appendChild(payload.importNode(jingle, true));
+            const auto body = payload.toString();
+            seen = !jingle.hasAttribute("initiator") && !jingle.hasAttribute("responder")
+                && !body.contains(alice->jid().bare()) && !body.contains(bob->jid().bare());
+        });
+    };
+    observe(bob, aliceAddress, "session-initiate", "initiator", offer);
+    observe(alice, bobAddress, "session-accept", "responder", answer);
+    QObject::connect(bob->jingleManager(), &J::Manager::incomingSession, &scope, [&](J::Session *incoming) {
+        if (incoming->peer() != aliceAddress || incoming->preferredApplication() != J::FileTransfer::NS)
+            return;
+        QObject::connect(incoming, &J::Session::terminated, &scope, [&] { ended = true; });
+        incoming->accept();
+    });
+    QPointer<J::Session> session = alice->jingleManager()->newSession(bobAddress);
+    if (!session)
+        return false;
+    auto *ft = static_cast<J::FileTransfer::Application *>(
+        session->newContent(J::FileTransfer::NS, J::Origin::Responder));
+    if (!check(ft != nullptr, "Cannot create file request"))
+        return false;
+    J::FileTransfer::File file;
+    file.setName(QStringLiteral("privacy.bin"));
+    file.setSize(4);
+    file.addHash(Hash(Hash::Sha256, QCryptographicHash::hash("test", QCryptographicHash::Sha256)));
+    ft->setFile(file);
+    if (!check(ft->setTransport(session->newOutgoingTransport(QStringLiteral("urn:xmpp:jingle:transports:ibb:1"))),
+               "Cannot bind IBB"))
+        return false;
+    session->addContent(ft);
+    QObject::connect(session, &J::Session::activated, &scope, [&] { activated = true; });
+    session->initiate();
+    if (!check(waitFor([&] { return activated || !session; }) && activated && session, "Jingle handshake failed"))
+        return false;
+    session->terminate(J::Reason::Cancel);
+    return check(waitFor([&] { return ended; }), "Responder did not receive termination")
+        && check(offer, "Unexpected session-initiate identity or route")
+        && check(answer, "Unexpected session-accept identity or route");
+}
+
+bool mucHandshake(Client *alice, Client *bob, bool anonymous)
+{
+    const QString host = QStringLiteral("conference.localhost");
+    const QString room = anonymous ? QStringLiteral("private-jids") : QStringLiteral("public-jids");
+    const QString bare = room + "@" + host;
+    const Jid owner(bare + "/owner"), guest(bare + "/guest");
+    QObject scope;
+    bool created = false, configured = false, joined = false, sawOwner = false, disclosed = false;
+    QObject::connect(alice, &Client::groupChatJoined, &scope, [&](const Jid &jid) { created = jid == owner; });
+    if (!alice->groupChatJoin(host, room, "owner") || !check(waitFor([&] { return created; }), "Room creation failed"))
+        return false;
+    QObject::connect(alice, &Client::xmlIncoming, &scope, [&](const QString &xml) {
+        const auto iq = parseWire(xml).documentElement().firstChildElement();
+        if (iq.attribute("id") == room && iq.attribute("type") == "result")
+            configured = true;
+    });
+    alice->send(QStringLiteral(
+        "<iq type='set' to='%1' id='%2'><query xmlns='http://jabber.org/protocol/muc#owner'>"
+        "<x xmlns='jabber:x:data' type='submit'><field var='FORM_TYPE' type='hidden'>"
+        "<value>http://jabber.org/protocol/muc#roomconfig</value></field>"
+        "<field var='muc#roomconfig_whois'><value>%3</value></field></x></query></iq>")
+        .arg(bare, room, anonymous ? QStringLiteral("moderators") : QStringLiteral("anyone")));
+    if (!check(waitFor([&] { return configured; }), "Room configuration failed"))
+        return false;
+    QObject::connect(bob, &Client::groupChatPresence, &scope, [&](const Jid &jid, const Status &status) {
+        if (jid == owner && status.isAvailable() && status.hasMUCItem()) {
+            sawOwner = true;
+            disclosed = !status.mucItem().jid().isEmpty();
+        }
+        if (jid == guest && status.isAvailable())
+            joined = true;
+    });
+    if (!bob->groupChatJoin(host, room, "guest")
+        || !check(waitFor([&] { return sawOwner && joined; }), "Missing room presence")
+        || !check(disclosed == !anonymous, "Unexpected room JID visibility"))
+        return false;
+    const bool ok = jingleHandshake(alice, bob, owner, guest, true)
+        && jingleHandshake(bob, alice, guest, owner, true);
+    bob->groupChatLeave(host, room);
+    alice->groupChatLeave(host, room);
+    return ok;
+}
+
 struct Case {
     const char *name;
     bool (*run)(Client *, Client *);
@@ -346,6 +453,9 @@ int main(int argc, char **argv)
     const Case cases[] = {
         { "message-namespaces", messageNamespaces },
         { "disco-caps", discoCaps },
+        { "jingle-semi-anonymous", [](Client *a, Client *b) { return mucHandshake(a, b, true); } },
+        { "jingle-non-anonymous", [](Client *a, Client *b) { return mucHandshake(a, b, false); } },
+        { "jingle-direct", [](Client *a, Client *b) { return jingleHandshake(a, b, a->jid(), b->jid(), false); } },
     };
     for (const auto &test : cases) {
         qInfo().noquote() << "PROTOCOL_CASE=" << test.name;

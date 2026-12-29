@@ -38,3 +38,6 @@ log = {
 }
 
 VirtualHost "localhost"
+
+Component "conference.localhost" "muc"
+    restrict_room_creation = false
