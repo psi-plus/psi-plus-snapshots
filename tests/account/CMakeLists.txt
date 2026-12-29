@@ -13,6 +13,13 @@ target_link_libraries(account_connection_guard_test PRIVATE
     Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Test)
 add_test(NAME account_connection_guard COMMAND account_connection_guard_test)
 
+add_executable(console_output_test consoleoutput.cpp ../../src/consoleoutput.cpp ../../src/consoleoutput.h)
+set_target_properties(console_output_test PROPERTIES AUTOMOC ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(console_output_test PRIVATE ../../src)
+target_link_libraries(console_output_test PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Test)
+add_test(NAME console_output COMMAND console_output_test)
+set_tests_properties(console_output PROPERTIES TIMEOUT 40)
+
 add_executable(account_avatar_blob_inflight_test avatarblobinflighttest.cpp)
 set_target_properties(account_avatar_blob_inflight_test PROPERTIES AUTOMOC ON)
 target_include_directories(account_avatar_blob_inflight_test PRIVATE ../../src)
@@ -137,3 +144,20 @@ if(ACCOUNT_IRIS_TARGET)
     set_tests_properties(account_vcard_request_merge PROPERTIES TIMEOUT 15)
 
 endif()
+
+find_package(Qt${QT_DEFAULT_MAJOR_VERSION} REQUIRED COMPONENTS Gui Xml)
+add_executable(options_search_test optionssearchtest.cpp
+    ../../src/tools/optionstree/optionstree.cpp ../../src/tools/optionstree/optionstreemodel.cpp
+    ../../src/tools/optionstree/optionstreereader.cpp ../../src/tools/optionstree/optionstreewriter.cpp
+    ../../src/tools/optionstree/varianttree.cpp ../../src/tools/atomicxmlfile/atomicxmlfile.cpp)
+set_target_properties(options_search_test PROPERTIES AUTOMOC ON)
+target_include_directories(options_search_test PRIVATE ../../src/tools ../../src/tools/optionstree)
+target_link_libraries(options_search_test PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Test
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Gui Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+add_test(NAME options_search COMMAND options_search_test)
+
+add_executable(roster_toolbar_test rostertoolbartest.cpp)
+set_target_properties(roster_toolbar_test PROPERTIES AUTOMOC ON)
+target_include_directories(roster_toolbar_test PRIVATE ../../src)
+target_link_libraries(roster_toolbar_test PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Test Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+add_test(NAME roster_toolbar COMMAND roster_toolbar_test)

@@ -18,6 +18,10 @@
         <account comment="Default account options">
             <domain comment="Always use the same domain to register with. Leave this empty to allow the user to choose his server." type="QString"/>
         </account>
+        <client-info comment="Software information published to XMPP peers">
+            <share-version type="bool" comment="Publish the client version">true</share-version>
+            <share-os type="bool" comment="Publish the operating system name and version">true</share-os>
+        </client-info>
         <auto-update comment="Auto updater">
             <check-on-startup comment="Check for available updates on startup" type="bool">true</check-on-startup>
             <download type="bool">true</download>
@@ -106,6 +110,9 @@
             <chat comment="Chat dialog options">
                 <external-media-player type="QString"></external-media-player>
                 <native-theme type="QString">bubble</native-theme>
+                <classic>
+                    <message-gap type="int" comment="Space between Classic messages in pixels (0-10)">4</message-gap>
+                </classic>
                 <bubble>
                     <columns type="int">80</columns>
                     <allow-trailing type="bool">true</allow-trailing>
@@ -231,6 +238,7 @@ QLineEdit#le_status_text {
                 <grow-roster-upwards type="bool">true</grow-roster-upwards>
                 <contact-sort-style type="QString">status</contact-sort-style>
                 <disable-service-discovery type="bool">false</disable-service-discovery>
+                <pending-events-first type="bool">false</pending-events-first>
                 <enable-groups type="bool">true</enable-groups>
                 <ensure-contact-visible-on-event type="bool">true</ensure-contact-visible-on-event>
                 <group-sort-style type="QString">alpha</group-sort-style>
@@ -238,6 +246,7 @@ QLineEdit#le_status_text {
                 <raise-on-new-event type="bool">false</raise-on-new-event>
                 <quit-on-close type="bool">false</quit-on-close>
                 <raise-inactive type="bool">true</raise-inactive>
+                <activity-mode type="bool" comment="Show pending events and recent chats in the roster">false</activity-mode>
                 <show-avatar-frame type="bool">true</show-avatar-frame>
                 <show>
                     <agent-contacts type="bool">true</agent-contacts>
@@ -341,6 +350,9 @@ QLineEdit#le_status_text {
                 <roster-restore-width comment="Width the participant list is shown at again after it was hidden" type="int">150</roster-restore-width>
                 <roster-at-left type="bool">false</roster-at-left>
                 <native-theme type="QString">bubble</native-theme>
+                <classic>
+                    <message-gap type="int" comment="Space between Classic messages in pixels (0-10)">4</message-gap>
+                </classic>
                 <bubble>
                     <columns type="int">80</columns>
                     <allow-trailing type="bool">true</allow-trailing>
@@ -614,6 +626,7 @@ QLineEdit#le_status_text {
                 <can-close-inactive-tab type="bool">true</can-close-inactive-tab>
                 <minimize-on-close type="bool">false</minimize-on-close>
                 <show-tab-close-buttons type="bool">true</show-tab-close-buttons>
+                <in-roster type="bool">false</in-roster>
                 <put-tabs-at-bottom type="bool">false</put-tabs-at-bottom>
                 <use-tabs type="bool">true</use-tabs>
                 <mouse-middle-button type="QString">close</mouse-middle-button> <!-- hide|close|detach -->
@@ -665,6 +678,7 @@ QLineEdit#le_status_text {
                 <button_status type="QKeySequence" comment="Status"></button_status>
                 <enable_groups type="QKeySequence" comment="Enable Groups"></enable_groups>
                 <view_groups type="QKeySequence" comment="View Groups"></view_groups>
+                <show_activity type="QKeySequence" comment="Toggle Activity"></show_activity>
                 <show_offline type="QKeySequence" comment="Show Offline Contacts"></show_offline>
                 <show_away type="QKeySequence" comment="Show Away Contacts"></show_away>
                 <show_hidden type="QKeySequence" comment="Show Hidden Contacts"></show_hidden>
@@ -905,6 +919,8 @@ QLineEdit#le_status_text {
         </vcard>
         <xml-console>
             <enable-at-login type="bool">false</enable-at-login>
+            <login-accounts type="QStringList" comment="Account IDs with XMPP console startup enabled"/>
+            <skip-login-accounts type="QStringList" comment="Account IDs excluded from global XMPP console startup"/>
         </xml-console>
         <media>
             <require-end-to-end comment="Calls and whiteboards with contacts whose chat uses OMEMO only with OMEMO-verified encryption" type="bool">false</require-end-to-end>
