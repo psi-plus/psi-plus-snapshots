@@ -1534,6 +1534,12 @@ private slots:
         QApplication::sendEvent(target, &event);
         auto *menu = chat.findChild<QMenu *>(QStringLiteral("mamMessageContextMenu"));
         QVERIFY(menu);
+        auto *save = menu->findChild<QAction *>("mamSaveMedia");
+        QVERIFY(save);
+        QCOMPARE(account.saves, 0);
+        save->trigger();
+        QCOMPARE(account.saves, 1);
+        QCOMPARE(opener.saves, 0);
         const auto actionName = audio ? QStringLiteral("mamCopyAudioLink") : QStringLiteral("mamCopyVideoLink");
         auto *copy = menu->findChild<QAction *>(actionName);
         QCOMPARE(bool(copy), copyable);
@@ -1608,6 +1614,12 @@ private slots:
         auto *menu = chat.findChild<QMenu *>(QStringLiteral("mamMessageContextMenu"));
         QVERIFY(menu);
         auto *copyImage = menu->findChild<QAction *>(QStringLiteral("mamCopyImage"));
+        auto *save = menu->findChild<QAction *>("mamSaveMedia");
+        QVERIFY(save);
+        QCOMPARE(account.saves, 0);
+        save->trigger();
+        QCOMPARE(account.saves, 1);
+        QCOMPARE(opener.saves, 0);
         QVERIFY(copyImage); // Image pixels can be copied even without an HTTP URL.
         copyImage->trigger();
         const QImage copied = QApplication::clipboard()->image();
@@ -1615,6 +1627,7 @@ private slots:
         QCOMPARE(copied.pixelColor(0, 0), QColor(Qt::green));
         QVERIFY(menu->findChild<QAction *>(QStringLiteral("mamViewImage")));
         auto *copy = menu->findChild<QAction *>(QStringLiteral("mamCopyImageLink"));
+        QCOMPARE(bool(menu->findChild<QAction *>("mamOpenImageLink")), !expected.isEmpty());
         if (!expected.isEmpty()) {
             QVERIFY(copy);
             QApplication::clipboard()->setText(QStringLiteral("previous"));
@@ -3551,6 +3564,41 @@ private slots:
         enterWidget(first);
         chat.hide();
         QCOMPARE(first->palette().color(QPalette::Base), base);
+    }
+
+    void copyLinkTarget()
+    {
+        QCOMPARE(URLObject::targetAddress("xmpp:user@example.org?message;body=Hello"), QString("user@example.org"));
+        QCOMPARE(URLObject::targetAddress("xmpp://me@example.org/room@conference.example.org?join"),
+                 QString("room@conference.example.org"));
+        QCOMPARE(URLObject::targetAddress("mailto:other@example.org?subject=Hi"), QString("other@example.org"));
+        QVERIFY(URLObject::targetAddress("https://example.org/").isEmpty());
+        QVERIFY(URLObject::targetAddress("xmpp:").isEmpty());
+
+        MamChatWidget chat;
+        chat.resize(620, 420);
+        chat.setHistoryLoading(true);
+        const QString link = QStringLiteral("xmpp:user@example.org?chat");
+        chat.appendMessage(message("target", QStringLiteral("<a href='%1'>Contact</a>").arg(link)));
+        chat.show();
+        QTRY_VERIFY(chat.itemWidget(0));
+        auto *body = chat.itemWidget(0)->findChild<ChatMessageText *>("mamBody");
+        QVERIFY(body);
+        QTRY_VERIFY(body->isVisible());
+        const auto point = body->cursorRect(body->document()->find("Con")).center();
+        QCOMPARE(body->anchorAt(point), link);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, point, body->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(body->viewport(), &event);
+        auto *menu = chat.findChild<QMenu *>("mamMessageContextMenu");
+        QVERIFY(menu);
+        auto *copy = menu->findChild<QAction *>("mamCopyAddress");
+        auto *full = menu->findChild<QAction *>("mamCopyLink");
+        QVERIFY(copy && full);
+        copy->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QString("user@example.org"));
+        full->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), link);
+        menu->close();
     }
 
     void copyLinkInReply_data()
