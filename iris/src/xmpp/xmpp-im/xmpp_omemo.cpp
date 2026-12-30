@@ -3511,12 +3511,19 @@ public:
         }
         QString        protocolError;
         OmemoProtocols available;
-        auto           protocolValue = groupchat ? (method_->readyProtocols().testFlag(OmemoProtocol::Omemo2)
-                                                        ? std::optional<OmemoProtocol>(OmemoProtocol::Omemo2)
-                                                        : std::nullopt)
-                                                 : d->selectProtocol(xml, context, &available, &protocolError);
-        if (groupchat && !protocolValue)
-            protocolError = QStringLiteral("OMEMO groupchat requires a ready OMEMO 2 profile");
+        std::optional<OmemoProtocol> protocolValue;
+        if (groupchat) {
+            // A room has one wire format per send. Never infer it from a member's caps.
+            protocolValue = protocolFromName(context.options.value(QLatin1String(OmemoProtocolOption),
+                                                                   QStringLiteral("omemo2")));
+            if (!protocolValue || !method_->readyProtocols().testFlag(*protocolValue)) {
+                job->fail(EncryptionJob::Error::Unsupported,
+                          QStringLiteral("The requested groupchat OMEMO profile is unknown or not ready"));
+                return job;
+            }
+        } else {
+            protocolValue = d->selectProtocol(xml, context, &available, &protocolError);
+        }
         if (!protocolValue) {
             job->fail(EncryptionJob::Error::Unsupported, protocolError);
             return job;
@@ -3704,7 +3711,13 @@ public:
         if (stanza.attribute(QStringLiteral("from")).isEmpty() && d->client->jid().isValid())
             stanza.setAttribute(QStringLiteral("from"), d->client->jid().full());
 
-        if (protocol == OmemoProtocol::Legacy && context.bodyOnlyFallback()) {
+        // Never copy arbitrary unencrypted extensions into a legacy room message.
+        const bool room = stanza.attribute(QStringLiteral("type")) == QLatin1String("groupchat");
+        if (protocol == OmemoProtocol::Legacy && room && !stanza.firstChildElement(QStringLiteral("replace")).isNull()) {
+            job->fail(JobError::Unsupported, QStringLiteral("Legacy OMEMO cannot protect room corrections"));
+            return;
+        }
+        if (protocol == OmemoProtocol::Legacy && (room || context.bodyOnlyFallback())) {
             const auto fallback = bodyOnlyMessage(stanza);
             if (fallback.isNull()) {
                 job->fail(EncryptionJob::Error::InvalidInput, QStringLiteral("Missing complete encrypted message body fallback"));
@@ -4320,8 +4333,9 @@ QString                        OmemoEncryption::id() const { return methodId(); 
 QString                        OmemoEncryption::name() const { return QStringLiteral("OMEMO"); }
 EncryptionMethod::Capabilities OmemoEncryption::capabilities() const
 {
-    return supportedProtocols().testFlag(OmemoProtocol::Omemo2) ? XmppStanza | Groupchat | FullContent
-                                                                : Capabilities(XmppStanza);
+    if (supportedProtocols().testFlag(OmemoProtocol::Omemo2))
+        return XmppStanza | Groupchat | FullContent;
+    return legacyGroupchatSupported() ? XmppStanza | Groupchat : Capabilities(XmppStanza);
 }
 
 EncryptionMethod::GroupchatRequirements OmemoEncryption::groupchatRequirements() const

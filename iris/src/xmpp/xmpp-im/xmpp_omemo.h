@@ -58,6 +58,7 @@ struct OmemoDeviceInfo {
  */
 class IRIS_EXPORT OmemoEncryption final : public EncryptionMethod {
     Q_OBJECT
+    Q_PROPERTY(bool legacyGroupchatSupported READ legacyGroupchatSupported CONSTANT)
 public:
     explicit OmemoEncryption(Client *client, OmemoStorage *storage = nullptr,
                              EncryptionTrustStorage *trustStorage = nullptr, QObject *parent = nullptr);
@@ -98,6 +99,8 @@ public:
 
     /** Wire profiles usable with the currently available QCA provider. */
     OmemoProtocols supportedProtocols() const;
+    /** Exposed at runtime so hosts can also run against older OMEMO 2-only room implementations. */
+    bool legacyGroupchatSupported() const { return supportedProtocols().testFlag(OmemoProtocol::Legacy); }
     enum class ProfileState {
         ServerUnknown,
         LocalUnavailable,

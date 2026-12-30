@@ -305,7 +305,14 @@ the same value from an archived encrypted element even if the outer stanza ID
 or addresses differ. The application can use the value to find its existing
 plaintext within the same conversation before attempting archive decryption.
 
-MUC encryption uses OMEMO 2 with SCE. `EncryptionContext::recipients` must
+MUC encryption defaults to OMEMO 2 with SCE. Set the per-send
+`EncryptionContext::options["omemoProtocol"]` to `"legacy"` or `"omemo2"` to
+select one format. Check the `legacyGroupchatSupported` property when running
+against older Iris installations. An unknown or unready profile fails the send.
+Legacy rooms support a message body only. Corrections and operations requiring
+full-content encryption fail, and unrelated extensions are stripped.
+
+`EncryptionContext::recipients` must
 contain the real bare JIDs whose devices are intended recipients. The
 stanza's `to` may remain the room JID.
 

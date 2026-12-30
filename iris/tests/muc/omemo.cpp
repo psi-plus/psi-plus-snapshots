@@ -451,6 +451,61 @@ void exerciseMucSelfEcho(Endpoint &alice, Endpoint &bob)
 }
 // A first send to multiple unknown recipients must discover all identities
 // before the application asks for trust, rather than failing one at a time.
+void exerciseRoomProfile(Endpoint &alice, Endpoint &bob, const QString &profile, const QString &ns)
+{
+    const Jid room(QStringLiteral("profiles@conference.example.test"));
+    Message message(room);
+    message.setType(Message::Type::Groupchat);
+    message.setBody(QStringLiteral("private room text"));
+    EncryptionContext send;
+    send.recipients = { bob.jid.bare() };
+    send.options.insert(QStringLiteral("omemoProtocol"), profile);
+    auto *session = alice.client.encryptionManager()->startSession(
+        OmemoEncryption::methodId(), EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat, send);
+    check(session != nullptr, "Missing OMEMO room session");
+    auto *job = wait(session->encrypt(message.toStanza(&alice.client.stream()).element()), alice, bob);
+    if (ns.isEmpty()) {
+        check(!job->success() && job->error() == EncryptionJob::Error::Unsupported, "Unknown profile fell back");
+        session->close();
+        return;
+    }
+    check(job->success(), "Explicit room profile encryption failed");
+    if (profile == QStringLiteral("legacy")) {
+        check(alice.omemo->property("legacyGroupchatSupported").toBool(), "Missing Legacy groupchat support");
+        EncryptionContext full;
+        full.requireFullContent = true;
+        auto *refused = wait(session->encrypt(message.toStanza(&alice.client.stream()).element(), full), alice, bob);
+        check(!refused->success() && refused->error() == EncryptionJob::Error::Unsupported,
+              "Legacy room send discarded a full-content requirement");
+        auto edit = message.toStanza(&alice.client.stream());
+        auto replace = edit.element().ownerDocument().createElementNS(QStringLiteral("urn:xmpp:message-correct:0"),
+                                                                       QStringLiteral("replace"));
+        replace.setAttribute(QStringLiteral("id"), QStringLiteral("original"));
+        auto element = edit.element();
+        element.appendChild(replace);
+        refused = wait(session->encrypt(element), alice, bob);
+        check(!refused->success() && refused->error() == EncryptionJob::Error::Unsupported,
+              "Legacy room send accepted an unprotected correction");
+    }
+    QDomDocument wire;
+    auto outer = wire.importNode(job->stanza(), true).toElement();
+    wire.appendChild(outer);
+    check(outer.firstChildElement(QStringLiteral("encrypted")).namespaceURI() == ns
+              && !wire.toString().contains(message.body()), "Unexpected MUC wire format");
+    session->close();
+    outer.setAttribute(QStringLiteral("from"), room.bare() + QStringLiteral("/Alice"));
+    outer.setAttribute(QStringLiteral("to"), bob.jid.full());
+    EncryptionContext receive;
+    receive.options.insert(QStringLiteral("mucRealSender"), alice.jid.bare());
+    auto *receiver = bob.client.encryptionManager()->startSession(
+        OmemoEncryption::methodId(), EncryptionMethod::XmppStanza, receive);
+    check(receiver != nullptr, "Missing OMEMO room receiver");
+    auto *opened = wait(receiver->decrypt(outer), alice, bob);
+    check(opened->success() && opened->stanza().firstChildElement(QStringLiteral("body")).text() == message.body(),
+          "Explicit room profile did not round-trip");
+    receiver->close();
+}
+
 void exerciseGroupchatTrustDiscovery()
 {
     Endpoint sender(QStringLiteral("trust-sender"));
@@ -565,12 +620,15 @@ int main(int argc, char **argv)
         check(setUp->success() && endpoint->omemo->isReady(), "OMEMO setup failed");
     }
     const bool modern = alice.omemo->supportedProtocols().testFlag(OmemoProtocol::Omemo2);
-    check(alice.omemo->capabilities().testFlag(EncryptionMethod::Groupchat) == modern,
-          "Groupchat capability must depend on OMEMO 2 support");
+    check(alice.omemo->capabilities().testFlag(EncryptionMethod::Groupchat), "Missing OMEMO groupchat capability");
+    exerciseRoomProfile(alice, bob, QStringLiteral("invalid"), {});
+    if (alice.omemo->readyProtocols().testFlag(OmemoProtocol::Legacy))
+        exerciseRoomProfile(alice, bob, QStringLiteral("legacy"), QStringLiteral("eu.siacs.conversations.axolotl"));
     if (modern) {
         check(alice.omemo->groupchatRequirements()
                   == (EncryptionMethod::MembersOnly | EncryptionMethod::NonAnonymous | EncryptionMethod::MemberJids),
               "Incorrect OMEMO groupchat requirements");
+        exerciseRoomProfile(alice, bob, QStringLiteral("omemo2"), QStringLiteral("urn:xmpp:omemo:2"));
         exerciseHostOwnedIncomingSessions(alice, bob);
         exercisePrivateRoute(alice, bob);
         exerciseMuc(alice, bob);
