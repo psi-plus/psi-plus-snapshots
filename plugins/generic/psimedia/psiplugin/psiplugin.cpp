@@ -94,6 +94,7 @@ bool PsiMediaPlugin::enable()
         provider = new PsiMedia::GstProvider(params);
         if (!provider->isInitialized()) {
             delete provider;
+            provider = nullptr;
             return false;
         }
         mediaHost->setMediaProvider(provider);

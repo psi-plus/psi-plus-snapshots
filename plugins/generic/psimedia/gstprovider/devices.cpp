@@ -131,6 +131,7 @@ class DeviceMonitor::Private {
 public:
     DeviceMonitor           *q;
     GstMainLoop             *mainLoop;
+    GSource                 *busWatch = nullptr;
     GstDeviceMonitor        *_monitor = nullptr;
     QMap<QString, GstDevice> _monitorDevices;
     QMap<QString, GstDevice> _platformDevices;
@@ -154,6 +155,10 @@ public:
 
     ~Private()
     {
+        if (busWatch) {
+            g_source_destroy(busWatch);
+            g_source_unref(busWatch);
+        }
         delete _platform;
         if (_monitor) {
             gst_device_monitor_stop(_monitor);
@@ -260,13 +265,12 @@ public:
         return TRUE;
     }
 
-    void onDeviceAdded(GstDevice dev)
+    void onDeviceAdded(GstDevice dev, bool notify = true)
     {
         QMutexLocker locker(&devListMutex);
         _platformDevices.remove(dev.id);
-        if (_monitorDevices.contains(dev.id)) {
-            qWarning("Double added of device %s (%s)", qUtf8Printable(dev.name), qUtf8Printable(dev.id));
-        } else {
+        // Newer GStreamer versions replay the initial devices on the bus.
+        if (!_monitorDevices.contains(dev.id)) {
             switch (dev.type) {
             case PDevice::AudioIn:
                 dev.isDefault = audioSrcFirst;
@@ -283,7 +287,8 @@ public:
             }
             _monitorDevices.insert(dev.id, dev);
             qDebug("added dev: %s (%s)", qUtf8Printable(dev.name), qUtf8Printable(dev.id));
-            startUpdatedTimer();
+            if (notify)
+                startUpdatedTimer();
         }
     }
 
@@ -344,24 +349,23 @@ public:
 
     void start()
     {
-        if (started)
+        if (started) {
+            // A new FeaturesContext also needs an initial snapshot.
+            hasUpdates = true;
+            triggerUpdated();
             return;
+        }
         started = true;
 
         qRegisterMetaType<GstDevice>("GstDevice");
 
-        // auto context = mainLoop->mainContext();
         _platform = new PlatformDeviceMonitor;
         _monitor  = gst_device_monitor_new();
 
         GstBus *bus = gst_device_monitor_get_bus(_monitor);
-        gst_bus_add_watch(bus, Private::onChangeGstCB, this);
-
-        // GSource *source = gst_bus_create_watch(bus);
-        // g_source_set_callback (source, (GSourceFunc)Private::onChangeGstCB, d, nullptr);
-        // g_source_attach(source, context);
-        // g_source_unref(source);
-
+        busWatch    = gst_bus_create_watch(bus);
+        g_source_set_callback(busWatch, G_SOURCE_FUNC(Private::onChangeGstCB), this, nullptr);
+        g_source_attach(busWatch, mainLoop->mainContext());
         gst_object_unref(bus);
 
         gst_device_monitor_add_filter(_monitor, "Audio/Sink", nullptr);
@@ -378,23 +382,18 @@ public:
         gst_device_monitor_add_filter(_monitor, "Video/Source", caps);
         gst_caps_unref(caps);
 
-        updateDevList();
         if (!gst_device_monitor_start(_monitor)) {
             qWarning("failed to start device monitor");
         }
-        if (_platformDevices.size() || _monitorDevices.size()) {
-            hasUpdates = true;
-            triggerUpdated();
-        }
+        // Snapshot after startup, including headless machines. Do not rely
+        // on later bus messages to complete the first lookup.
+        updateDevList();
+        hasUpdates = true;
+        triggerUpdated();
     }
 
     void updateDevList()
     {
-        QMutexLocker locker(&devListMutex);
-
-#if !GST_CHECK_VERSION(1, 18, 0)
-        //  with newer versions the devices events seem replayed, so we don't need this
-        _monitorDevices.clear();
         GList *devices = gst_device_monitor_get_devices(_monitor);
 
         if (devices != NULL) {
@@ -402,7 +401,7 @@ public:
                 ::GstDevice        *device = static_cast<::GstDevice *>(devices->data);
                 PsiMedia::GstDevice pdev   = Private::gstDevConvert(device);
                 if (!pdev.id.isEmpty()) {
-                    _monitorDevices.insert(pdev.id, pdev);
+                    onDeviceAdded(pdev, false);
                     qDebug("found dev: %s (%s)", qUtf8Printable(pdev.name), qUtf8Printable(pdev.id));
                 }
                 gst_object_unref(device);
@@ -411,13 +410,13 @@ public:
         } else {
             qDebug("No devices found!");
         }
-#endif
 
+        QMutexLocker locker(&devListMutex);
         if (_platform) {
             _platformDevices.clear();
             auto l = _platform->getDevices();
             for (auto const &pdev : std::as_const(l)) {
-                if (!_platformDevices.contains(pdev.id)) {
+                if (!_monitorDevices.contains(pdev.id)) {
                     _platformDevices.insert(pdev.id, pdev);
                     qDebug("found dev: %s (%s)", qUtf8Printable(pdev.name), qUtf8Printable(pdev.id));
                 }

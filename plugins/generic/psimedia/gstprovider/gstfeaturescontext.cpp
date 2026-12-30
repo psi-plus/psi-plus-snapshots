@@ -14,7 +14,6 @@ GstFeaturesContext::GstFeaturesContext(GstMainLoop *_gstLoop, DeviceMonitor *dev
     Q_ASSERT(!gstLoop.isNull());
     // note deviceMonitor works in gstloop's thread
     connect(this->deviceMonitor, &DeviceMonitor::updated, this, &GstFeaturesContext::updateDevices);
-    updateDevices();
     // The context may be deleted while the loop is busy probing crypto. The
     // monitor belongs to the loop and outlives its queued work.
     gstLoop->execInContext([deviceMonitor](void *) { deviceMonitor->start(); }, nullptr);

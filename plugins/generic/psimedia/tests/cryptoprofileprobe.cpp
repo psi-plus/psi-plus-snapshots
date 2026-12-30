@@ -72,7 +72,7 @@ int main(int argc, char **argv)
     release.release();
     QElapsedTimer deadline;
     deadline.start();
-    while (!published && deadline.elapsed() < 15000) {
+    while ((!published || !featureUpdates) && deadline.elapsed() < 15000) {
         QCoreApplication::processEvents();
         QThread::msleep(1);
     }
@@ -86,5 +86,23 @@ int main(int argc, char **argv)
     require(PsiMedia::SrtpAssociation::supportedProfiles() == profiles, "Association cache differs from provider");
     require(contexts.load() == probed, "Repeated capability queries created new SRTP contexts");
     require(!onUiThread, "A capability query entered libSRTP on the GUI thread");
+
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        features.reset();
+        provider.reset();
+        QCoreApplication::processEvents();
+        provider = std::make_unique<PsiMedia::GstProvider>();
+        require(provider->isInitialized(), "Failed to restart GStreamer");
+        features.reset(provider->createFeatures());
+        featureUpdates = 0;
+        features->lookup(0xff, &app, [&](const PsiMedia::PFeatures &) { ++featureUpdates; });
+        deadline.restart();
+        while (!featureUpdates && deadline.elapsed() < 5000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        require(featureUpdates == 1, "Restart did not deliver a device snapshot");
+        require(provider->supportedSecureRtpProfiles() == profiles, "Restart lost SRTP profiles");
+    }
     return 0;
 }

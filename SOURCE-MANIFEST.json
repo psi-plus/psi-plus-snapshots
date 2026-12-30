@@ -11,7 +11,7 @@
     "iris/3rdparty/qca": "e51b5da90d8bd0869cf5c55579b3edeb5edaedb8",
     "iris/3rdparty/usrsctp": "fd070e05a7474f38c7fecdf4d4b6005d2547ee00",
     "plugins": "98c96d545223a5d55100466ffde3adf61f6c5548",
-    "plugins/generic/psimedia": "f2136ada8180b87f49114ca9e04e691cfd77aeeb",
+    "plugins/generic/psimedia": "837c40aee50dce002d5b17c8bcebf5a103e71bc3",
     "resources": "03fc83d6824e2ebc9b7f45c1ffc76d40d6ef1440"
   }
 }

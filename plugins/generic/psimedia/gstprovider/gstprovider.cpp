@@ -30,6 +30,7 @@
 #include "gstthread.h"
 #include "securertpcontext.h"
 
+#include <QSemaphore>
 #include <QtPlugin>
 
 namespace PsiMedia {
@@ -47,32 +48,30 @@ GstProvider::GstProvider(const QVariantMap &params)
     deviceMonitor     = new DeviceMonitor(gstEventLoop);
     gstEventLoop->moveToThread(&gstEventLoopThread);
 
-    QMutex waitMutex;
-    waitMutex.lock();
-    QWaitCondition   wait;
+    // The worker can complete startup before the constructor starts waiting.
+    QSemaphore       ready;
     std::atomic_bool success { false };
     connect(
         &gstEventLoopThread, &QThread::started, gstEventLoop,
-        [this, &wait, &success]() {
+        [this, &ready, &success]() {
             Q_ASSERT(QThread::currentThread() == &gstEventLoopThread);
             // connect(&gstEventLoopThread, &QThread::finished, gstEventLoop, &QObject::deleteLater);
-            connect(gstEventLoop, &GstMainLoop::started, [&wait, &success]() {
+            connect(gstEventLoop, &GstMainLoop::started, [&ready, &success]() {
                 // faired by timer from gst loop. means complete success in starting.
                 success.store(true);
-                wait.wakeOne();
+                ready.release();
             });
             // do any custom stuff here before glib event loop started. it's already initialized
             if (!gstEventLoop->start()) { // this call won't return while event loop is still running
                 qWarning("glib event loop failed to initialize");
                 gstEventLoopThread.exit(1); // noop if ~GstProvider() was called first?
-                wait.wakeOne();
+                ready.release();
                 return;
             }
         },
         Qt::QueuedConnection);
     gstEventLoopThread.start();
-    wait.wait(&waitMutex);
-    waitMutex.unlock();
+    ready.acquire();
     if (!success.load()) {
         gstEventLoopThread.wait();
         delete gstEventLoop; // will null it coz QPointer
