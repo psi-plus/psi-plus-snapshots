@@ -17,6 +17,14 @@
  */
 
 #include <QtCrypto>
+#ifdef QCA_STATIC
+#include <QtPlugin>
+Q_IMPORT_PLUGIN(qca_ossl)
+#endif
+#include <QCoreApplication>
+#include <QFile>
+#include <QTimer>
+#include <QUdpSocket>
 #include <iris/addressresolver.h>
 #include <iris/netavailability.h>
 #include <iris/netinterface.h>
@@ -40,7 +48,7 @@ static QString prompt(const QString &s)
     QString result;
     if (ret)
         result = QString::fromLocal8Bit(line);
-    if (result[result.length() - 1] == '\n')
+    if (result.endsWith(QLatin1Char('\n')))
         result.truncate(result.length() - 1);
     return result;
 }
@@ -86,8 +94,6 @@ public slots:
         QList<QHostAddress> addrs = iface->addresses();
         for (int n = 0; n < addrs.count(); ++n)
             printf("  address: %s\n", qPrintable(addrs[n].toString()));
-        if (!iface->gateway().isNull())
-            printf("  gateway: %s\n", qPrintable(iface->gateway().toString()));
         ifaces += iface;
     }
 
@@ -116,7 +122,7 @@ static QString dataToString(const QByteArray &buf)
         if (c == '\\')
             out += "\\\\";
         else if (c >= 0x20 && c < 0x7f)
-            out += c;
+            out += QLatin1Char(static_cast<char>(c));
         else
             out += QString("\\x%1").arg((uint)c, 2, 16);
     }
@@ -144,16 +150,16 @@ static void print_record(const NameRecord &r)
         break;
     case NameRecord::Txt: {
         QList<QByteArray> texts = r.texts();
-        printf("TXT: count=%d (ttl=%d)\n", texts.count(), r.ttl());
+        printf("TXT: count=%d (ttl=%d)\n", int(texts.count()), r.ttl());
         for (int n = 0; n < texts.count(); ++n)
-            printf("  len=%d [%s]\n", texts[n].size(), qPrintable(dataToString(texts[n])));
+            printf("  len=%d [%s]\n", int(texts[n].size()), qPrintable(dataToString(texts[n])));
         break;
     }
     case NameRecord::Hinfo:
         printf("HINFO: [%s] [%s] (ttl=%d)\n", r.cpu().data(), r.os().data(), r.ttl());
         break;
     case NameRecord::Null:
-        printf("NULL: %d bytes (ttl=%d)\n", r.rawData().size(), r.ttl());
+        printf("NULL: %d bytes (ttl=%d)\n", int(r.rawData().size()), r.ttl());
         break;
     default:
         printf("(Unknown): type=%d (ttl=%d)\n", r.type(), r.ttl());
@@ -213,9 +219,9 @@ signals:
 private slots:
     void dns_resultsReady(const QList<XMPP::NameRecord> &list)
     {
-        if (null_dump && list[0].type() == NameRecord::Null) {
+        if (null_dump && !list.isEmpty() && list[0].type() == NameRecord::Null) {
             QByteArray buf = list[0].rawData();
-            if (fwrite(buf.data(), buf.size(), 1, stdout) != static_cast<size_t>(buf.size())) {
+            if (fwrite(buf.data(), 1, buf.size(), stdout) != static_cast<size_t>(buf.size())) {
                 /* FIXME:
                  C89/Unix allows fwrite() to return without having written everything.
                  The application should retry in that case.
@@ -322,7 +328,7 @@ signals:
 private slots:
     void browser_instanceAvailable(const XMPP::ServiceInstance &i)
     {
-        printf("HERE: [%s] (%d attributes)\n", qPrintable(i.instance()), i.attributes().count());
+        printf("HERE: [%s] (%d attributes)\n", qPrintable(i.instance()), int(i.attributes().count()));
         QMap<QString, QByteArray>         attribs = i.attributes();
         QMapIterator<QString, QByteArray> it(attribs);
         while (it.hasNext()) {
@@ -342,49 +348,42 @@ private slots:
 class ResolveService : public QObject {
     Q_OBJECT
 public:
-    int     mode;
     QString instance;
     QString type;
     QString domain;
-    int     port;
-
+    quint16 port = 0;
+    bool    found = false;
     ServiceResolver dns;
 
 public slots:
     void start()
     {
-        connect(ProcessQuit::instance(), SIGNAL(quit()), SIGNAL(quit()));
-
-        connect(&dns, SIGNAL(resultsReady(const QHostAddress &, int)),
-                SLOT(dns_resultsReady(const QHostAddress &, int)));
-        connect(&dns, SIGNAL(finished()), SLOT(dns_finished()));
-        connect(&dns, SIGNAL(error()), SLOT(dns_error()));
-
-        if (mode == 0)
-            dns.startFromInstance(instance.toLatin1() + '.' + type.toLatin1() + ".local.");
-        else if (mode == 1)
-            dns.startFromDomain(domain, type);
-        else // 2
-            dns.startFromPlain(domain, port);
+        connect(ProcessQuit::instance(), &ProcessQuit::quit, this, &ResolveService::quit);
+        connect(&dns, &ServiceResolver::resultReady, this, [this](const QHostAddress &addr, quint16 port) {
+            printf("[%s] port=%d\n", qPrintable(addr.toString()), port);
+            found = true;
+            dns.tryNext();
+        });
+        connect(&dns, &ServiceResolver::error, this, [this](ServiceResolver::Error error) {
+            // Exhaustion after the last result replaces the old finished signal.
+            if (!found || error != ServiceResolver::NoHostLeft) {
+                fprintf(stderr, "Service lookup failed\n");
+                found = false;
+            }
+            emit quit();
+        });
+        if (!instance.isEmpty()) {
+            dns.start(instance.toUtf8() + '.' + type.toLatin1() + ".local.");
+        } else if (!type.isEmpty()) {
+            const auto parts = type.split(QLatin1Char('.'));
+            dns.start(QStringList { parts[0].mid(1) }, parts[1].mid(1), domain);
+        } else {
+            dns.start(domain, port);
+        }
     }
 
 signals:
     void quit();
-
-private slots:
-    void dns_resultsReady(const QHostAddress &addr, int port)
-    {
-        printf("[%s] port=%d\n", qPrintable(addr.toString()), port);
-        dns.tryNext();
-    }
-
-    void dns_finished() { emit quit(); }
-
-    void dns_error()
-    {
-        printf("Error\n");
-        emit quit();
-    }
 };
 
 class PublishService : public QObject {
@@ -436,13 +435,14 @@ private slots:
 class StunBind : public QObject {
     Q_OBJECT
 public:
+    bool                     success = false;
     bool                     debug;
     QHostAddress             addr;
     int                      port;
     int                      localPort;
     QUdpSocket              *sock;
     StunTransactionPool::Ptr pool;
-    StunBinding             *binding;
+    StunBinding             *binding = nullptr;
 
     ~StunBind()
     {
@@ -456,14 +456,13 @@ public slots:
         sock = new QUdpSocket(this);
         connect(sock, SIGNAL(readyRead()), SLOT(sock_readyRead()));
 
-        pool = new StunTransactionPool(StunTransaction::Udp, this);
+        pool = StunTransactionPool::Ptr::create(StunTransaction::Udp);
         if (debug)
             pool->setDebugLevel(StunTransactionPool::DL_Packet);
         else
             pool->setDebugLevel(StunTransactionPool::DL_Info);
-        connect(pool, SIGNAL(outgoingMessage(const QByteArray &, const QHostAddress &, int)),
-                SLOT(pool_outgoingMessage(const QByteArray &, const QHostAddress &, int)));
-        connect(pool, SIGNAL(debugLine(const QString &)), SLOT(pool_debugLine(const QString &)));
+        connect(pool.data(), &StunTransactionPool::outgoingMessage, this, &StunBind::pool_outgoingMessage);
+        connect(pool.data(), &StunTransactionPool::debugLine, this, &StunBind::pool_debugLine);
 
         if (!sock->bind(localPort != -1 ? localPort : 0)) {
             printf("Error binding to local port.\n");
@@ -473,9 +472,9 @@ public slots:
 
         printf("Bound to local port %d.\n", sock->localPort());
 
-        binding = new StunBinding(pool);
-        connect(binding, SIGNAL(success()), SLOT(binding_success()));
-        connect(binding, SIGNAL(error(XMPP::StunBinding::Error)), SLOT(binding_error(XMPP::StunBinding::Error)));
+        binding = new StunBinding(pool.data());
+        connect(binding, &StunBinding::success, this, &StunBind::binding_success);
+        connect(binding, &StunBinding::error, this, &StunBind::binding_error);
         binding->start();
     }
 
@@ -499,12 +498,8 @@ private slots:
         }
     }
 
-    void pool_outgoingMessage(const QByteArray &packet, const QHostAddress &toAddress, int toPort)
+    void pool_outgoingMessage(const QByteArray &packet)
     {
-        // in this example, we aren't using IP-associated transactions
-        Q_UNUSED(toAddress);
-        Q_UNUSED(toPort);
-
         sock->writeDatagram(packet, addr, port);
     }
 
@@ -512,8 +507,9 @@ private slots:
 
     void binding_success()
     {
-        QHostAddress saddr = binding->reflexiveAddress();
-        quint16      sport = binding->reflexivePort();
+        success = true;
+        QHostAddress saddr = binding->reflexiveAddress().addr;
+        quint16      sport = binding->reflexiveAddress().port;
         printf("Server says we are %s;%d\n", qPrintable(saddr.toString()), sport);
         emit quit();
     }
@@ -575,18 +571,17 @@ public slots:
         else
             turn->setDebugLevel(TurnClient::DL_Info);
 
-        connect(turn, SIGNAL(connected()), SLOT(turn_connected()));
-        connect(turn, SIGNAL(tlsHandshaken()), SLOT(turn_tlsHandshaken()));
-        connect(turn, SIGNAL(closed()), SLOT(turn_closed()));
-        connect(turn, SIGNAL(needAuthParams()), SLOT(turn_needAuthParams()));
-        connect(turn, SIGNAL(retrying()), SLOT(turn_retrying()));
-        connect(turn, SIGNAL(activated()), SLOT(turn_activated()));
-        connect(turn, SIGNAL(readyRead()), SLOT(turn_readyRead()));
-        connect(turn, SIGNAL(packetsWritten(int, const QHostAddress &, int)),
-                SLOT(turn_packetsWritten(int, const QHostAddress &, int)));
-        connect(turn, SIGNAL(error(XMPP::TurnClient::Error)), SLOT(turn_error(XMPP::TurnClient::Error)));
-        connect(turn, SIGNAL(outgoingDatagram(const QByteArray &)), SLOT(turn_outgoingDatagram(const QByteArray &)));
-        connect(turn, SIGNAL(debugLine(const QString &)), SLOT(turn_debugLine(const QString &)));
+        connect(turn, &TurnClient::connected, this, &TurnClientTest::turn_connected);
+        connect(turn, &TurnClient::tlsHandshaken, this, &TurnClientTest::turn_tlsHandshaken);
+        connect(turn, &TurnClient::closed, this, &TurnClientTest::turn_closed);
+        connect(turn, &TurnClient::needAuthParams, this, &TurnClientTest::turn_needAuthParams);
+        connect(turn, &TurnClient::retrying, this, &TurnClientTest::turn_retrying);
+        connect(turn, &TurnClient::activated, this, &TurnClientTest::turn_activated);
+        connect(turn, &TurnClient::readyRead, this, &TurnClientTest::turn_readyRead);
+        connect(turn, &TurnClient::packetsWritten, this, &TurnClientTest::turn_packetsWritten);
+        connect(turn, &TurnClient::error, this, &TurnClientTest::turn_error);
+        connect(turn, &TurnClient::outgoingDatagram, this, &TurnClientTest::turn_outgoingDatagram);
+        connect(turn, &TurnClient::debugLine, this, &TurnClientTest::turn_debugLine);
 
         turn->setClientSoftwareNameAndVersion("nettool (Iris)");
 
@@ -597,15 +592,14 @@ public slots:
             // QUdpSocket bytesWritten is not DOR-DS safe, so we queue
             connect(udp, SIGNAL(bytesWritten(qint64)), SLOT(udp_bytesWritten(qint64)), Qt::QueuedConnection);
 
-            pool = new StunTransactionPool(StunTransaction::Udp, this);
+            pool = StunTransactionPool::Ptr::create(StunTransaction::Udp);
             if (debug)
                 pool->setDebugLevel(StunTransactionPool::DL_Packet);
             else
                 pool->setDebugLevel(StunTransactionPool::DL_Info);
-            connect(pool, SIGNAL(outgoingMessage(const QByteArray &, const QHostAddress &, int)),
-                    SLOT(pool_outgoingMessage(const QByteArray &, const QHostAddress &, int)));
-            connect(pool, SIGNAL(needAuthParams()), SLOT(pool_needAuthParams()));
-            connect(pool, SIGNAL(debugLine(const QString &)), SLOT(pool_debugLine(const QString &)));
+            connect(pool.data(), &StunTransactionPool::outgoingMessage, this, &TurnClientTest::pool_outgoingMessage);
+            connect(pool.data(), &StunTransactionPool::needAuthParams, this, &TurnClientTest::pool_needAuthParams);
+            connect(pool.data(), &StunTransactionPool::debugLine, this, &TurnClientTest::pool_debugLine);
 
             pool->setLongTermAuthEnabled(true);
             if (!relayUser.isEmpty()) {
@@ -621,7 +615,7 @@ public slots:
                 return;
             }
 
-            turn->connectToHost(pool);
+            turn->connectToHost(pool.data());
         } else {
             if (!relayUser.isEmpty()) {
                 turn->setUsername(relayUser);
@@ -631,7 +625,7 @@ public slots:
             }
 
             printf("TCP connecting...\n");
-            turn->connectToHost(relayAddr, relayPort, mode == 2 ? TurnClient::TlsMode : TurnClient::PlainMode);
+            turn->connectToHost({ relayAddr, quint16(relayPort) }, mode == 2 ? TurnClient::TlsMode : TurnClient::PlainMode);
         }
     }
 
@@ -642,14 +636,13 @@ private:
     void processDatagram(const QByteArray &buf)
     {
         QByteArray   data;
-        QHostAddress fromAddr;
-        int          fromPort;
+        TransportAddress from;
 
         bool notStun;
         if (!pool->writeIncomingMessage(buf, &notStun)) {
-            data = turn->processIncomingDatagram(buf, notStun, &fromAddr, &fromPort);
+            data = turn->processIncomingDatagram(buf, notStun, from);
             if (!data.isNull())
-                processDataPacket(data, fromAddr, fromPort);
+                processDataPacket(data, from.addr, from.port);
             else
                 printf("Warning: server responded with what doesn't seem to be a STUN or data packet, skipping.\n");
         }
@@ -657,7 +650,7 @@ private:
 
     void processDataPacket(const QByteArray &buf, const QHostAddress &addr, int port)
     {
-        printf("Received %d bytes from %s:%d: [%s]\n", buf.size(), qPrintable(addr.toString()), port, buf.data());
+        printf("Received %d bytes from %s:%d: [%s]\n", int(buf.size()), qPrintable(addr.toString()), port, buf.data());
 
         turn->close();
     }
@@ -694,17 +687,13 @@ private slots:
             turn->outgoingDatagramsWritten(1);
     }
 
-    void pool_outgoingMessage(const QByteArray &packet, const QHostAddress &toAddress, int toPort)
+    void pool_outgoingMessage(const QByteArray &packet)
     {
-        // in this example, we aren't using IP-associated transactions
-        Q_UNUSED(toAddress);
-        Q_UNUSED(toPort);
-
         writeItems += false;
         udp->writeDatagram(packet, relayAddr, relayPort);
     }
 
-    void pool_needAuthParams()
+    void pool_needAuthParams(const TransportAddress &server)
     {
         relayUser = prompt("Username:");
         relayPass = prompt("Password:");
@@ -719,7 +708,7 @@ private slots:
         } else
             relayRealm = pool->realm();
 
-        pool->continueAfterParams();
+        pool->continueAfterParams(server);
     }
 
     void pool_debugLine(const QString &line) { turn_debugLine(line); }
@@ -734,7 +723,7 @@ private slots:
         emit quit();
     }
 
-    void turn_needAuthParams()
+    void turn_needAuthParams(const TransportAddress &server)
     {
         relayUser = prompt("Username:");
         relayPass = prompt("Password:");
@@ -749,7 +738,7 @@ private slots:
         } else
             relayRealm = turn->realm();
 
-        turn->continueAfterParams();
+        turn->continueAfterParams(server);
     }
 
     void turn_retrying() { printf("Mismatch error, retrying...\n"); }
@@ -758,36 +747,32 @@ private slots:
     {
         StunAllocate *allocate = turn->stunAllocate();
 
-        QHostAddress saddr = allocate->reflexiveAddress();
-        quint16      sport = allocate->reflexivePort();
+        QHostAddress saddr = allocate->reflexiveAddress().addr;
+        quint16      sport = allocate->reflexiveAddress().port;
         printf("Server says we are %s;%d\n", qPrintable(saddr.toString()), sport);
-        saddr = allocate->relayedAddress();
-        sport = allocate->relayedPort();
+        saddr = allocate->relayedAddress().addr;
+        sport = allocate->relayedAddress().port;
         printf("Server relays via %s;%d\n", qPrintable(saddr.toString()), sport);
 
         // optional: flag this destination to use a channelbind
-        turn->addChannelPeer(peerAddr, peerPort);
+        const TransportAddress peer(peerAddr, quint16(peerPort));
+        turn->addChannelPeer(peer);
 
         QByteArray buf = "Hello, world!";
-        printf("Relaying test packet of %d bytes [%s] to %s;%d...\n", buf.size(), buf.data(),
+        printf("Relaying test packet of %d bytes [%s] to %s;%d...\n", int(buf.size()), buf.data(),
                qPrintable(peerAddr.toString()), peerPort);
-        turn->write(buf, peerAddr, peerPort);
+        turn->write(buf, peer);
     }
 
     void turn_readyRead()
     {
-        QHostAddress addr;
-        int          port;
-        QByteArray   buf = turn->read(&addr, &port);
-
-        processDataPacket(buf, addr, port);
+        TransportAddress from;
+        const auto       buf = turn->read(from);
+        processDataPacket(buf, from.addr, from.port);
     }
 
-    void turn_packetsWritten(int count, const QHostAddress &addr, int port)
+    void turn_packetsWritten(int count)
     {
-        Q_UNUSED(addr);
-        Q_UNUSED(port);
-
         printf("%d packet(s) written\n", count);
     }
 
@@ -956,23 +941,31 @@ int main(int argc, char **argv)
         }
 
         ResolveService a;
-        if (args[0] == "rservi") {
-            a.mode     = 0;
-            a.instance = args[1];
-            a.type     = args[2];
-        } else if (args[0] == "rservd") {
-            a.mode   = 1;
+        if (args[0] == "rservp") {
+            bool ok = false;
+            a.port = args[2].toUShort(&ok);
+            if (!ok) {
+                usage();
+                return 1;
+            }
             a.domain = args[1];
-            a.type   = args[2];
-        } else // rservp
-        {
-            a.mode   = 2;
-            a.domain = args[1];
-            a.port   = args[2].toInt();
+        } else {
+            const auto parts = args[2].split(QLatin1Char('.'));
+            if (args[1].isEmpty() || parts.size() != 2 || !parts[0].startsWith('_') || parts[0].size() < 2
+                || !parts[1].startsWith('_') || parts[1].size() < 2) {
+                usage();
+                return 1;
+            }
+            a.type = args[2];
+            if (args[0] == "rservi")
+                a.instance = args[1];
+            else
+                a.domain = args[1];
         }
-        QObject::connect(&a, SIGNAL(quit()), &qapp, SLOT(quit()));
-        QTimer::singleShot(0, &a, SLOT(start()));
+        QObject::connect(&a, &ResolveService::quit, &qapp, &QCoreApplication::quit);
+        QTimer::singleShot(0, &a, &ResolveService::start);
         qapp.exec();
+        return a.found ? 0 : 1;
     } else if (args[0] == "pserv") {
         QStringList addrecs;
         for (int n = 1; n < args.count(); ++n) {
@@ -1078,6 +1071,7 @@ int main(int argc, char **argv)
         QObject::connect(&a, SIGNAL(quit()), &qapp, SLOT(quit()));
         QTimer::singleShot(0, &a, SLOT(start()));
         qapp.exec();
+        return a.success ? 0 : 1;
     } else if (args[0] == "turn") {
         if (args.count() < 4) {
             usage();
@@ -1123,7 +1117,7 @@ int main(int argc, char **argv)
             addrstr = args[3];
 
         QHostAddress paddr = QHostAddress(addrstr);
-        if (raddr.isNull()) {
+        if (paddr.isNull()) {
             printf("Error: peeraddr must be an IP address\n");
             return 1;
         }

@@ -948,12 +948,19 @@ namespace XMPP { namespace Jingle { namespace SXE {
         _senders     = senders;
         // Connections are offered only to a peer that advertises SXE payload on them; an offer from the
         // peer is accepted when a local transport can make such connections.
-        QList<TransportProfile> transports { { NS_TRANSPORT, {}, {} } };
-        const auto  session = pad->session();
-        if (pad->session()->role() != creator || session->peerFeatures().test(NS_CONNECTIONS))
-            transports += connectionTransports(session->manager());
-        _transportSelector = std::make_unique<ProfileTransportSelector>(session, transports);
-        d->connectionsAllowed = transports.size() > 1;
+        auto *session = pad->session();
+        const auto configure = [this, session] {
+            if (_transport)
+                return;
+            QList<TransportProfile> transports { { NS_TRANSPORT, {}, {} } };
+            if (isRemote() || session->peerFeatures().test(NS_CONNECTIONS))
+                transports += connectionTransports(session->manager());
+            _transportSelector = std::make_unique<ProfileTransportSelector>(session, transports);
+            d->connectionsAllowed = transports.size() > 1;
+        };
+        configure();
+        if (isLocal() && session->role() == Origin::Initiator && session->peerFeatures().isEmpty())
+            connect(session, &Session::initiated, this, configure);
 
         d->document = new Document(this);
         connect(d->document, &Document::outgoingEdits, this,

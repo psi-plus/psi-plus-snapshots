@@ -237,6 +237,7 @@ namespace XMPP { namespace Jingle {
         EncryptionPolicy            encryptionPolicy         = EncryptionPolicy::Disabled;
         bool                        waitingAck               = false;
         bool                        needNotifyGroup          = false; // whenever grouping info changes
+        bool                        initiationRequested      = false;
         bool                        groupingAllowed          = false;
         bool                        automaticGroupingEnabled = true;
         bool                        localGroupingsExplicit   = false;
@@ -3485,15 +3486,24 @@ namespace XMPP { namespace Jingle {
 
     void Session::initiate()
     {
-        if (d->role == Origin::Initiator && d->state == State::Created && isEndToEndRequired()
-            && !d->encryptionMethodId.isEmpty() && !d->encryptionSession) {
+        if (d->role != Origin::Initiator || d->state != State::Created || d->initiationRequested)
+            return;
+        d->initiationRequested = true;
+        d->manager->prepareOutgoing(this);
+    }
+
+    void Session::initiateAfterDiscovery()
+    {
+        if (isEndToEndRequired() && !d->encryptionMethodId.isEmpty() && !d->encryptionSession) {
             d->terminateReason
                 = Reason(Reason::SecurityError, QStringLiteral("Selected Jingle encryption method unavailable"));
             d->setSessionFinished();
             return;
         }
+        d->groupingAllowed = checkPeerCaps(QLatin1String("urn:ietf:rfc:5888"));
+        QPointer<Session> guard(this);
         emit initiated();
-        if (d->role == Origin::Initiator && d->state == State::Created) {
+        if (guard && d->state == State::Created) {
             d->state = State::ApprovedToSend;
             d->notifyPads<&SessionManagerPad::onLocalAccepted>();
 
@@ -3532,6 +3542,11 @@ namespace XMPP { namespace Jingle {
     {
         if (d->state == State::Finished)
             return;
+        if (d->role == Origin::Initiator && d->state == State::Created && d->initiationRequested) {
+            d->terminateReason = Reason(cond, comment);
+            d->setSessionFinished();
+            return;
+        }
         if (d->role == Origin::Initiator && d->state == State::ApprovedToSend) {
             d->setSessionFinished();
             return;

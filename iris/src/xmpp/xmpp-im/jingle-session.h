@@ -202,6 +202,7 @@ namespace Jingle {
         bool ensureEncryptionMethod(const QString &methodId);
         bool startEncryptionSession(const QString &methodId);
 
+        void    initiateAfterDiscovery();
         void    noteIncomingActivity();
         void    shutdown();
         QString reserveSid(const QString &requestedSid = QString());

@@ -19,6 +19,7 @@
 
 #include "jingle-ft.h"
 #include "jingle-jet.h"
+#include "jingle-ibb.h"
 #include "jingle-nstransportslist.h"
 #include "jingle-session.h"
 
@@ -1064,6 +1065,13 @@ namespace XMPP { namespace Jingle { namespace FileTransfer {
     {
         if (_state >= State::Finishing || _terminationReason.isValid())
             return;
+        // A ranged download can target an explicit source without verified
+        // caps. Only IBB can be offered without assuming DTLS/SCTP support.
+        if (!_transport && isLocal() && d->streamingMode && _pad->session()->peerFeatures().isEmpty()) {
+            auto ibb = _pad->session()->newOutgoingTransport(IBB::NS);
+            if (ibb && !setTransport(ibb))
+                ibb->releaseIfUnused();
+        }
         if (!_transport)
             selectNextTransport();
         if (!_transport)

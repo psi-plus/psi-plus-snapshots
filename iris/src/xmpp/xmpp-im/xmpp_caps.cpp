@@ -37,6 +37,7 @@
 #include <QDebug>
 #include <QDomElement>
 #include <QFile>
+#include <QTimer>
 
 namespace XMPP {
 QDomElement CapsInfo::toXml(QDomDocument *doc) const
@@ -332,6 +333,44 @@ void CapsManager::observeCaps(const Jid &jid, const CapsSpec &c)
     emit capsChanged(jid);
 }
 
+void CapsManager::resolveCaps(const Jid &jid, QObject *context, std::function<void(Resolution)> done, int timeoutMs)
+{
+    if (!context || !done)
+        return;
+    const auto spec = capsSpec(jid);
+    if (CapsRegistry::instance()->isRegistered(spec)) {
+        done(Resolution::Ready);
+        return;
+    }
+    if (!isEnabled() || !spec.isValid() || !client_->hasStream()) {
+        done(Resolution::Unavailable);
+        return;
+    }
+
+    // All callbacks run on the client thread. Stop before invoking user code
+    // since it can synchronously change presence or destroy the context.
+    auto *timer = new QTimer(context);
+    timer->setTimerType(Qt::PreciseTimer);
+    const auto finish = [timer, done = std::move(done)](Resolution result) {
+        if (!timer->isActive())
+            return;
+        timer->stop();
+        timer->deleteLater();
+        done(result);
+    };
+    connect(timer, &QTimer::timeout, timer, [finish] { finish(Resolution::Timeout); });
+    connect(this, &CapsManager::capsChanged, timer, [this, jid, spec, finish](const Jid &changed) {
+        if (changed == jid)
+            finish(capsSpec(jid) == spec ? Resolution::Ready : Resolution::Changed);
+    });
+    connect(this, &CapsManager::capsRequestFinished, timer, [spec, finish](const CapsSpec &completed) {
+        if (completed == spec)
+            finish(CapsRegistry::instance()->isRegistered(spec) ? Resolution::Ready : Resolution::Failed);
+    });
+    timer->start(qMax(0, timeoutMs));
+    requestCaps(jid);
+}
+
 bool CapsManager::requestCaps(const Jid &jid)
 {
     const auto spec = capsSpec(jid);
@@ -344,7 +383,14 @@ bool CapsManager::requestCaps(const Jid &jid)
     auto *disco = new JT_DiscoInfo(client_->rootTask());
     disco->setAllowCache(false);
     connect(disco, &JT_DiscoInfo::finished, this, &CapsManager::discoFinished);
-    connect(disco, &QObject::destroyed, this, [this, spec] { pendingSpecs_.remove(spec); });
+    const auto cleanup = connect(disco, &QObject::destroyed, this, [this, spec] { pendingSpecs_.remove(spec); });
+    connect(disco, &JT_DiscoInfo::finished, this, [this, spec, cleanup] {
+        // discoFinished has already processed the reply. Release the slot
+        // before notifying consumers so a retry can start immediately.
+        disconnect(cleanup);
+        pendingSpecs_.remove(spec);
+        emit capsRequestFinished(spec);
+    });
     disco->setProperty("_irisCapsRequestedNode", node);
     disco->setProperty("_irisCapsRequestedAlgorithm", int(*spec.hashAlgorithm()));
     disco->get(jid, node);

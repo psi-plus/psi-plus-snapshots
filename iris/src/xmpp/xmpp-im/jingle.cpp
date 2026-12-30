@@ -28,6 +28,7 @@
 #include "jingle-session.h"
 #include "xmpp-im/xmpp_hash.h"
 #include "xmpp/jid/jid.h"
+#include "xmpp_caps.h"
 #include "xmpp_client.h"
 #include "xmpp_message.h"
 #include "xmpp_stream.h"
@@ -40,6 +41,7 @@
 #include "xmpp_omemo.h"
 #endif
 
+#include <QCache>
 #include <QDateTime>
 #include <QDebug>
 #include <QDomDocument>
@@ -620,6 +622,7 @@ namespace XMPP { namespace Jingle {
         QPointer<OmemoDtlsVerification> dtlsVerification;
         QObject                        *omemoAdapters = nullptr;
 #endif
+        QCache<QString, CapsSpec> unresolved { 64 };
         bool messageInitiationEnabled = false;
         int  maxSessions              = -1; // no limit
 
@@ -740,6 +743,8 @@ namespace XMPP { namespace Jingle {
     {
         d->client  = client;
         d->manager = this;
+        connect(client->capsManager(), &CapsManager::capsChanged, this,
+                [this](const Jid &jid) { d->unresolved.remove(jid.full()); });
         d->pushTask.reset(new JTPush(client->rootTask()));
         d->publicationManager = std::make_unique<PublicationManager>(this);
         d->rtpManager         = std::make_unique<RTP::Manager>();
@@ -1192,6 +1197,31 @@ namespace XMPP { namespace Jingle {
     }
 
     const std::optional<XMPP::Stanza::Error> &Manager::lastError() const { return d->lastError; }
+
+    void Manager::prepareOutgoing(Session *session)
+    {
+        auto *caps = client()->capsManager();
+        const auto peer = session->peer();
+        const auto spec = caps->capsSpec(peer);
+        // A range can start in a fresh session. Do not charge another wait
+        // for the same unresolved advertisement after a timeout or error.
+        if (const auto *previous = d->unresolved.object(peer.full()); previous && *previous == spec) {
+            session->initiateAfterDiscovery();
+            return;
+        }
+        caps->resolveCaps(peer, session, [this, session, peer, spec](CapsManager::Resolution result) {
+            if (session->state() != State::Created || d->shuttingDown)
+                return;
+            if (result == CapsManager::Resolution::Changed) {
+                // Do not offer the previous occupant's content to a reused nick.
+                session->terminate(Reason::Gone, QStringLiteral("Peer changed during capability discovery"));
+                return;
+            }
+            if (result == CapsManager::Resolution::Timeout || result == CapsManager::Resolution::Failed)
+                d->unresolved.insert(peer.full(), new CapsSpec(spec));
+            session->initiateAfterDiscovery();
+        });
+    }
 
     Session *Manager::newSession(const Jid &j)
     {

@@ -101,6 +101,7 @@ option(IRIS_ENABLE_OMEMO "Enable XEP-0384 OMEMO support (requires GPLv3 libomemo
 option(IRIS_BUNDLED_OMEMO_C "Build libomemo-c and protobuf-c when OMEMO is enabled" ON)
 option(IRIS_ENABLE_JDNS "Enable JDNS 3 for remote DNS/SRV and XEP-0174 (required on Android)" ON)
 option(IRIS_BUILD_TOOLS "Build tools and examples" OFF)
+option(IRIS_BUILD_NETTOOL "Build the nettool network diagnostics utility" OFF)
 option(IRIS_BUILD_LINKLOCAL_EXAMPLE "Build the XEP-0174 mDNS/TCP example (QJDns 3.1+)" OFF)
 option(IRIS_BUILD_TESTS "Build Iris unit and regression tests" OFF)
 option(IRIS_ENABLE_DEBUG "Enable debugging code paths" OFF)
@@ -207,6 +208,10 @@ if(IRIS_BUILD_TOOLS)
         message(FATAL_ERROR "Bundled Qca is needed to build tools")
     endif()
     add_subdirectory(tools)
+endif()
+
+if(IRIS_BUILD_TOOLS OR IRIS_BUILD_NETTOOL)
+    add_subdirectory(tools/nettool)
 endif()
 
 if(IRIS_BUILD_LINKLOCAL_EXAMPLE)

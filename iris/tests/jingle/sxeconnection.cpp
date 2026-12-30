@@ -188,7 +188,22 @@ int main(int argc, char **argv)
         qInfo("SXE connection tests skipped: no transport can carry SXE messages");
         return 0;
     }
-    setPeerFeatures(alice.client, bob.jid, bob.client.jingleManager()->discoFeatures());
+    // A hidden MUC participant list never requests disco for visible rows.
+    // Deliver the peer's actual caps announcement with the room marker.
+    bob.client.setCaps(CapsSpec(QStringLiteral("urn:iris:test:sxe-muc"), QCryptographicHash::Sha256));
+    bob.client.setPresence(Status(Status::Online));
+    int queries = 0;
+    onStanza = [&](const Endpoint &from, QDomElement &stanza) {
+        if (from.jid == bob.jid && stanza.tagName() == QLatin1String("presence"))
+            stanza.appendChild(stanza.ownerDocument().createElementNS(
+                QStringLiteral("http://jabber.org/protocol/muc#user"), QStringLiteral("x")));
+        if (from.jid == alice.jid && stanza.attribute(QStringLiteral("type")) == QLatin1String("get")
+            && stanza.firstChildElement().namespaceURI() == QLatin1String("http://jabber.org/protocol/disco#info"))
+            ++queries;
+    };
+    pump(alice, bob);
+    check(!queries && alice.client.capsManager()->capsSpec(bob.jid).isValid()
+              && alice.client.capsManager()->features(bob.jid).isEmpty(), "MUC presence triggered eager disco");
     setPeerFeatures(bob.client, alice.jid, features);
 
     QPointer<J::Session> bobSession;
@@ -200,7 +215,11 @@ int main(int argc, char **argv)
     check(content && content->isHost(), "whiteboard content was not created");
     session->addContent(content);
     session->initiate();
+    check(!content->transport() && !content->allowsSharedTransport(), "transport selected before discovery");
     pump(alice, bob);
+    onStanza = {};
+    check(queries == 1 && content->allowsSharedTransport() && session->isGroupingAllowed(),
+          "on-demand discovery did not refresh SXE and BUNDLE capabilities");
     check(bobSession, "incoming whiteboard session not offered");
     auto remote = qobject_cast<SXE::Application *>(
         bobSession->contentList().value(J::ContentKey { content->contentName(), J::Origin::Initiator }));

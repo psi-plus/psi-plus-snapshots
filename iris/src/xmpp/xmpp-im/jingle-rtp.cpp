@@ -31,6 +31,14 @@ namespace {
         return Media::None;
     }
 
+    bool supportsMedia(const Features &features, const QString &media)
+    {
+        return features.isEmpty()
+            || (features.test(XMPP::Jingle::NS) && features.test(Description::ns())
+                && features.test(QStringLiteral("urn:xmpp:jingle:apps:rtp:") + media)
+                && features.test(Dtls::FingerPrint::ns()));
+    }
+
     QList<TransportProfile> packetTransports(XMPP::Jingle::Manager *manager, const QStringList &preference)
     {
         const auto profiles = manager->availableTransportProfiles(
@@ -642,6 +650,11 @@ void Application::prepare()
 {
     if (!endpoint_ || prepareOperation_ || (_state != State::Created && !(isRemote() && _state == State::Pending)))
         return;
+    // Discovery may have completed since createOutgoing constructed the endpoint.
+    if (isLocal() && !supportsMedia(_pad->session()->peerFeatures(), media_)) {
+        failPreparation(Reason::IncompatibleParameters, QStringLiteral("Peer lacks the secure RTP profile"));
+        return;
+    }
     if (!_transport && !selectNextTransport())
         return;
     lockEncryptionPolicy();
@@ -1094,13 +1107,8 @@ Application *Manager::createOutgoing(Session *session, const QString &media, Ori
     // offer unless the peer advertises the complete secure RTP profile. Unknown
     // caps remain a compatibility case; the transport selector will still refuse
     // to send if no configured transport namespace is advertised.
-    const auto peerFeatures = session->peerFeatures();
-    if (!peerFeatures.isEmpty()) {
-        const auto mediaFeature = QStringLiteral("urn:xmpp:jingle:apps:rtp:") + media;
-        if (!peerFeatures.test(XMPP::Jingle::NS) || !peerFeatures.test(Description::ns())
-            || !peerFeatures.test(mediaFeature) || !peerFeatures.test(Dtls::FingerPrint::ns()))
-            return nullptr;
-    }
+    if (!supportsMedia(session->peerFeatures(), media))
+        return nullptr;
 
     auto pad = session->applicationPadFactory(Description::ns());
     if (!pad)

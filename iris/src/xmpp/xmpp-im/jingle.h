@@ -455,6 +455,8 @@ namespace Jingle {
 
     private:
         friend class JTPush;
+        friend class Session;
+        void prepareOutgoing(Session *session);
         friend class OmemoDtlsVerification;
         friend class XMPP::Client;
         friend class XMPP::Message;

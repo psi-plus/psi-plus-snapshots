@@ -112,15 +112,16 @@ jobs:
         run: |
           # Reuse the normal library build. Only build the small regression
           # executables selected here, not the entire Jingle/media suite.
-          cmake -S . -B build -DIRIS_BUILD_TESTS=ON
+          cmake -S . -B build -DIRIS_BUILD_TESTS=ON -DIRIS_BUILD_NETTOOL=ON
           cmake --build build --parallel 4 --target \
-            message_rtt_test message_rttcore_test message_xmlwhitespace_test message_stanzaids_test \
+            nettool message_rtt_test message_rttcore_test message_xmlwhitespace_test message_stanzaids_test \
             message_delay_test message_replies_test message_occupantids_test message_mds_test \
             message_moderation_test message_moderation_metadata_test message_simsfallback_test message_displayedmarkers_test \
             message_nativebookmarks_test message_blocking_test message_pubsubreplica_test message_bookmarkmanager_test \
             message_bookmarkmanagerflow_test message_vcard4_test message_styling_test message_encryptionstream_test \
             message_carbons_test message_bobeme_test message_rostergroups_test \
             iris_mamtask_test iris_muc_lifecycle_test core_protocol_errors_test own_resource_caps_test jingle_extdiscoaddress_test
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^nettool_'
           ctest --test-dir build --output-on-failure --no-tests=error \
             -R '^(message_|iris_mamtask$|iris_muc_lifecycle$|core_protocol_errors$|own_resource_caps$|jingle_extdiscoaddress$)' \
             -E '^message_rttomemo$'
