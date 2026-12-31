@@ -7,13 +7,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-MIN_VERSION = json.loads((ROOT / "dependencies.lock.json").read_text())["jdns"]["minimum_version"]
+JDNS = json.loads((ROOT / "dependencies.lock.json").read_text())["jdns"]
+MIN_VERSION = JDNS["minimum_version"]
 
 
 class JDnsSelection(unittest.TestCase):
     def configure(self, mode="AUTO", version=None, qt=6, reject_wrong_qt=True,
                   existing=False, commit=None, extra=(), export_target=True,
-                  android=False, bundled_metadata=True, reconfigure_commit=None):
+                  android=False, bundled_metadata=True, reconfigure_commit=None, tag=None, pinned=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             modules = root / "cmake/modules"
@@ -22,13 +23,16 @@ class JDnsSelection(unittest.TestCase):
             for name in ("JsonGet.cmake", "json_get.py"):
                 shutil.copy(ROOT / "cmake/modules" / name, modules)
             lock = json.loads((ROOT / "dependencies.lock.json").read_text())
+            if tag is not None:
+                lock["jdns"]["tag"] = tag
             if commit is not None:
                 lock["jdns"]["commit"] = commit
             (root / "dependencies.lock.json").write_text(json.dumps(lock))
-            bundled = root / "bundled"
-            bundled.mkdir()
+            bundled = root / "build/_deps/iris_jdns-src" if pinned else root / "bundled"
+            bundled.mkdir(parents=True)
             bundled_config = '''
 cmake_minimum_required(VERSION 3.19)
+message(STATUS "JDNS input version=[${JDNS_VERSION}]")
 add_library(qjdns INTERFACE)
 add_library(QJDns::QJDns ALIAS qjdns)
 '''
@@ -70,12 +74,18 @@ set_property(TARGET QJDns::QJDns PROPERTY INTERFACE_QJDNS_QT_MAJOR_VERSION %d)
 cmake_minimum_required(VERSION 3.19)
 project(jdns_selection NONE)
 set(QT_DEFAULT_MAJOR_VERSION 6)
-set(FETCHCONTENT_SOURCE_DIR_IRIS_JDNS "${CMAKE_SOURCE_DIR}/bundled")
+if(TEST_PINNED)
+    set(FETCHCONTENT_FULLY_DISCONNECTED ON)
+else()
+    set(FETCHCONTENT_SOURCE_DIR_IRIS_JDNS "${CMAKE_SOURCE_DIR}/bundled")
+endif()
 ''' + ('set(ANDROID TRUE)\n' if android else '') + setup + '''
 include("${CMAKE_SOURCE_DIR}/cmake/modules/IrisJDns.cmake")
 iris_configure_jdns()
 ''')
             command = ["cmake", "-S", str(root), "-B", str(root / "build")]
+            if pinned:
+                command.append("-DTEST_PINNED=ON")
             result = subprocess.run(command + (["-DIRIS_SYSTEM_JDNS=" + mode] if mode is not None else []) + list(extra),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if reconfigure_commit is not None and result.returncode == 0:
@@ -98,7 +108,7 @@ iris_configure_jdns()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("using bundled", result.stdout)
         self.assertIn("QJDnsConfig.cmake was not found", result.stdout)
-        self.assertIn(f"JDNS {MIN_VERSION} (commit", result.stdout)
+        self.assertIn("JDNS " + JDNS["tag"] + " (commit", result.stdout)
         self.assertIn("QJDns linked to Qt 6", result.stdout)
 
     def test_system_required_is_not_silently_bundled(self):
@@ -175,10 +185,29 @@ iris_configure_jdns()
             with self.subTest(args=args):
                 self.assertNotEqual(self.configure(**args).returncode, 0)
 
+    def test_bundled_release_tag(self):
+        result = self.configure(mode="OFF", tag="v99.8.7")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("using bundled JDNS v99.8.7", result.stdout)
+        for tag in ("master", "v0.0.1"):
+            with self.subTest(tag=tag):
+                self.assertNotEqual(self.configure(tag=tag).returncode, 0)
+
+    def test_version_only_injected_for_pinned_sources(self):
+        for pinned, extra, version in (
+            (True, (), JDNS["tag"]),
+            (False, (), ""),
+            (True, ("-DJDNS_VERSION=3.88.0",), "3.88.0"),
+        ):
+            with self.subTest(pinned=pinned, extra=extra):
+                result = self.configure(mode="OFF", pinned=pinned, extra=extra)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"JDNS input version=[{version}]", result.stdout)
+
     def test_legacy_revision_override_cannot_override_lock(self):
         result = self.configure(mode="OFF", extra=("-DIRIS_JDNS_GIT_TAG=custom-ref",))
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("using bundled JDNS " + MIN_VERSION + " (commit ", result.stdout)
+        self.assertIn("using bundled JDNS " + JDNS["tag"] + " (commit ", result.stdout)
         self.assertNotIn("custom-ref", result.stdout)
         self.assertNotIn("IRIS_JDNS_GIT_TAG:", result.cache_text)
 
@@ -199,7 +228,7 @@ iris_configure_jdns()
             with self.subTest(extra=extra):
                 result = self.configure(mode="OFF", extra=extra)
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertIn("using bundled JDNS " + MIN_VERSION + " (commit " + locked, result.stdout)
+                self.assertIn("using bundled JDNS " + JDNS["tag"] + " (commit " + locked, result.stdout)
 
 
 if __name__ == "__main__":

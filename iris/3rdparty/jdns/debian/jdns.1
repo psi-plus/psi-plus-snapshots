@@ -1,0 +1,60 @@
+.TH JDNS 1
+.SH NAME
+jdns \- DNS and multicast DNS example utility
+.SH SYNOPSIS
+.B jdns
+.RI [ options ] " uni type name " [ nameserver ...]
+.br
+.B jdns
+.RI [ options ] " mul type name"
+.br
+.B jdns
+.RI [ options ] " pub item " [ item ...]
+.br
+.B jdns sys
+.SH DESCRIPTION
+.B jdns
+is a command-line example of the QJDns library. It can query unicast or
+multicast DNS, publish multicast DNS records and display the system DNS
+configuration.
+.SH COMMANDS
+.TP
+.B uni
+Query a DNS name and type, optionally specifying one or more name servers.
+A server can be written as an IP address followed by a semicolon and port.
+Quote such an argument to protect the semicolon from the shell.
+.TP
+.B mul
+Query multicast DNS.
+.TP
+.B pub
+Publish multicast DNS records. Each item starts with a record type and a colon,
+followed by comma-separated fields:
+.BR ptr:name,answer ,
+.BR srv:name,answer,port ,
+.BR a:name,ipaddr ,
+.BR aaaa:name,ipaddr ,
+or
+.BR txt:name,str0,...,strn .
+.TP
+.B sys
+Print system DNS information.
+.PP
+Query types include a, aaaa, ptr, srv, mx, txt, hinfo, cname, ns and any.
+.SH OPTIONS
+.TP
+.B \-d
+Show debug output.
+.TP
+.B \-6
+Use IPv6.
+.TP
+.BI \-q " seconds"
+Quit after the specified number of seconds.
+.SH EXAMPLES
+.nf
+jdns sys
+jdns \-q 5 mul ptr _services._dns-sd._udp.local
+.fi
+.SH SEE ALSO
+.BR resolv.conf (5)

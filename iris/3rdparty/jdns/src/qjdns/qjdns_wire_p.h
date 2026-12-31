@@ -11,6 +11,7 @@
 
 namespace QJDnsWire {
 constexpr int MaxMessageSize = 16384;
+constexpr int MaxStreamMessageSize = 65535;
 
 inline quint16 read16(const QByteArray &packet, int position)
 {

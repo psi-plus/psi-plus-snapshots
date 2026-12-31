@@ -38,5 +38,5 @@ Package: jdns
 Section: utils
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Description: JDNS command line utility
+Description: command-line DNS and multicast DNS utility
  Command line DNS and multicast DNS example tool.

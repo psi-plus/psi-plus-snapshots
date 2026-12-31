@@ -1,11 +1,9 @@
 cmake_minimum_required(VERSION 3.19)
 
-project(jdns
-    VERSION 3.1.4
-    LANGUAGES C CXX
-)
-
-# Release SDK publication requires the exact release commit subject.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/JDnsVersion.cmake")
+jdns_detect_version(jdns_version)
+project(jdns VERSION "${jdns_version}" LANGUAGES C CXX)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/jdns-version.txt" "${PROJECT_VERSION}\n")
 
 # Respect the install directory selected by GNUInstallDirs or the packager.
 # LIB_SUFFIX is a legacy fallback, never an addition to an explicit libdir.

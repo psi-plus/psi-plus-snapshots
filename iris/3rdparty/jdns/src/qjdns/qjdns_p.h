@@ -27,11 +27,16 @@
 #include "jdns.h"
 #include "qjdns.h"
 #include <QObject>
+#include <QHash>
 #include <QElapsedTimer>
 #include <QStringList>
 
 class QJDnsDatagramTransport;
 class QJDnsQueryTransport;
+class QJDnsTcpStream;
+class QJDnsTlsStreamDriver;
+QJDnsTlsStreamDriver *qjdnsQtTlsDriver(QObject *parent);
+QJDns::Record qjdnsImportRecord(const jdns_rr_t *record);
 class QTimer;
 
 class SafeTimer : public QObject
@@ -85,6 +90,8 @@ public:
     jdns_session_t *sess;
     QJDnsDatagramTransport *transport;
     QJDnsQueryTransport *queryTransport;
+    QHash<int, QJDnsTcpStream *> tcpRetries;
+    QHostAddress bindAddress;
     bool shutting_down;
     SafeTimer stepTrigger, debugTrigger;
     SafeTimer stepTimeout;
@@ -127,6 +134,9 @@ private:
     static void cb_debug_line(jdns_session_t *, void *app, const char *str);
     static void cb_async_send(jdns_session_t *, void *app, int id, const unsigned char *data, int size);
     static void cb_async_cancel(jdns_session_t *, void *app, int id);
+    static int cb_tcp_send(jdns_session_t *, void *app, int id, const jdns_address_t *server, int port,
+                           const unsigned char *data, int size);
+    static void cb_tcp_cancel(jdns_session_t *, void *app, int id);
     static int cb_transport_bind(jdns_session_t *, void *app, const jdns_address_t *addr, int port, const jdns_address_t *maddr);
     static void cb_transport_unbind(jdns_session_t *, void *app, int handle);
     static int cb_transport_read(jdns_session_t *, void *app, int handle, jdns_address_t *addr, int *port, unsigned char *buf, int *bufsize);

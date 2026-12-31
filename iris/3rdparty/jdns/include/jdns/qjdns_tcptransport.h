@@ -72,6 +72,7 @@ public:
     void cancelRequest(int id) override;
 
 private:
+    friend class QJDnsTlsTransport;
     class Private;
     Private *d;
     void submitDns(int id, const QByteArray &packet);

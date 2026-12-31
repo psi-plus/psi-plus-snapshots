@@ -1,0 +1,14 @@
+test:15353 {
+    bind 127.0.0.1
+    tls cert.pem key.pem
+    dso {
+        tls_port 18853
+        log
+        push test {
+            refresh 1s
+        }
+    }
+    hosts records {
+        reload 1s
+    }
+}

@@ -42,7 +42,7 @@ class QJDnsSharedRequest;
  * @brief Low-level, asynchronous Qt wrapper around the JDNS DNS engine.
  *
  * Use create() for an initialized unicast resolver using system DNS,
- * DNS-over-TCP, DNS-over-HTTPS or an application-owned network backend.
+ * DNS-over-TCP, DNS-over-TLS, DNS-over-HTTPS or an application-owned network backend.
  * The constructor and init(Mode, QHostAddress) remain available for explicit
  * UDP configuration and multicast DNS.
  *
@@ -55,7 +55,7 @@ class QJDnsSharedRequest;
  * transport on the same Qt thread.
  * @warning A query transport does not automatically inherit another
  * network component's proxy configuration; configure its endpoint explicitly.
- * @see QJDnsSharedRequest, QJDnsTcpTransport, QJDnsHttpTransport,
+ * @see QJDnsSharedRequest, QJDnsTcpTransport, QJDnsTlsTransport, QJDnsHttpTransport,
  * QJDnsExternalTransport
  */
 class JDNS_EXPORT QJDns : public QObject
@@ -183,8 +183,8 @@ public:
     static QJDns *create(std::nullptr_t) { return create(); }
 
     /**
-     * @brief Create a TCP or HTTPS resolver using Qt's application proxy policy.
-     * @param server HTTPS resolver URL, or tcp://host[:port] (default port 53).
+     * @brief Create a TCP, TLS or HTTPS resolver using Qt's application proxy policy.
+     * @param server HTTPS URL, tcp://host[:port] (53) or tls://host[:port] (853).
      * @param parent Optional QObject owner.
      * @return Initialized resolver, or nullptr for an invalid URL/init failure.
      */
@@ -192,14 +192,14 @@ public:
 
     /**
      * @brief Disambiguate a null owner from a null HTTP manager.
-     * @param server HTTPS or TCP resolver URL.
+     * @param server HTTPS, TLS or TCP resolver URL.
      */
     static QJDns *create(const QUrl &server, std::nullptr_t)
     { return create(server, static_cast<QObject *>(nullptr)); }
 
     /**
-     * @brief Create a TCP or HTTPS resolver with an explicit proxy policy.
-     * @param server HTTPS or TCP resolver URL.
+     * @brief Create a TCP, TLS or HTTPS resolver with an explicit proxy policy.
+     * @param server HTTPS, TLS or TCP resolver URL.
      * @param proxy Qt proxy policy, including DefaultProxy or NoProxy.
      * @param parent Optional QObject owner.
      * @return Initialized resolver, or nullptr for an invalid URL/init failure.
@@ -275,7 +275,7 @@ public:
      * @param list DNS servers that ordinary JDNS unicast packets may target.
      * @return true when the list was accepted. Returns false for native
      * query transports, where resolvers are configured on the transport, or
-     * when called before initialization.
+     * when called before initialization or given a server on TLS port 853.
      */
     bool setNameServers(const QList<NameServer> &list);
 
@@ -299,9 +299,10 @@ public:
      * @param type DNS record type, such as QJDns::Srv or QJDns::A.
      * @return JDNS request identifier; use it for resultsReady(), error(),
      * and queryCancel(). Negative values indicate failure; zero is valid.
-     * @note The query uses only this instance's selected transport. For a
-     * native query transport, completion and timeouts originate from that
-     * transport; no implicit system-DNS retry is performed.
+     * @note The standard unicast UDP backend retries a matching truncated
+     * reply over TCP to the same address and port. Native query transports
+     * manage their own completion and timeouts, with no implicit system-DNS
+     * retry.
      */
     int queryStart(const QByteArray &name, int type);
 
@@ -320,7 +321,7 @@ public:
      * @param m Unique or Shared publication semantics.
      * @param record DNS resource record to publish.
      * @return Publication handle used for updates, cancellation and signals.
-     * @warning Multicast mode only; unsupported by unicast TCP, DoH and
+     * @warning Multicast mode only; unsupported by unicast TCP, DoT, DoH and
      * External query transports.
      */
     int publishStart(PublishMode m, const Record &record);
@@ -346,6 +347,9 @@ signals:
      * @param results Answer, authority and additional record sections.
      * @note Filter answerRecords by the desired DNS type: CNAMEs and other
      * related records may accompany the requested RR type.
+     * For unicast, authorityRecords and additionalRecords describe only
+     * this reply. They are empty on cache hits. Query other names separately
+     * to obtain their answers.
      */
     void resultsReady(int id, const QJDns::Response &results);
 
@@ -374,6 +378,7 @@ private:
     class Private;
     friend class Private;
     friend class QJDnsSharedPrivate;
+    friend class QJDnsPush;
     Private *d;
 };
 

@@ -22,8 +22,15 @@
  */
 
 #include "jdns_p.h"
+#include <stdint.h>
 
 #include "jdns_packet.h"
+
+#ifdef JDNS_OS_WIN
+# include <ws2tcpip.h>
+#else
+# include <arpa/inet.h>
+#endif
 
 //----------------------------------------------------------------------------
 // misc
@@ -66,20 +73,12 @@ unsigned char *jdns_copy_array(const unsigned char *src, int size)
 
 int jdns_domain_cmp(const unsigned char *a, const unsigned char *b)
 {
-    size_t n;
-    size_t len_a;
-
-    // case-insensitive compare
-    len_a = _ustrlen(a);
-    if(len_a != _ustrlen(b))
-        return 0;
-
-    for(n = 0; n < len_a; ++n)
+    while(*a && jdns_ascii_lower(*a) == jdns_ascii_lower(*b))
     {
-        if(tolower(a[n]) != tolower(b[n]))
-            return 0;
+        ++a;
+        ++b;
     }
-    return 1;
+    return *a == *b;
 }
 
 int jdns_sprintf_s(char *str, int n, const char *format, ...)
@@ -515,160 +514,23 @@ void jdns_address_set_ipv6(jdns_address_t *a, const unsigned char *ipv6)
 
 int jdns_address_set_cstr(jdns_address_t *a, const char *str)
 {
-    size_t slen = strlen(str);
+    struct in_addr v4;
+    struct in6_addr v6;
 
-    // ipv6
-    if(strchr(str, ':'))
-    {
-        jdns_string_t *in;
-        jdns_stringlist_t *list;
-        unsigned char ipv6[16];
-        int n, at, count, fill;
-
-        in = jdns_string_new();
-        jdns_string_set_cstr(in, str);
-        list = jdns_string_split(in, ':');
-        jdns_string_delete(in);
-
-        // a confusing outputting-backwards parser adapted from qt
-
-        count = list->count;
-
-        if(count < 3 || count > 8)
-            goto error;
-
-        at = 16;
-        fill = 9 - count;
-        for(n = count - 1; n >= 0; --n)
-        {
-            if(at <= 0)
-                goto error;
-
-            if(list->item[n]->size == 0)
-            {
-                if(n == count - 1)
-                {
-                    if(list->item[n - 1]->size != 0)
-                        goto error;
-                    ipv6[--at] = 0;
-                    ipv6[--at] = 0;
-                }
-                else if(n == 0)
-                {
-                    if(list->item[n + 1]->size != 0)
-                        goto error;
-                    ipv6[--at] = 0;
-                    ipv6[--at] = 0;
-                }
-                else
-                {
-                    int i;
-                    for(i = 0; i < fill; ++i)
-                    {
-                        if(at <= 0)
-                            goto error;
-                        ipv6[--at] = 0;
-                        ipv6[--at] = 0;
-                    }
-                }
-            }
-            else
-            {
-                if(jdns_string_indexOf(list->item[n], '.', 0) == -1)
-                {
-                    int x;
-                    x = strtol((const char *)list->item[n]->data, NULL, 16);
-                    if(x < 0 || x > 0xffff)
-                        goto error;
-                    ipv6[--at] = x & 0xff;
-                    ipv6[--at] = (x >> 8) & 0xff;
-                }
-                else
-                {
-                    jdns_address_t *v4;
-
-                    if(n != count - 1)
-                        goto error;
-
-                    v4 = jdns_address_new();
-                    if(!jdns_address_set_cstr(v4, (char *)list->item[n]->data))
-                    {
-                        jdns_address_delete(v4);
-                        goto error;
-                    }
-
-                    ipv6[--at] = (unsigned char)(v4->addr.v4 & 0xff);
-                    ipv6[--at] = (unsigned char)((v4->addr.v4 >> 8) & 0xff);
-                    ipv6[--at] = (unsigned char)((v4->addr.v4 >> 16) & 0xff);
-                    ipv6[--at] = (unsigned char)((v4->addr.v4 >> 24) & 0xff);
-                    jdns_address_delete(v4);
-                    --fill;
-                }
-            }
-        }
-        jdns_stringlist_delete(list);
-
-        jdns_address_set_ipv6(a, ipv6);
-        return 1;
-
-error:
-        jdns_stringlist_delete(list);
+    if(!a || !str)
         return 0;
-    }
-    else if(strchr(str, '.'))
+    // Parse into temporaries so failure leaves the original address intact.
+    if(inet_pton(AF_INET, str, &v4) == 1)
     {
-        unsigned char b[4];
-        unsigned long int ipv4;
-        int at;
-        const char *p, *p2;
-
-        p = str;
-        at = 0;
-        while(1)
-        {
-            int x;
-            char *part;
-            size_t len;
-
-            p2 = strchr(p, '.');
-            if(!p2)
-                p2 = str + slen;
-            len = p2 - p;
-
-            // convert the section into a byte
-            part = (char *)jdns_alloc(len + 1);
-            memcpy(part, p, len);
-            part[len] = 0;
-            x = strtol(part, NULL, 10);
-            jdns_free(part);
-            if(x < 0 || x > 0xff)
-                break;
-            b[at++] = (unsigned char)x;
-
-            // done?
-            if(p2 >= str + slen)
-                break;
-
-            // skip over the separator
-            p = p2 + 1;
-        }
-        if(at != 4)
-            return 0;
-
-        ipv4 = 0;
-        ipv4 += b[0];
-        ipv4 <<= 8;
-        ipv4 += b[1];
-        ipv4 <<= 8;
-        ipv4 += b[2];
-        ipv4 <<= 8;
-        ipv4 += b[3];
-
-        jdns_address_set_ipv4(a, ipv4);
+        jdns_address_set_ipv4(a, ntohl(v4.s_addr));
         return 1;
     }
-    else
-        return 0;
+    if(inet_pton(AF_INET6, str, &v6) == 1)
+    {
+        jdns_address_set_ipv6(a, v6.s6_addr);
+        return 1;
+    }
+    return 0;
 }
 
 int jdns_address_cmp(const jdns_address_t *a, const jdns_address_t *b)
@@ -1186,7 +1048,8 @@ void jdns_rr_set_NS(jdns_rr_t *r, const unsigned char *name)
 
 int jdns_rr_verify(const jdns_rr_t *r)
 {
-    if(r->type == -1)
+    if(!r || !r->owner || r->type < 1 || r->type > 65535 ||
+       r->rdlength < 0 || r->rdlength > 65535 || (r->rdlength && !r->rdata))
         return 0;
 
     if(!jdns_packet_name_isvalid(r->owner, _ustrlen(r->owner)))
@@ -1194,13 +1057,25 @@ int jdns_rr_verify(const jdns_rr_t *r)
 
     switch(r->type)
     {
+        case JDNS_RTYPE_A:
+        case JDNS_RTYPE_AAAA:
+        {
+            if(!r->haveKnown)
+                return r->rdlength == (r->type == JDNS_RTYPE_A ? 4 : 16);
+            if(!r->data.address)
+                return 0;
+            if(r->type == JDNS_RTYPE_A)
+                return !r->data.address->isIpv6;
+            return r->data.address->isIpv6 && r->data.address->addr.v6;
+        }
         case JDNS_RTYPE_MX:
         case JDNS_RTYPE_SRV:
         {
-            // consider it valid if we don't have a known to check
+            // Even a raw record targeting the DNS root needs a final label.
             if(!r->haveKnown)
-                return 1;
-            if(!jdns_packet_name_isvalid(r->data.server->name, _ustrlen(r->data.server->name)))
+                return r->rdlength >= (r->type == JDNS_RTYPE_MX ? 3 : 7);
+            if(!r->data.server || !r->data.server->name ||
+               !jdns_packet_name_isvalid(r->data.server->name, _ustrlen(r->data.server->name)))
                 return 0;
             break;
         }
@@ -1209,8 +1084,8 @@ int jdns_rr_verify(const jdns_rr_t *r)
         case JDNS_RTYPE_NS:
         {
             if(!r->haveKnown)
-                return 1;
-            if(!jdns_packet_name_isvalid(r->data.name, _ustrlen(r->data.name)))
+                return r->rdlength >= 1;
+            if(!r->data.name || !jdns_packet_name_isvalid(r->data.name, _ustrlen(r->data.name)))
                 return 0;
             break;
         }
@@ -1219,9 +1094,11 @@ int jdns_rr_verify(const jdns_rr_t *r)
             int n;
             if(!r->haveKnown)
                 return 1;
+            if(!r->data.texts)
+                return 0;
             for(n = 0; n < r->data.texts->count; ++n)
             {
-                if(r->data.texts->item[n]->size > 255)
+                if(!r->data.texts->item[n] || r->data.texts->item[n]->size > 255)
                     return 0;
             }
             break;
@@ -1230,6 +1107,8 @@ int jdns_rr_verify(const jdns_rr_t *r)
         {
             if(!r->haveKnown)
                 return 1;
+            if(!r->data.hinfo.cpu || !r->data.hinfo.os)
+                return 0;
             if(r->data.hinfo.cpu->size > 255)
                 return 0;
             if(r->data.hinfo.os->size > 255)
@@ -1288,7 +1167,7 @@ jdns_rr_t *jdns_rr_from_resource(const jdns_packet_resource_t *pr, const jdns_pa
         case JDNS_RTYPE_A:
         {
             jdns_address_t *addr;
-            unsigned long int ip;
+            uint32_t ip;
             if(pr->rdlength != 4)
                 break;
             memcpy(&ip, pr->rdata, 4);

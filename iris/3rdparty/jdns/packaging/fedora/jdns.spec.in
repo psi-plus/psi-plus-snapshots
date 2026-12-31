@@ -1,0 +1,164 @@
+# Initial Fedora update candidate. Keep the existing Qt 5 subpackages while
+# introducing Qt 6. Coordinate the SONAME transition with the maintainer.
+Name:           jdns
+Version:        @JDNS_VERSION@
+Release:        1%{?dist}
+Summary:        Asynchronous DNS and multicast DNS library
+License:        MIT
+URL:            https://github.com/psi-im/jdns
+Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
+
+BuildRequires:  gcc
+BuildRequires:  gcc-c++
+BuildRequires:  cmake
+BuildRequires:  ninja-build
+BuildRequires:  pkgconfig(Qt5Core)
+BuildRequires:  pkgconfig(Qt5Network)
+BuildRequires:  pkgconfig(Qt5Test)
+BuildRequires:  pkgconfig(Qt6Core)
+BuildRequires:  pkgconfig(Qt6Network)
+BuildRequires:  pkgconfig(Qt6Test)
+BuildRequires:  doxygen
+
+%description
+JDNS implements traditional unicast DNS and multicast DNS, with an
+event-loop-friendly C protocol engine and optional Qt wrappers.
+
+%package devel
+Summary:        Development files for JDNS
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+
+%description devel
+Headers, pkg-config and CMake metadata for the JDNS C library.
+
+%package doc
+Summary:        API documentation for JDNS
+BuildArch:      noarch
+
+%description doc
+Generated API reference for JDNS and its Qt wrapper.
+
+%package -n qjdns-devel
+Summary:        Common development files for QJDns
+Requires:       %{name}-devel%{?_isa} = %{version}-%{release}
+
+%description -n qjdns-devel
+Shared headers and Qt-major-selecting CMake configuration.
+
+%package -n qjdns-qt5
+Summary:        Qt 5 wrapper for JDNS
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+
+%description -n qjdns-qt5
+Asynchronous Qt 5 API for JDNS.
+
+%package -n qjdns-qt5-devel
+Summary:        Development files for QJDns with Qt 5
+Requires:       qjdns-qt5%{?_isa} = %{version}-%{release}
+Requires:       qjdns-devel%{?_isa} = %{version}-%{release}
+Requires:       qt5-qtbase-devel%{?_isa}
+
+%description -n qjdns-qt5-devel
+Qt 5-specific CMake and pkg-config metadata for QJDns.
+
+%package -n qjdns-qt5-tools
+Summary:        Command-line tool for QJDns
+Requires:       qjdns-qt5%{?_isa} = %{version}-%{release}
+
+%description -n qjdns-qt5-tools
+Example DNS and multicast DNS command-line utility.
+
+%package -n qjdns-qt6
+Summary:        Qt 6 wrapper for JDNS
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+
+%description -n qjdns-qt6
+Asynchronous Qt 6 API for JDNS.
+
+%package -n qjdns-qt6-devel
+Summary:        Development files for QJDns with Qt 6
+Requires:       qjdns-qt6%{?_isa} = %{version}-%{release}
+Requires:       qjdns-devel%{?_isa} = %{version}-%{release}
+Requires:       qt6-qtbase-devel%{?_isa}
+
+%description -n qjdns-qt6-devel
+Qt 6-specific CMake and pkg-config metadata for QJDns.
+
+%prep
+%autosetup -n jdns-%{version}
+
+%build
+# The primary build supplies the shared C core, Qt 6 wrapper and API docs.
+%cmake -G Ninja \
+    -DJDNS_VERSION=%{version} -DBUILD_SHARED_LIBS=ON -DBUILD_QJDNS=ON -DMULTI_QT=ON \
+    -DJDNS_QT_MAJOR_VERSION=6 -DJDNS_BUILD_TESTS=ON -DBUILD_JDNS_TOOL=OFF \
+    -DDOC_INSTALL_DIR=%{_docdir}/jdns
+%cmake_build
+cmake --build %{_vpath_builddir} --target doc
+
+# The secondary build supplies only the Qt 5 wrapper and historical CLI.
+# Reuse the distribution compiler/linker flags, not the primary CMake cache.
+%set_build_flags
+cmake -S . -B build-qt5 -G Ninja \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_INSTALL_PREFIX=%{_prefix} -DCMAKE_INSTALL_LIBDIR=%{_lib} \
+    -DJDNS_VERSION=%{version} -DBUILD_SHARED_LIBS=ON -DBUILD_QJDNS=ON -DMULTI_QT=ON \
+    -DJDNS_QT_MAJOR_VERSION=5 -DJDNS_BUILD_TESTS=ON -DBUILD_JDNS_TOOL=ON
+cmake --build build-qt5 %{?_smp_mflags}
+
+%install
+%cmake_install
+DESTDIR="$PWD/qt5-stage" cmake --install build-qt5
+# Common headers and dispatcher must be identical across Qt majors.
+diff -r %{buildroot}%{_includedir}/jdns "$PWD/qt5-stage%{_includedir}/jdns"
+diff -r %{buildroot}%{_libdir}/cmake/qjdns "$PWD/qt5-stage%{_libdir}/cmake/qjdns"
+cp -a "$PWD/qt5-stage%{_libdir}"/libqjdns-qt5.so* %{buildroot}%{_libdir}/
+cp -a "$PWD/qt5-stage%{_libdir}/cmake/qjdns-qt5" %{buildroot}%{_libdir}/cmake/
+cp -a "$PWD/qt5-stage%{_libdir}/pkgconfig/qjdns-qt5.pc" %{buildroot}%{_libdir}/pkgconfig/
+install -Dpm 0755 "$PWD/qt5-stage%{_bindir}/jdns" %{buildroot}%{_bindir}/jdns
+
+%check
+%ctest --timeout 120
+ctest --test-dir build-qt5 --output-on-failure --timeout 120
+
+%files
+%license COPYING
+%doc README.md
+%{_libdir}/libjdns.so.3*
+
+%files devel
+%dir %{_includedir}/jdns
+%{_includedir}/jdns/jdns*.h
+%{_libdir}/libjdns.so
+%{_libdir}/cmake/jdns/
+%{_libdir}/pkgconfig/jdns.pc
+
+%files doc
+%{_docdir}/jdns/html/
+
+%files -n qjdns-devel
+%{_includedir}/jdns/qjdns*.h
+%{_libdir}/cmake/qjdns/
+
+%files -n qjdns-qt5
+%{_libdir}/libqjdns-qt5.so.3*
+
+%files -n qjdns-qt5-devel
+%{_libdir}/libqjdns-qt5.so
+%{_libdir}/cmake/qjdns-qt5/
+%{_libdir}/pkgconfig/qjdns-qt5.pc
+
+%files -n qjdns-qt5-tools
+%{_bindir}/jdns
+
+%files -n qjdns-qt6
+%{_libdir}/libqjdns-qt6.so.3*
+
+%files -n qjdns-qt6-devel
+%{_libdir}/libqjdns-qt6.so
+%{_libdir}/cmake/qjdns-qt6/
+%{_libdir}/pkgconfig/qjdns-qt6.pc
+
+%changelog
+* Thu Dec 31 2026 JDNS maintainers <rion4ik@gmail.com> - @JDNS_VERSION@-1
+- Build JDNS from the selected upstream revision.

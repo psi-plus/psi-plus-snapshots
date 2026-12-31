@@ -5,12 +5,14 @@ set(jdns_SRCS
     jdns_multicast.c
     jdns_mdnsd.c
     jdns_packet.c
+    jdns_push.c
     jdns_sys.c
     jdns_util.c
 )
 
 set(jdns_PUBLIC_HEADERS
     "${JDNS_INCLUDEDIR}/jdns.h"
+    "${JDNS_INCLUDEDIR}/jdns_push.h"
     "${JDNS_INCLUDEDIR}/jdns_export.h"
 )
 

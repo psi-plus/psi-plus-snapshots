@@ -9,13 +9,33 @@ ref=${1:-HEAD}
 output=$(realpath -m "${2:-debs}")
 root=$(git rev-parse --show-toplevel)
 packaging=$(cd "$(dirname "$0")" && pwd)
-version=$(git -C "$root" describe --tags --abbrev=0 --match 'v[0-9]*' "$ref")
-version=${version#v}
-[[ "$version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/source"
 git -C "$root" archive "$ref" -- . ':!debian' | tar -x -C "$work/source"
+# Resolve the exported tree, never an unrelated tag in the build directory.
+if [[ "$ref" == HEAD && -f "$root/.version" ]]; then
+    cp "$root/.version" "$work/source/.version"
+fi
+if [[ -f "$work/source/cmake/modules/JDnsVersion.cmake" ]]; then
+    version=$(cd "$work/source" && cmake -DJDNS_VERSION="${JDNS_VERSION:-}" -P cmake/modules/JDnsVersion.cmake)
+    printf '%s\n' "$version" > "$work/source/.version"
+else
+    # Historical sources predate the version module.
+    version=$(git -C "$root" describe --tags --abbrev=0 --match 'v[0-9]*' "$ref")
+    version=${version#v}
+fi
+[[ "$version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
+if ! git -C "$root" tag --points-at "$ref" --list "v$version" | grep -qxF "v$version"; then
+    # A development build sorts before its future release. Commits that
+    # follow the matching release instead sort after that release.
+    separator='~'
+    if git -C "$root" rev-parse --verify --quiet "refs/tags/v$version" >/dev/null &&
+       git -C "$root" merge-base --is-ancestor "refs/tags/v$version" "$ref"; then
+        separator='+'
+    fi
+    version="${version}${separator}git$(git -C "$root" log -1 --format=%ct.%h "$ref")"
+fi
 cp -a "$packaging" "$work/source/debian"
 # Binary SDKs retain the upstream version; source uploads use quilt revisions.
 printf 'libjdns (%s) unstable; urgency=medium\n\n  * Build JDNS SDK.\n\n -- JDNS maintainers <rion4ik@gmail.com>  %s\n' "$version" "$(date -R)" > "$work/source/debian/changelog"

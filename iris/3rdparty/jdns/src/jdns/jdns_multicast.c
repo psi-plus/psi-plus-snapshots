@@ -10,12 +10,11 @@
 #define JDNS_UDP_MUL_OUT_MAX 9000
 #define JDNS_UDP_MUL_IN_MAX 16384
 
-/* mdnsd's monotonic clock is deliberately offset from zero. */
-int _callback_time_now(mdnsd d, void *arg)
+uint64_t _callback_time_now(mdnsd d, void *arg)
 {
     jdns_session_t *s = (jdns_session_t *)arg;
     (void)d;
-    return s->cb.time_now(s, s->cb.app) + 120 * 1000;
+    return (uint64_t)jdns_now(s);
 }
 
 int _callback_rand_int(mdnsd d, void *arg)
@@ -32,7 +31,7 @@ static jdns_rr_t *_mdnsda2rr(mdnsda a)
 {
     jdns_rr_t *rr;
 
-    if(a->type == JDNS_RTYPE_ANY)
+    if(a->type == JDNS_RTYPE_ANY || (a->type == JDNS_RTYPE_MX && !a->rdname))
         return 0;
 
     // for AAAA, TXT and HINFO, run the raw rdata through jdns_rr's parser
@@ -82,9 +81,7 @@ static jdns_rr_t *_mdnsda2rr(mdnsda a)
             }
             case JDNS_RTYPE_MX:
             {
-                // don't care about MX
-                jdns_rr_delete(rr);
-                rr = 0;
+                jdns_rr_set_MX(rr, a->rdname, a->srv.priority);
                 break;
             }
             case JDNS_RTYPE_SRV:
@@ -114,9 +111,7 @@ static jdns_rr_t *_mdnsda2rr(mdnsda a)
             }
             case JDNS_RTYPE_NS:
             {
-                // don't care about NS
-                jdns_rr_delete(rr);
-                rr = 0;
+                jdns_rr_set_NS(rr, a->rdname);
                 break;
             }
             default:
@@ -130,72 +125,36 @@ static jdns_rr_t *_mdnsda2rr(mdnsda a)
     return rr;
 }
 
-int _multicast_query_ans(mdnsda a, void *arg)
+static void deliver_multicast_answer(jdns_session_t *s, int req_id, const jdns_rr_t *rr)
+{
+    jdns_event_t *event = jdns_event_new();
+    event->type = JDNS_EVENT_RESPONSE;
+    event->id = req_id;
+    event->status = JDNS_STATUS_SUCCESS;
+    event->response = jdns_response_new();
+    jdns_response_append_answer(event->response, rr);
+    _append_event(s, event);
+}
+
+static int _multicast_query_ans(mdnsda a, void *arg)
 {
     int n;
-    jdns_session_t *s;
-    query_t *q;
-    jdns_response_t *r;
-    jdns_rr_t *rr;
-
-    s = (jdns_session_t *)arg;
-
-    // what query is this for?
-    q = 0;
-    for(n = 0; n < s->queries->count; ++n)
-    {
-        query_t *i = (query_t *)s->queries->item[n];
-        if((i->qtype == JDNS_RTYPE_ANY || i->qtype == a->type) && jdns_domain_cmp(i->qname, a->name))
-        {
-            q = i;
-            break;
-        }
-    }
-
-    // note: this can't happen, but we'll check anyway
-    if(!q)
-    {
-        _debug_line(s, "no such multicast query");
-        return 0;
-    }
-
-    rr = _mdnsda2rr(a);
+    // The same record can satisfy both ANY and a type-specific subscription.
+    // mdnsd already matched this callback to the correct one.
+    query_t *q = (query_t *)arg;
+    jdns_rr_t *rr = _mdnsda2rr(a);
     if(!rr)
         return 0;
-
-    // add/remove as a known
-    if(rr->ttl == 0)
-    {
-        for(n = 0; n < q->mul_known->answerCount; ++n)
-        {
-            jdns_rr_t *k = q->mul_known->answerRecords[n];
-            if(_cmp_rr(k, rr))
-            {
-                jdns_response_remove_answer(q->mul_known, n);
-                break;
-            }
-        }
-    }
-    else
-        jdns_response_append_answer(q->mul_known, rr);
-
-    r = jdns_response_new();
-    jdns_response_append_answer(r, rr);
-    jdns_rr_delete(rr);
-
-    // report event to any requests listening
     for(n = 0; n < q->req_ids_count; ++n)
     {
-        jdns_event_t *event;
-        event = jdns_event_new();
-        event->type = JDNS_EVENT_RESPONSE;
-        event->id = q->req_ids[n];
-        event->status = JDNS_STATUS_SUCCESS;
-        event->response = jdns_response_copy(r);
-        _append_event(s, event);
+        // A listener joining during the grace period did not see the
+        // retired value. Only it needs a rescue, only earlier listeners
+        // need the final removal. Both events can share a clock tick.
+        if(a->retired_at && (q->mul_joined[n] >= a->retired_at) != (a->ttl != 0))
+            continue;
+        deliver_multicast_answer(q->mul_session, q->req_ids[n], rr);
     }
-
-    jdns_response_delete(r);
+    jdns_rr_delete(rr);
     return 0;
 }
 
@@ -223,7 +182,7 @@ query_t *_get_multicast_query(jdns_session_t *s, const unsigned char *qname, int
     q->qname = _ustrdup(qname);
     q->qtype = qtype;
     q->step = 0;
-    q->mul_known = jdns_response_new();
+    q->mul_session = s;
     list_insert(s->queries, q, -1);
 
     str = _make_printable_cstr((const char *)q->qname);
@@ -234,7 +193,6 @@ query_t *_get_multicast_query(jdns_session_t *s, const unsigned char *qname, int
 
 int _multicast_query(jdns_session_t *s, const unsigned char *name, int qtype)
 {
-    unsigned char *qname;
     query_t *q;
     int req_id;
     jdns_string_t *str;
@@ -243,41 +201,36 @@ int _multicast_query(jdns_session_t *s, const unsigned char *name, int qtype)
     _debug_line(s, "query input: [%s]", str->data);
     jdns_string_delete(str);
 
-    // add a dot to the end if needed
-    qname = _fix_input(name);
-
-    q = _get_multicast_query(s, qname, qtype);
+    // Deliver any pending removals only to subscribers that saw the records.
+    mdnsd_expire(s->mdns);
+    q = _get_multicast_query(s, name, qtype);
     req_id = get_next_req_id(s);
-    query_add_req_id(q, req_id);
-    free(qname);
+    if(!query_add_req_id(q, req_id))
+    {
+        if(!q->req_ids_count)
+            list_remove(s->queries, q);
+        return -1;
+    }
 
     // start the mdnsd_query if necessary
     if(q->step == 0)
     {
         q->step = 1;
-        mdnsd_query(s->mdns, (char *)q->qname, q->qtype, _multicast_query_ans, s);
+        mdnsd_query(s->mdns, (char *)q->qname, q->qtype, _multicast_query_ans, q);
     }
     else
     {
-        int n;
-
-        // report the knowns
-        for(n = 0; n < q->mul_known->answerCount; ++n)
+        // Replay only the daemon's current cache to the new listener. Keeping
+        // a second list here duplicated refreshes and survived interface resets.
+        mdnsda a = 0;
+        while((a = mdnsd_list(s->mdns, (char *)q->qname, q->qtype, a)) != 0)
         {
-            const jdns_rr_t *rr;
-            jdns_response_t *r;
-            jdns_event_t *event;
-
-            rr = q->mul_known->answerRecords[n];
-            r = jdns_response_new();
-            jdns_response_append_answer(r, rr);
-
-            event = jdns_event_new();
-            event->type = JDNS_EVENT_RESPONSE;
-            event->id = req_id;
-            event->status = JDNS_STATUS_SUCCESS;
-            event->response = r;
-            _append_event(s, event);
+            jdns_rr_t *rr = _mdnsda2rr(a);
+            if(rr)
+            {
+                deliver_multicast_answer(s, req_id, rr);
+                jdns_rr_delete(rr);
+            }
         }
     }
     return req_id;
@@ -304,6 +257,42 @@ void _multicast_cancel(jdns_session_t *s, int req_id)
     }
 }
 
+static void report_published(jdns_session_t *s, published_item_t *pub)
+{
+    jdns_event_t *event;
+    jdns_string_t *str;
+
+    if(pub->reported)
+        return;
+    pub->reported = 1;
+    str = _make_printable_cstr((char *)pub->qname);
+    _debug_line(s, "published name %s for type %d", str->data, pub->qtype);
+    jdns_string_delete(str);
+
+    event = jdns_event_new();
+    event->type = JDNS_EVENT_PUBLISH;
+    event->id = pub->id;
+    event->status = JDNS_STATUS_SUCCESS;
+    _append_event(s, event);
+}
+
+// An unread success for a unique publication belongs to the old probe.
+// A success the application already saw remains valid for this operation.
+static void revoke_pending_success(jdns_session_t *s, published_item_t *pub)
+{
+    int n;
+    for(n = s->events->count - 1; n >= 0; --n)
+    {
+        event_t *e = (event_t *)s->events->item[n];
+        if(e->event->type == JDNS_EVENT_PUBLISH && e->event->id == pub->id
+           && e->event->status == JDNS_STATUS_SUCCESS)
+        {
+            list_remove(s->events, e);
+            pub->reported = 0;
+        }
+    }
+}
+
 void _multicast_pubresult(int result, char *name, int type, void *arg)
 {
     jdns_session_t *s;
@@ -318,7 +307,7 @@ void _multicast_pubresult(int result, char *name, int type, void *arg)
     for(n = 0; n < s->published->count; ++n)
     {
         published_item_t *i = (published_item_t *)s->published->item[n];
-        if(strcmp((char *)i->qname, name) == 0 && i->qtype == type)
+        if(jdns_domain_cmp(i->qname, (const unsigned char *)name) && i->qtype == type)
         {
             pub = i;
             break;
@@ -332,31 +321,23 @@ void _multicast_pubresult(int result, char *name, int type, void *arg)
         return;
     }
 
-    if(result == 1)
-    {
-        jdns_string_t *str = _make_printable_cstr(name);
-        _debug_line(s, "published name %s for type %d", str->data, type);
-        jdns_string_delete(str);
-
-        event = jdns_event_new();
-        event->type = JDNS_EVENT_PUBLISH;
-        event->id = pub->id;
-        event->status = JDNS_STATUS_SUCCESS;
-        _append_event(s, event);
-    }
+    if(result == MDNSD_REPROBING)
+        revoke_pending_success(s, pub);
+    else if(result == 1)
+        report_published(s, pub);
     else
     {
         jdns_string_t *str = _make_printable_cstr(name);
-        _debug_line(s, "conflicting name detected %s for type %d", str->data, type);
+        revoke_pending_success(s, pub);
+        _debug_line(s, "publication failed for %s type %d", str->data, type);
         jdns_string_delete(str);
 
         event = jdns_event_new();
         event->type = JDNS_EVENT_PUBLISH;
         event->id = pub->id;
-        event->status = JDNS_STATUS_CONFLICT;
+        event->status = result < 0 ? JDNS_STATUS_ERROR : JDNS_STATUS_CONFLICT;
         _append_event_and_hold_id(s, event);
 
-        // remove the item
         list_remove(s->published, pub);
     }
 }
@@ -403,10 +384,7 @@ static jdns_string_t *_create_text(const jdns_stringlist_t *texts)
 
 static void _publish_applyrr_unknown(jdns_session_t *s, mdnsdr r, const jdns_rr_t *rr)
 {
-    // for unsupported/unknown, just take the rdata
-    // note: for this to work, the app must explicitly set the rdata.
-    //   if the record is MX or some other known but unsupported record
-    //   type, setting the known fields is not enough
+    // Unsupported or explicitly raw records carry their own RDATA.
     mdnsd_set_raw(s->mdns, r, (char *)rr->rdata, rr->rdlength);
 }
 
@@ -418,12 +396,11 @@ static int _publish_applyrr(jdns_session_t *s, mdnsdr r, const jdns_rr_t *rr)
         return 1;
     }
 
-    // jdns_mdnsd supports: A, AAAA, SRV, CNAME, PTR, TXT, and HINFO
     switch(rr->type)
     {
         case JDNS_RTYPE_A:
         {
-            unsigned long int ip_net = htonl(rr->data.address->addr.v4);
+            uint32_t ip_net = htonl((uint32_t)rr->data.address->addr.v4);
             mdnsd_set_raw(s->mdns, r, (char *)&ip_net, 4);
             break;
         }
@@ -432,11 +409,17 @@ static int _publish_applyrr(jdns_session_t *s, mdnsdr r, const jdns_rr_t *rr)
             mdnsd_set_raw(s->mdns, r, (char *)rr->data.address->addr.v6, 16);
             break;
         }
+        case JDNS_RTYPE_MX:
+        {
+            mdnsd_set_srv(s->mdns, r, rr->data.server->priority, 0, 0, (char *)rr->data.server->name);
+            break;
+        }
         case JDNS_RTYPE_SRV:
         {
             mdnsd_set_srv(s->mdns, r, rr->data.server->priority, rr->data.server->weight, rr->data.server->port, (char *)rr->data.server->name);
             break;
         }
+        case JDNS_RTYPE_NS:
         case JDNS_RTYPE_CNAME:
         {
             mdnsd_set_host(s->mdns, r, (char *)rr->data.name);
@@ -479,54 +462,78 @@ static int _publish_applyrr(jdns_session_t *s, mdnsdr r, const jdns_rr_t *rr)
     return 1;
 }
 
-static void report_published(jdns_session_t *s, published_item_t *pub)
+// Use the same presentation as imported names for hashing, owner and
+// target comparisons. Do not change the caller's record or raw RDATA.
+static int normalize_name(unsigned char **name)
 {
-    jdns_event_t *event;
-    jdns_string_t *str;
-
-    str = _make_printable_cstr((char *)pub->qname);
-    _debug_line(s, "published name %s for type %d", str->data, pub->qtype);
-    jdns_string_delete(str);
-
-    event = jdns_event_new();
-    event->type = JDNS_EVENT_PUBLISH;
-    event->id = pub->id;
-    event->status = JDNS_STATUS_SUCCESS;
-    _append_event(s, event);
+    jdns_string_t *normalized;
+    if(!strchr((const char *)*name, '\\'))
+        return 1;
+    normalized = jdns_packet_query_name(*name);
+    if(!normalized)
+        return 0;
+    jdns_free(*name);
+    *name = normalized->data;
+    normalized->data = NULL;
+    jdns_string_delete(normalized);
+    return 1;
 }
 
-int _multicast_publish(jdns_session_t *s, int mode, const jdns_rr_t *rr)
+static jdns_rr_t *copy_publication(const jdns_rr_t *source)
 {
-    mdnsdr r;
-    published_item_t *pub;
-    int next_id;
-    jdns_event_t *event;
+    jdns_rr_t *rr;
+    unsigned char **target = NULL;
+
+    // A zero TTL is reserved for withdrawal. Sending one would free the
+    // daemon's record while its publication ID was still active.
+    if(source->ttl <= 0 || source->type == JDNS_RTYPE_ANY || !jdns_rr_verify(source))
+        return NULL;
+    rr = jdns_rr_copy(source);
+    if(rr->haveKnown)
+    {
+        if(rr->type == JDNS_RTYPE_SRV || rr->type == JDNS_RTYPE_MX)
+            target = &rr->data.server->name;
+        else if(rr->type == JDNS_RTYPE_PTR || rr->type == JDNS_RTYPE_NS || rr->type == JDNS_RTYPE_CNAME)
+            target = &rr->data.name;
+    }
+    if(!normalize_name(&rr->owner) || (target && !normalize_name(target)))
+    {
+        jdns_rr_delete(rr);
+        return NULL;
+    }
+    return rr;
+}
+
+static int duplicate_publication(jdns_session_t *s, int mode, const jdns_rr_t *rr, const published_item_t *except)
+{
     int n;
-
-    r = 0;
-    next_id = get_next_req_id(s);
-
-    // see if we have an item with this name+type combination already
-    pub = 0;
     for(n = 0; n < s->published->count; ++n)
     {
         published_item_t *i = (published_item_t *)s->published->item[n];
-        if(i->qtype == rr->type && jdns_domain_cmp(i->qname, rr->owner))
-        {
-            // DNS-SD browses one shared PTR RRset containing several service
-            // instances. Distinct targets need independent publication IDs.
-            if(mode == JDNS_PUBLISH_SHARED && i->mode == JDNS_PUBLISH_SHARED
-               && rr->type == JDNS_RTYPE_PTR && rr->haveKnown && i->rr->haveKnown
-               && !jdns_domain_cmp(i->rr->data.name, rr->data.name))
-                continue;
-            pub = i;
-            break;
-        }
+        if(i == except || i->qtype != rr->type || !jdns_domain_cmp(i->qname, rr->owner))
+            continue;
+        // Distinct service instances may share a DNS-SD PTR owner.
+        if(mode == JDNS_PUBLISH_SHARED && i->mode == JDNS_PUBLISH_SHARED
+           && rr->type == JDNS_RTYPE_PTR && rr->haveKnown && i->rr->haveKnown
+           && !jdns_domain_cmp(i->rr->data.name, rr->data.name))
+            continue;
+        return 1;
     }
-    if(pub)
-        goto error;
+    return 0;
+}
 
-    if(!jdns_rr_verify(rr))
+int _multicast_publish(jdns_session_t *s, int mode, const jdns_rr_t *source)
+{
+    mdnsdr r = NULL;
+    published_item_t *pub;
+    int next_id = get_next_req_id(s);
+    jdns_event_t *event;
+    jdns_rr_t *rr = NULL;
+
+    if(mode != JDNS_PUBLISH_SHARED && mode != JDNS_PUBLISH_UNIQUE)
+        goto error;
+    rr = copy_publication(source);
+    if(!rr || duplicate_publication(s, mode, rr, NULL))
         goto error;
 
     if(mode == JDNS_PUBLISH_UNIQUE)
@@ -543,7 +550,7 @@ int _multicast_publish(jdns_session_t *s, int mode, const jdns_rr_t *rr)
     pub->qname = _ustrdup(rr->owner);
     pub->qtype = rr->type;
     pub->rec = r;
-    pub->rr = jdns_rr_copy(rr);
+    pub->rr = rr;
     list_insert(s->published, pub, -1);
 
     // mdnsd doesn't report publish events for shared, so do that here
@@ -553,6 +560,7 @@ int _multicast_publish(jdns_session_t *s, int mode, const jdns_rr_t *rr)
     return pub->id;
 
 error:
+    jdns_rr_delete(rr);
     _debug_line(s, "attempt to publish record, malformed, unsupported, or duplicate type");
 
     if(r)
@@ -571,8 +579,9 @@ error:
     return next_id;
 }
 
-void _multicast_update_publish(jdns_session_t *s, int id, const jdns_rr_t *rr)
+void _multicast_update_publish(jdns_session_t *s, int id, const jdns_rr_t *source)
 {
+    jdns_rr_t *rr;
     mdnsdr r;
     published_item_t *pub;
     int n;
@@ -591,8 +600,13 @@ void _multicast_update_publish(jdns_session_t *s, int id, const jdns_rr_t *rr)
         return;
 
     // An update cannot change the identity of the published RRset.
-    if(rr->type != pub->qtype || !jdns_domain_cmp(rr->owner, pub->qname) || !jdns_rr_verify(rr))
+    rr = copy_publication(source);
+    if(!rr || rr->type != pub->qtype || !jdns_domain_cmp(rr->owner, pub->qname)
+       || duplicate_publication(s, pub->mode, rr, pub))
+    {
+        jdns_rr_delete(rr);
         return;
+    }
 
     r = pub->rec;
 
@@ -609,11 +623,12 @@ void _multicast_update_publish(jdns_session_t *s, int id, const jdns_rr_t *rr)
 
     if(!_publish_applyrr(s, r, rr))
     {
+        jdns_rr_delete(rr);
         _debug_line(s, "attempt to update_publish an unsupported type");
         return;
     }
     jdns_rr_delete(pub->rr);
-    pub->rr = jdns_rr_copy(rr); // interface refreshes must retain the new value
+    pub->rr = rr; // interface refreshes must retain the new value
 }
 
 void _multicast_cancel_publish(jdns_session_t *s, int id)
@@ -639,6 +654,15 @@ void _multicast_flush(jdns_session_t *s)
     // we'll do this by destroying/creating the mdnsd object again (so it
     // is fresh) and then reapply all queries and published items to it.
 
+    // An answer may still be in the event queue when the interface goes
+    // away. Discard it together with the cache it came from.
+    for(n = s->events->count - 1; n >= 0; --n)
+    {
+        event_t *e = (event_t *)s->events->item[n];
+        if(e->event->type == JDNS_EVENT_RESPONSE && e->event->status == JDNS_STATUS_SUCCESS)
+            list_remove(s->events, e);
+    }
+
     // start over with mdnsd
     mdnsd_free(s->mdns);
     s->mdns = mdnsd_new(0x0001, 1000, s->port, _callback_time_now, _callback_rand_int, s);
@@ -651,7 +675,10 @@ void _multicast_flush(jdns_session_t *s)
 
         i = (published_item_t *)s->published->item[n];
         if(i->mode == JDNS_PUBLISH_UNIQUE)
+        {
+            revoke_pending_success(s, i);
             r = mdnsd_unique(s->mdns, (char *)i->rr->owner, i->rr->type, i->rr->ttl, _multicast_pubresult, s);
+        }
         else
             r = mdnsd_shared(s->mdns, (char *)i->rr->owner, i->rr->type, i->rr->ttl);
         _publish_applyrr(s, r, i->rr);
@@ -663,78 +690,49 @@ void _multicast_flush(jdns_session_t *s)
     {
         query_t *q = (query_t *)s->queries->item[n];
 
-        // issue the query
-        mdnsd_query(s->mdns, (char *)q->qname, q->qtype, _multicast_query_ans, s);
+        // All surviving subscribers predate the new daemon's empty cache.
+        memset(q->mul_joined, 0, q->req_ids_count * sizeof(*q->mul_joined));
+        mdnsd_query(s->mdns, (char *)q->qname, q->qtype, _multicast_query_ans, q);
     }
 }
 
-int jdns_step_multicast(jdns_session_t *s, int now)
+int jdns_step_multicast(jdns_session_t *s)
 {
-    int need_read, need_write, smallest_time;
+    uint64_t delay;
     struct mytimeval *tv;
     jdns_packet_t *packet;
-    int flags;
-
-    // not used
-    (void)now;
-
-    need_read = 0;
-    need_write = 0;
 
     if(s->shutdown == 1)
         mdnsd_shutdown(s->mdns);
 
-    while(1)
+    while(s->handle_writable)
     {
         jdns_address_t *addr;
-        unsigned short int port;
-        int ret;
-        unsigned char *buf;
-        int buf_len;
-
-        /* Do not dequeue/serialize an mDNS message while output is blocked.
-         * mdnsd_out() consumes pending work and allocates a packet, so calling
-         * it before checking writability both leaked memory and lost packets. */
-        if(!s->handle_writable)
-        {
-            need_write = 1;
-            break;
-        }
+        unsigned short port;
+        int result = MDNSD_WRITE_ERROR;
         if(!mdnsd_out(s->mdns, &packet, &addr, &port))
             break;
-
-        if(!jdns_packet_export(packet, JDNS_UDP_MUL_OUT_MAX))
+        if(jdns_packet_export(packet, JDNS_UDP_MUL_OUT_MAX))
         {
+            const jdns_address_t *dest = addr ? addr : s->maddr;
+            if(!addr)
+                port = s->port;
+            _debug_line(s, "SEND %s:%d (size=%d)", dest->c_str, port, packet->raw_size);
+            _print_hexdump(s, packet->raw_data, packet->raw_size);
+            result = s->datagram.transport_write(s, s->cb.app, s->handle, dest, port,
+                                                  packet->raw_data, packet->raw_size)
+                ? MDNSD_WRITE_SENT : MDNSD_WRITE_BLOCKED;
+        }
+        else
             _debug_line(s, "outgoing packet export error, not sending");
-            jdns_packet_delete(packet);
-            continue;
-        }
 
-        buf = packet->raw_data;
-        buf_len = packet->raw_size;
-
-        // multicast
-        if(!addr)
-        {
-            addr = jdns_address_copy(s->maddr);
-            port = s->port;
-        }
-
-        _debug_line(s, "SEND %s:%d (size=%d)", addr->c_str, port, buf_len);
-        _print_hexdump(s, buf, buf_len);
-
-        ret = s->datagram.transport_write(s, s->cb.app, s->handle, addr, port, buf, buf_len);
-
+        // mdnsd keeps unsent work in its original queues. If writing blocks,
+        // regenerate the datagram with live registrations and TTLs on wakeup.
+        mdnsd_out_result(s->mdns, packet, addr != NULL, result);
         jdns_address_delete(addr);
         jdns_packet_delete(packet);
-
-        // if we can't write the packet, oh well
-        if(ret == 0)
-        {
+        if(result == MDNSD_WRITE_BLOCKED)
             s->handle_writable = 0;
-            need_write = 1;
-            break;
-        }
     }
 
     if(s->shutdown == 1)
@@ -746,10 +744,6 @@ int jdns_step_multicast(jdns_session_t *s, int now)
         return 0;
     }
 
-    // let's always ask for reads, just so the user doesn't have to
-    //  worry about what should happen to incoming packets otherwise
-    need_read = 1;
-
     if(s->handle_readable)
     {
         while(1)
@@ -758,7 +752,7 @@ int jdns_step_multicast(jdns_session_t *s, int now)
             int bufsize = JDNS_UDP_MUL_IN_MAX;
             int ret;
             jdns_address_t *addr;
-            int port;
+            int port = 0;
             jdns_response_t *r;
 
             addr = jdns_address_new();
@@ -772,10 +766,15 @@ int jdns_step_multicast(jdns_session_t *s, int now)
                 break;
             }
 
+            if(port <= 0 || port > 65535 || bufsize < 0 || bufsize > (int)sizeof(buf))
+            {
+                jdns_address_delete(addr);
+                continue;
+            }
             _debug_line(s, "RECV %s:%d (size=%d)", addr->c_str, port, bufsize);
             _print_hexdump(s, buf, bufsize);
 
-            if(!jdns_packet_import(&packet, buf, bufsize))
+            if(!jdns_packet_import_complete(&packet, buf, bufsize))
             {
                 _debug_line(s, "error parsing packet / too large");
 
@@ -783,9 +782,18 @@ int jdns_step_multicast(jdns_session_t *s, int now)
                 continue;
             }
 
+            // Only queries can come from a legacy resolver's ephemeral port.
+            // Reject unsupported messages before processing any embedded RRs
+            // (RFC 6762 sections 6, 18.3 and 18.11).
+            if((packet->opts.qr && port != s->port) || packet->opts.opcode || packet->opts.rcode)
+            {
+                jdns_packet_delete(packet);
+                jdns_address_delete(addr);
+                continue;
+            }
             _print_packet(s, packet);
 
-            r = _packet2response(packet, 0, 0, 0x7fff);
+            r = mdns_packet_response(packet);
             _print_records(s, r, 0);
 
             mdnsd_in(s->mdns, packet, r, addr, (unsigned short)port);
@@ -796,21 +804,10 @@ int jdns_step_multicast(jdns_session_t *s, int now)
         }
     }
 
-    tv = mdnsd_sleep(s->mdns);
-    smallest_time = tv->tv_sec * 1000 + tv->tv_usec / 1000;
-
-    flags = 0;
-    if(smallest_time != -1)
-    {
-        flags |= JDNS_STEP_TIMER;
-        s->next_timer = smallest_time;
-
-        // offset it a little bit, so that the user doesn't call
-        //  us too early, resulting in a no-op and another timer
-        //  of 1 millisecond.
-        s->next_timer += 2;
-    }
-    if(need_read || need_write)
-        flags |= JDNS_STEP_HANDLE;
-    return flags;
+    tv = mdnsd_sleep(s->mdns, s->handle_writable);
+    delay = tv->tv_sec * 1000 + tv->tv_usec / 1000;
+    // Avoid early wakeups without wrapping the public signed timer.
+    s->next_timer = delay > INT_MAX - 2 ? INT_MAX : (int)delay + 2;
+    // Always listen for incoming datagrams, including when output is blocked.
+    return JDNS_STEP_TIMER | JDNS_STEP_HANDLE;
 }

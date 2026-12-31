@@ -29,6 +29,8 @@
 #include "qjdns_querytransport.h"
 #include "qjdns_httptransport.h"
 #include "qjdns_tcptransport.h"
+#include "qjdns_tlstransport.h"
+#include "qjdns_tcpstream_p.h"
 #include "qjdnsshared.h"
 #include <memory>
 
@@ -145,7 +147,7 @@ static QHostAddress addr2qt(const jdns_address_t *addr)
         return QHostAddress(addr->addr.v4);
 }
 
-static QJDns::Record import_record(const jdns_rr_t *in)
+QJDns::Record qjdnsImportRecord(const jdns_rr_t *in)
 {
     QJDns::Record out;
 
@@ -384,6 +386,7 @@ bool QJDns::Private::init(QJDns::Mode _mode, const QHostAddress &address)
         queryTransport = qjdns_create_android_query_transport(this);
 #endif
 
+    const bool useDefaultUdp = mode == Unicast && !queryTransport && !transport;
     if(queryTransport)
     {
         if(mode != Unicast)
@@ -447,7 +450,17 @@ bool QJDns::Private::init(QJDns::Mode _mode, const QHostAddress &address)
         datagramCallbacks.transport_write = cb_transport_write;
         jdns_address_t *baddr = qt2addr(address);
         if(mode == Unicast)
+        {
             ret = jdns_init_unicast(sess, &datagramCallbacks, baddr, 0);
+            if(ret && useDefaultUdp)
+            {
+                bindAddress = address;
+                jdns_tcp_callbacks_t tcpCallbacks = {};
+                tcpCallbacks.tcp_send = cb_tcp_send;
+                tcpCallbacks.tcp_cancel = cb_tcp_cancel;
+                ret = jdns_set_tcp_fallback(sess, &tcpCallbacks);
+            }
+        }
         else
         {
             jdns_address_t *maddr;
@@ -489,6 +502,10 @@ bool QJDns::Private::setNameServers(const QList<NameServer> &nslist)
     }
     const bool applied = jdns_set_nameservers(sess, addrs) != 0;
     jdns_nameserverlist_delete(addrs);
+    // Removing a server cancels its TCP attempt and may queue an error or
+    // make a retry due immediately, before the old deadline.
+    if(applied && !shutting_down)
+        process();
     return applied;
 }
 
@@ -581,7 +598,11 @@ void QJDns::Private::doNextStep()
             {
                 QJDns::Response out_response;
                 for(int n = 0; n < e->response->answerCount; ++n)
-                    out_response.answerRecords += import_record(e->response->answerRecords[n]);
+                    out_response.answerRecords += qjdnsImportRecord(e->response->answerRecords[n]);
+                for(int n = 0; n < e->response->authorityCount; ++n)
+                    out_response.authorityRecords += qjdnsImportRecord(e->response->authorityRecords[n]);
+                for(int n = 0; n < e->response->additionalCount; ++n)
+                    out_response.additionalRecords += qjdnsImportRecord(e->response->additionalRecords[n]);
                 LateResponse lr;
                 lr.id = e->id;
                 lr.response = out_response;
@@ -785,6 +806,54 @@ void QJDns::Private::cb_async_cancel(jdns_session_t *, void *app, int id)
     self->queryTransport->cancelRequest(id);
 }
 
+int QJDns::Private::cb_tcp_send(jdns_session_t *, void *app, int id, const jdns_address_t *server,
+                                int port, const unsigned char *data, int size)
+{
+    auto *self = static_cast<QJDns::Private *>(app);
+    const auto destination = addr2qt(server);
+    if(self->shutting_down || self->tcpRetries.contains(id) || port == 853 || destination.isMulticast())
+        return 0;
+
+    // The C resolver owns the deadline, endpoint and query ID. The socket
+    // inherits the same application proxy policy as the unicast UDP socket.
+    auto *stream = new QJDnsTcpStream(self);
+    self->tcpRetries.insert(id, stream);
+    connect(stream, &QJDnsTcpStream::finished, self,
+            [self, stream, id](const QByteArray &reply, const QString &error) {
+        if(self->tcpRetries.value(id) != stream)
+            return;
+        self->tcpRetries.remove(id);
+        stream->cancel();
+        if(!self->sess || self->shutting_down)
+            return;
+        if(error.isEmpty())
+            jdns_async_complete(self->sess, id,
+                                reinterpret_cast<const unsigned char *>(reply.constData()), reply.size());
+        else
+        {
+            self->transport_debugLine(error);
+            jdns_async_fail(self->sess, id, JDNS_STATUS_ERROR);
+        }
+        self->process();
+    });
+
+    // Binding and connecting may fail synchronously. Defer both operations
+    // until after jdns_step() and suppress dispatch after cancellation.
+    const QByteArray query(reinterpret_cast<const char *>(data), size);
+    QTimer::singleShot(0, stream, [self, stream, id, destination, port, query]() {
+        if(self->tcpRetries.value(id) == stream && !self->shutting_down)
+            stream->start(destination.toString(), quint16(port), query, 65535, self->bindAddress);
+    });
+    return 1;
+}
+
+void QJDns::Private::cb_tcp_cancel(jdns_session_t *, void *app, int id)
+{
+    auto *self = static_cast<QJDns::Private *>(app);
+    if(auto *stream = self->tcpRetries.take(id))
+        stream->cancel();
+}
+
 int QJDns::Private::cb_transport_bind(jdns_session_t *, void *app, const jdns_address_t *addr, int port, const jdns_address_t *maddr)
 {
     QJDns::Private *self = (QJDns::Private *)app;
@@ -870,7 +939,12 @@ bool validResolverUrl(const QUrl &url)
         return false;
     if(url.scheme() == QLatin1String("https"))
         return true;
-    return url.scheme() == QLatin1String("tcp") && url.path().isEmpty() && !url.hasQuery();
+    if(url.scheme() == QLatin1String("tcp") && url.port() == 853)
+        return false;
+    if(url.scheme() == QLatin1String("tls") && url.port() == 53)
+        return false;
+    return (url.scheme() == QLatin1String("tcp") || url.scheme() == QLatin1String("tls"))
+        && url.path().isEmpty() && !url.hasQuery();
 }
 }
 
@@ -889,6 +963,8 @@ QJDns *QJDns::create(const QUrl &server, const QNetworkProxy &proxy, QObject *pa
         transport->networkAccessManager()->setProxy(proxy);
         return create(transport, parent);
     }
+    if(server.scheme() == QLatin1String("tls"))
+        return create(new QJDnsTlsTransport(server.host(QUrl::FullyEncoded), quint16(server.port(853)), proxy), parent);
     return create(new QJDnsTcpTransport(server.host(QUrl::FullyEncoded), quint16(server.port(53)), proxy), parent);
 }
 
@@ -919,6 +995,8 @@ bool QJDns::init(Mode mode, const QHostAddress &address)
 
 void QJDns::shutdown()
 {
+    if(!d->sess || d->shutting_down)
+        return;
     d->shutting_down = true;
     d->pending_wait = false;
     d->complete_shutdown = false;

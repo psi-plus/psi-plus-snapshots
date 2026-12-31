@@ -120,7 +120,9 @@ void jdns_packet_label_delete(jdns_packet_label_t *a)
 static int getoffset(const unsigned char *str, int refsize, int *hopsleft)
 {
     unsigned short int x;
-    if(*hopsleft <= 0)
+    // RFC 1035 section 4.1.4: only 11xxxxxx starts a pointer.
+    // Both readlabel and matchlabel route every non-ordinary label here.
+    if((str[0] & 0xc0) != 0xc0 || *hopsleft <= 0)
         return -1;
     --(*hopsleft);
     x = str[0] & 0x3f;
@@ -132,7 +134,8 @@ static int getoffset(const unsigned char *str, int refsize, int *hopsleft)
     return x;
 }
 
-static int readlabel(const unsigned char *in, int insize, const unsigned char *ref, int refsize, int *_at, jdns_string_t **name)
+static int readlabel_checked(const unsigned char *in, int insize, const unsigned char *ref, int refsize,
+                             int *_at, jdns_string_t **name, unsigned char *known)
 {
     int at;
     // string format is one character smaller than dns format.  e.g.:
@@ -159,7 +162,7 @@ static int readlabel(const unsigned char *in, int insize, const unsigned char *r
     while(1)
     {
         // need a byte
-        if(label + 1 > last)
+        if(label >= last)
             goto error;
 
         // we make this a while loop instead of an 'if', in case
@@ -171,13 +174,18 @@ static int readlabel(const unsigned char *in, int insize, const unsigned char *r
             int offset;
 
             // need the next byte, too
-            if(label + 2 > last)
+            if(last - label < 2)
                 goto error;
 
             offset = getoffset(label, refsize, &hopsleft);
             if(offset == -1)
                 goto error;
 
+            // PUSH pointers must start at a previously decoded suffix.
+            if(known && (!known[offset] || ref + offset >= label))
+                goto error;
+            if(known)
+                known[label - ref] = 1;
             label = ref + offset;
             if(!hopped_yet)
             {
@@ -187,10 +195,12 @@ static int readlabel(const unsigned char *in, int insize, const unsigned char *r
             }
 
             // need a byte
-            if(label + 1 > last)
+            if(label >= last)
                 goto error;
         }
 
+        if(known)
+            known[label - ref] = 1;
         label_size = *label & 0x3f;
 
         // null label?  then we're done
@@ -202,7 +212,7 @@ static int readlabel(const unsigned char *in, int insize, const unsigned char *r
         }
 
         // enough source bytes? (length byte + length)
-        if(label + label_size + 1 > last)
+        if(last - label < label_size + 1)
             goto error;
 
         // Presentation escaping can be longer than the wire name. Keep
@@ -250,15 +260,23 @@ error:
     return 0;
 }
 
+static int readlabel(const unsigned char *in, int insize, const unsigned char *ref, int refsize,
+                     int *at, jdns_string_t **name)
+{
+    return readlabel_checked(in, insize, ref, refsize, at, name, NULL);
+}
+
+int jdns_packet_push_owner(const jdns_packet_t *p, int *at, jdns_string_t **name)
+{
+    return readlabel_checked(p->raw_data, p->raw_size, p->raw_data, p->raw_size, at, name, p->push_labels);
+}
+
+
 // this function compares labels in label format:
 //   [length] [value ...] [length] [value ...] [0]
 static int matchlabel(const unsigned char *a, int asize, const unsigned char *b, int bsize, const unsigned char *ref, int refsize, int ahopsleft, int bhopsleft)
 {
     int n, alen, blen, offset;
-
-    // same pointer?
-    if(a == b)
-        return 1;
 
     if(asize < 1 || bsize < 1)
         return 0;
@@ -370,6 +388,28 @@ static int presentation_to_label(const unsigned char *name, int size, unsigned c
     return -1; // missing the final, unescaped root separator
 }
 
+/* Normalize the user's spelling once, using the same wire size checks
+ * and escaping as imported questions. An escaped final dot is label data. */
+jdns_string_t *jdns_packet_query_name(const unsigned char *name)
+{
+    unsigned char absolute[4 * 255 + 1], wire[MAX_LABEL_LENGTH];
+    jdns_string_t *result;
+    size_t size = _ustrlen(name);
+    int length, at = 0;
+    if(size > 4 * 255)
+        return 0;
+    length = presentation_to_label(name, (int)size, wire);
+    if(length < 0)
+    {
+        memcpy(absolute, name, size);
+        absolute[size] = '.';
+        length = presentation_to_label(absolute, (int)size + 1, wire);
+    }
+    if(length < 0 || !readlabel(wire, length, wire, length, &at, &result))
+        return 0;
+    return result;
+}
+
 int jdns_packet_name_isvalid(const unsigned char *name, size_t size)
 {
     unsigned char label[MAX_LABEL_LENGTH];
@@ -381,7 +421,7 @@ int jdns_packet_name_isvalid(const unsigned char *name, size_t size)
 }
 
 // label points to a MAX_LABEL_LENGTH-byte buffer.
-static int name_to_label(const jdns_string_t *name, unsigned char *label)
+int jdns_packet_encode_name(const jdns_string_t *name, unsigned char *label)
 {
     return presentation_to_label(name->data, name->size, label);
 }
@@ -395,13 +435,13 @@ static int writelabel(const jdns_string_t *name, int at, int left, unsigned char
     unsigned char *ref;
     int refsize;
 
-    len = name_to_label(name, label);
+    len = jdns_packet_encode_name(name, label);
     if(len == -1)
         return 0;
 
     ref = *bufp - at;
     refsize = at + left;
-    for(n = 0; label[n]; n += label[n] + 1)
+    for(n = 0; lookup && label[n]; n += label[n] + 1)
     {
         for(i = 0; i < lookup->count; ++i)
         {
@@ -436,7 +476,7 @@ static int writelabel(const jdns_string_t *name, int at, int left, unsigned char
     *bufp += len;
 
     // for each new label, store its location for future compression
-    for(n = 0; l[n]; n += l[n] + 1)
+    for(n = 0; lookup && l[n]; n += l[n] + 1)
     {
         jdns_string_t *str;
         jdns_packet_label_t *pl;
@@ -596,7 +636,7 @@ void jdns_packet_resource_add_name(jdns_packet_resource_t *a, const jdns_string_
 
 int jdns_packet_resource_read_name(const jdns_packet_resource_t *a, const jdns_packet_t *p, int *at, jdns_string_t **name)
 {
-    return readlabel(a->rdata, a->rdlength, p->raw_data, p->raw_size, at, name);
+    return readlabel_checked(a->rdata, a->rdlength, p->raw_data, p->raw_size, at, name, p->push_labels);
 }
 
 //----------------------------------------------------------------------------
@@ -745,7 +785,127 @@ error:
     return 0;
 }
 
-static int append_rrsection(const jdns_list_t *src, int at, int left, unsigned char **bufp, jdns_list_t *lookup)
+static int write_rdata(const jdns_packet_resource_t *r, unsigned char *start,
+                       unsigned char *last, unsigned char **bufp, jdns_list_t *lookup)
+{
+    unsigned char *buf = *bufp;
+    int i;
+    for(i = 0; i < r->writelog->count; ++i)
+    {
+        const jdns_packet_write_t *write = (const jdns_packet_write_t *)r->writelog->item[i];
+        if(write->type == JDNS_PACKET_WRITE_RAW)
+        {
+            if(write->value->size > last - buf)
+                return 0;
+            memcpy(buf, write->value->data, write->value->size);
+            buf += write->value->size;
+        }
+        else if(!writelabel(write->value, (int)(buf - start), (int)(last - buf), &buf, lookup))
+            return 0;
+    }
+    *bufp = buf;
+    return 1;
+}
+
+/* RFC 6762 sections 8.2 and 18.14. Expand only the name fields for which
+ * compression is allowed. Copy all other bytes verbatim, including case. */
+jdns_string_t *jdns_packet_resource_data(const jdns_packet_resource_t *r, const jdns_packet_t *packet)
+{
+    int at = 0, names = 0, tail = 0;
+    jdns_string_t *result = jdns_string_new();
+    unsigned char *buf;
+    if(!packet)
+    {
+        int i, size = 0;
+        for(i = 0; i < r->writelog->count; ++i)
+        {
+            const jdns_packet_write_t *w = (const jdns_packet_write_t *)r->writelog->item[i];
+            int len = w->type == JDNS_PACKET_WRITE_RAW ? w->value->size : MAX_LABEL_LENGTH;
+            if(len > 65535 - size)
+                goto error;
+            size += len;
+        }
+        buf = result->data = (unsigned char *)jdns_alloc(size + 1);
+        if(!write_rdata(r, buf, buf + size, &buf, NULL))
+            goto error;
+    }
+    else
+    {
+        switch(r->qtype)
+        {
+            case JDNS_RTYPE_NS:
+            case JDNS_RTYPE_CNAME:
+            case JDNS_RTYPE_PTR:
+            case 39: // DNAME
+                names = 1;
+                break;
+            case JDNS_RTYPE_MX:
+            case 18: // AFSDB
+            case 21: // RT
+            case 36: // KX
+                at = 2;
+                names = 1;
+                break;
+            case JDNS_RTYPE_SRV:
+                at = 6;
+                names = 1;
+                break;
+            case 6: // SOA
+                names = 2;
+                tail = 20;
+                break;
+            case 17: // RP
+            case 26: // PX
+                at = r->qtype == 26 ? 2 : 0;
+                names = 2;
+                break;
+            case 47: // NSEC
+                names = 1;
+                tail = -1;
+                break;
+            default:
+                tail = r->rdlength;
+                break;
+        }
+        if(at > r->rdlength)
+            goto error;
+        buf = result->data = (unsigned char *)jdns_alloc(r->rdlength + names * MAX_LABEL_LENGTH + 1);
+        if(at)
+        {
+            memcpy(buf, r->rdata, at);
+            buf += at;
+        }
+        while(names--)
+        {
+            jdns_string_t *name;
+            int length;
+            if(!jdns_packet_resource_read_name(r, packet, &at, &name))
+                goto error;
+            length = jdns_packet_encode_name(name, buf);
+            jdns_string_delete(name);
+            if(length < 0)
+                goto error;
+            buf += length;
+        }
+        if(tail >= 0 && tail != r->rdlength - at)
+            goto error;
+        if(at < r->rdlength)
+        {
+            memcpy(buf, r->rdata + at, r->rdlength - at);
+            buf += r->rdlength - at;
+        }
+    }
+    *buf = 0;
+    result->size = (int)(buf - result->data);
+    return result;
+
+error:
+    jdns_string_delete(result);
+    return NULL;
+}
+
+static int append_rrsection(const jdns_list_t *src, int at, int left, unsigned char **bufp,
+                            jdns_list_t *lookup, int legacy)
 {
     unsigned char *buf, *start, *last, *rdlengthp;
     int n, i;
@@ -771,24 +931,9 @@ static int append_rrsection(const jdns_list_t *src, int at, int left, unsigned c
         rdlengthp = buf;
         buf += 2;
 
-        // play write log
-        for(i = 0; i < r->writelog->count; ++i)
-        {
-            jdns_packet_write_t *write = (jdns_packet_write_t *)r->writelog->item[i];
-            if(write->type == JDNS_PACKET_WRITE_RAW)
-            {
-                if(buf + write->value->size > last)
-                    goto error;
-
-                memcpy(buf, write->value->data, write->value->size);
-                buf += write->value->size;
-            }
-            else // JDNS_PACKET_WRITE_NAME
-            {
-                if(!writelabel(write->value, (int)(buf - start), (int)(last - buf), &buf, lookup))
-                    goto error;
-            }
-        }
+        // Legacy SRV targets must be written without compression (RFC 6762 section 18.14).
+        if(!write_rdata(r, start, last, &buf, legacy && r->qtype == JDNS_RTYPE_SRV ? NULL : lookup))
+            goto error;
 
         i = (int)(buf - rdlengthp); // should be rdata size + 2
         if(i - 2 > 0xffff)
@@ -834,6 +979,7 @@ jdns_packet_t *jdns_packet_new()
 
     a->raw_size = 0;
     a->raw_data = 0;
+    a->push_labels = NULL;
     return a;
 }
 
@@ -956,6 +1102,22 @@ error:
     return 0;
 }
 
+// Only deliver complete declared sections to the resolver. TC may be set
+// on a well-formed packet, e.g. a multipacket mDNS known-answer list.
+int jdns_packet_import_complete(jdns_packet_t **a, const unsigned char *data, int size)
+{
+    jdns_packet_t *packet;
+    if(!jdns_packet_import(&packet, data, size))
+        return 0;
+    if(!packet->fully_parsed)
+    {
+        jdns_packet_delete(packet);
+        return 0;
+    }
+    *a = packet;
+    return 1;
+}
+
 int jdns_packet_export(jdns_packet_t *a, int maxsize)
 {
     unsigned char *block = 0;
@@ -963,6 +1125,8 @@ int jdns_packet_export(jdns_packet_t *a, int maxsize)
     unsigned char c;
     int size;
     jdns_list_t *lookup = 0; // to hold jdns_packet_label_t
+    // mDNS replies have an empty question section. Legacy replies echo it.
+    int legacy = a->opts.qr && a->questions->count;
 
     // clear out any existing raw data before we begin
     if(a->raw_data)
@@ -1018,11 +1182,11 @@ int jdns_packet_export(jdns_packet_t *a, int maxsize)
 
     if(!append_qsection(a->questions, (int)(buf - block), (int)(last - buf), &buf, lookup))
         goto error;
-    if(!append_rrsection(a->answerRecords, (int)(buf - block), (int)(last - buf), &buf, lookup))
+    if(!append_rrsection(a->answerRecords, (int)(buf - block), (int)(last - buf), &buf, lookup, legacy))
         goto error;
-    if(!append_rrsection(a->authorityRecords, (int)(buf - block), (int)(last - buf), &buf, lookup))
+    if(!append_rrsection(a->authorityRecords, (int)(buf - block), (int)(last - buf), &buf, lookup, legacy))
         goto error;
-    if(!append_rrsection(a->additionalRecords, (int)(buf - block), (int)(last - buf), &buf, lookup))
+    if(!append_rrsection(a->additionalRecords, (int)(buf - block), (int)(last - buf), &buf, lookup, legacy))
         goto error;
 
     // done with all sections

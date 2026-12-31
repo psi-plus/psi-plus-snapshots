@@ -78,6 +78,12 @@ void *jdns_realloc(void *p, size_t size);
 void jdns_free(void *p);
 char *jdns_strdup(const char *s);
 unsigned char *jdns_copy_array(const unsigned char *src, int size);
+/* DNS compares ASCII letters only, independent of the process locale. */
+static inline unsigned char jdns_ascii_lower(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
 int jdns_domain_cmp(const unsigned char *a, const unsigned char *b);
 
 int jdns_sprintf_s(char *str, int n, const char *format, ...);

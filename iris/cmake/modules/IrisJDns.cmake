@@ -15,6 +15,14 @@ if(NOT IRIS_JDNS_MIN_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
     message(FATAL_ERROR "dependencies.lock.json: JDNS minimum_version must be a numeric X.Y.Z string")
 endif()
 
+json_get(_iris_jdns_tag "${_iris_jdns_lock_file}" jdns tag)
+if(NOT _iris_jdns_tag MATCHES "^v([0-9]+[.][0-9]+[.][0-9]+)$")
+    message(FATAL_ERROR "dependencies.lock.json: JDNS tag must be vX.Y.Z")
+endif()
+if(CMAKE_MATCH_1 VERSION_LESS IRIS_JDNS_MIN_VERSION)
+    message(FATAL_ERROR "dependencies.lock.json: JDNS tag is older than minimum_version")
+endif()
+
 # Dependency revisions belong only to the lock. Retire legacy cache entries so
 # old build directories cannot retain a different revision after a lock update.
 unset(IRIS_JDNS_GIT_TAG CACHE)
@@ -103,7 +111,7 @@ function(iris_configure_jdns)
         set(FETCHCONTENT_SOURCE_DIR_IRIS_JDNS "${_iris_jdns_local_source}")
         message(STATUS "JDNS: using local sources at ${FETCHCONTENT_SOURCE_DIR_IRIS_JDNS}")
     endif()
-    set(_jdns_source "JDNS ${IRIS_JDNS_MIN_VERSION} (commit ${_iris_jdns_commit})")
+    set(_jdns_source "JDNS ${_iris_jdns_tag} (commit ${_iris_jdns_commit})")
     message(STATUS "JDNS: using bundled ${_jdns_source}; QJDns linked to Qt ${QT_DEFAULT_MAJOR_VERSION}")
     # Keep the bundled dependency static/PIC and its install rules private.
     set(BUILD_SHARED_LIBS OFF)
@@ -115,6 +123,12 @@ function(iris_configure_jdns)
         CACHE STRING "Qt major version used by QJDns (5 or 6)" FORCE)
     set(MULTI_QT OFF)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    # Only the pinned checkout has a known version. Avoid git describe in
+    # that checkout (MSYS can expand its wildcard arguments). Local source
+    # overrides own their metadata, and a caller's explicit value wins.
+    if(NOT FETCHCONTENT_SOURCE_DIR_IRIS_JDNS AND "${JDNS_VERSION}" STREQUAL "")
+        set(JDNS_VERSION "${_iris_jdns_tag}")
+    endif()
     FetchContent_Declare(iris_jdns
         GIT_REPOSITORY https://github.com/psi-im/jdns.git
         GIT_TAG "${_iris_jdns_commit}")

@@ -13,7 +13,9 @@ under the MIT license.
 | Unicast DNS | Asynchronous queries, including A, AAAA, SRV, MX, TXT, PTR, CNAME and other DNS record types (unknown types can be handled as raw RDATA). |
 | DNS resolution engine | DNS wire encoding/decoding, CNAME traversal, TTL caching/expiration and coalescing of identical concurrent queries. |
 | Multicast DNS | mDNS queries, ongoing discovery, record publication, updates and conflict handling using the bundled `mdnsd` engine. |
-| UDP | Built-in datagram transport for conventional DNS and mDNS. |
+| UDP | Built-in datagram transport for conventional DNS and mDNS. QJDns retries truncated ordinary unicast replies over TCP to the same endpoint. |
+| DNS Push | [Persistent unicast subscriptions](docs/rfc8765-readiness.md) over authenticated TLS, with a C session API and Qt client. |
+| DNS over TLS | `QJDnsTlsTransport` uses Qt Network by default or an application-provided TLS driver. |
 | DNS over TCP | `QJDnsTcpTransport` implements DNS-over-TCP framing (RFC 7766), with explicit Qt proxy configuration, including SOCKS5. |
 | DNS over HTTPS | `QJDnsHttpTransport` implements RFC 8484 using Qt Network. **HTTPS is required**; plain HTTP and redirects are rejected. Its `QNetworkAccessManager` may be supplied or internally owned. |
 | Custom backends | `QJDnsExternalTransport` passes complete DNS wire requests to an application-owned asynchronous backend (for example, a custom HTTP/TLS stack). |
@@ -24,12 +26,44 @@ The C API supplies callbacks for the application's clock, randomness and
 network I/O; it has no Qt dependency. The Qt wrapper supplies the event-loop
 integration and the concrete transport implementations.
 
+For C applications, call `jdns_set_tcp_fallback()` after
+`jdns_init_unicast()` and before starting queries. The callbacks provide
+asynchronous stream I/O to the configured numeric server and port. Use
+`jdns_async_complete()` or `jdns_async_fail()` with the attempt ID supplied
+to `tcp_send()`. The stream backend handles the two-byte length prefix.
+Existing UDP-only callers can keep using the original datagram callbacks.
+Managed resolvers and multicast queries never invoke the TCP retry hook.
+
 **Scope:** JDNS is a DNS/mDNS building block, not a complete DNS-SD/Bonjour
 service-discovery framework. The application handles service browsing policy,
 search-domain expansion and selection between unicast DNS and `.local` mDNS.
-**DNS Push Notifications (RFC 8765) are not implemented.** Their planned,
-separate, session-oriented design is discussed in
-[docs/rfc8765-readiness.md](docs/rfc8765-readiness.md).
+For long-lived unicast subscriptions see the
+[DNS Push client guide](docs/rfc8765-readiness.md).
+
+## Install
+
+### Ubuntu (PPA)
+
+Packages are available from the [Psi+ libraries PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/libs) for supported Ubuntu releases and architectures. Check the PPA page for availability on your Ubuntu release. The PPA provides Qt 6 builds; for Qt 5 or other operating systems, use the appropriate distribution packages (if available) or build from source.
+
+```sh
+sudo add-apt-repository ppa:psi-plus/libs
+sudo apt update
+sudo apt install libqjdns-qt6-dev
+```
+
+This installs the Qt 6 wrapper development files and pulls in the C library
+development package and the matching runtime libraries. For C-only development,
+install `libjdns-dev` instead. For runtime-only installations, use `libjdns3`
+and, for Qt 6 applications, `libqjdns-qt6-3`. The optional command-line utility
+is available as the `jdns` package.
+
+### Other platforms
+
+Use your distribution's packages if they provide the required JDNS version, or
+download a release from [GitHub Releases](https://github.com/psi-im/jdns/releases)
+and build it as described below. Do not add the Ubuntu PPA to Debian or unrelated
+Linux distributions.
 
 ## Build
 
@@ -40,6 +74,19 @@ wrapper and command-line utility (where supported):
 cmake -S . -B build -DBUILD_QJDNS=ON -DJDNS_QT_MAJOR_VERSION=6
 cmake --build build --parallel
 ```
+
+CMake resolves the SDK version in this order:
+
+1. An explicit `-DJDNS_VERSION=X.Y.Z` (also accepts `vX.Y.Z`).
+2. A single version in an untracked `.version` supplied by the packager.
+3. The expanded `.archive-version` from `git archive`.
+4. The nearest reachable release tag `vX.Y.Z`, including lightweight tags.
+
+The tracked archive template is ignored in a checkout. For a shallow clone
+without a reachable tag, supply the version explicitly or fetch history.
+CMake never fetches it. Rerun CMake after tagging. The resolved version
+is recorded in `build/jdns-version.txt`. Packaging tools can query it
+without configuring a build using `cmake -P cmake/modules/JDnsVersion.cmake`.
 
 Set `JDNS_QT_MAJOR_VERSION=5` for Qt 5. Set `BUILD_QJDNS=OFF` to build
 only the C library, `BUILD_JDNS_TOOL=OFF` to omit the example CLI, or
@@ -66,6 +113,7 @@ DNS configuration (UDP on desktop, the platform resolver on Android):
 ```cpp
 QJDns *system = QJDns::create(parent);
 QJDns *https = QJDns::create(QUrl("https://cloudflare-dns.com/dns-query"), parent);
+QJDns *dot = QJDns::create(QUrl("tls://dns.example.org"), parent);
 QJDns *tcp = QJDns::create(QUrl("tcp://1.1.1.1"),
     QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", 9050), parent);
 QJDns *customHttp = QJDns::create(QUrl("https://example.org/dns-query"), nam, parent);
@@ -79,10 +127,50 @@ caller-owned and must outlive outstanding requests. The transport factory
 **always takes ownership**, including on failure. Its transport must be a
 fresh heap object, not shared with another resolver.
 
-Only HTTPS and TCP URLs are accepted. User information, fragments, port zero,
-and TCP paths/queries are rejected; HTTPS paths and queries are preserved.
+Only HTTPS, TLS and TCP URLs are accepted. User information, fragments, port zero,
+and TCP/TLS paths/queries are rejected; HTTPS paths and queries are preserved.
 There is no implicit local DNS fallback after a remote failure. Qt may resolve
 the resolver endpoint's hostname locally unless its proxy handles that lookup.
+
+### DNS over TLS and driver injection
+
+`tls://host[:port]` selects authenticated DNS over TLS (RFC 7858). The default
+port is 853. Port 53 is rejected for TLS and port 853 for plaintext DNS. The Qt Network driver requires TLS 1.2 or
+later and verifies the certificate chain and the resolver identity. Each query
+opens a new connection. A missing driver, handshake failure or timeout ends
+the request without retrying over plaintext.
+
+To avoid a bootstrap lookup, pass an IP destination and a separate certificate
+name. Omit the factory for Qt Network. The [QCA 3.5.3 example](examples/qca_tls_driver.h)
+belongs in the application, which links QCA and keeps a `QCA::Initializer`
+alive for the lifetime of its resolvers. JDNS has no QCA build or runtime
+dependency.
+
+```cpp
+#include <qjdns.h>
+#include <qjdns_tlstransport.h>
+#include "qca_tls_driver.h"
+
+QJDns *createResolver(QObject *parent)
+{
+    auto factory = [](QObject *owner) -> QJDnsTlsDriver * {
+        if (!QCA::isSupported("tls"))
+            return nullptr;
+        return new QcaTlsDriver(owner);
+    };
+    return QJDns::create(new QJDnsTlsTransport("192.0.2.1", 853,
+        QNetworkProxy(QNetworkProxy::NoProxy), "dns.example.org", factory), parent);
+}
+```
+
+Replace the example address and name with the resolver's actual endpoint.
+The QCA example requires a DNS peer name. It checks the negotiated TLS
+version and certificate DNS subject alternative names before sending DNS data.
+The Qt driver also accepts an IP identity with a matching IP subject alternative name.
+Each factory call must create a new driver on the caller's thread with the
+supplied parent. The driver enforces proxy and authentication policy, emits
+`authenticated()` after verification and delivers decrypted fragments via
+`plaintext()`. JDNS owns DNS framing, request matching, cancellation and timeout.
 
 ### Complete example: resolve an A record via HTTPS
 
@@ -154,7 +242,7 @@ multicast discovery/publication continues through `QJDnsSharedRequest` with a
 
 Unreleased `setQueryTransport()`, `setDatagramTransport()` and `init(mode)`
 were replaced by the factories. The datagram transport is now private; public
-query transports remain available for TCP, HTTPS and external backends.
+query transports remain available for TCP, TLS, HTTPS and external backends.
 Version 3.0 uses SOVERSION 3 and same-major CMake package compatibility.
 The additive multicast convenience API below is new in 3.1.
 

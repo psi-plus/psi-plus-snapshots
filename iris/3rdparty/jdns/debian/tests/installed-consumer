@@ -1,0 +1,48 @@
+#!/bin/sh
+# Build external C and Qt consumers using installed package metadata only.
+set -eu
+qt_major=${1:-6}
+case "$qt_major" in 5|6) ;; *) exit 2 ;; esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+cat > "$work/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.19)
+project(jdns_package_smoke LANGUAGES C CXX)
+find_package(JDns 3 CONFIG REQUIRED)
+add_executable(core core.c)
+target_link_libraries(core PRIVATE JDns::JDns)
+find_package(Qt${QT_DEFAULT_MAJOR_VERSION} REQUIRED COMPONENTS Core Network)
+find_package(QJDns 3 CONFIG REQUIRED)
+add_executable(wrapper wrapper.cpp)
+target_link_libraries(wrapper PRIVATE QJDns::QJDns)
+EOF
+cat > "$work/core.c" <<'EOF'
+#include <jdns.h>
+int main(void)
+{
+    jdns_string_t *value = jdns_string_new();
+    if (!value)
+        return 1;
+    jdns_string_delete(value);
+    return 0;
+}
+EOF
+cat > "$work/wrapper.cpp" <<'EOF'
+#include <QCoreApplication>
+#include <QUrl>
+#include <qjdns.h>
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    // Create a transport without issuing a network request.
+    auto *resolver = QJDns::create(QUrl(QStringLiteral("https://example.org/dns-query")), &app);
+    return resolver ? 0 : 1;
+}
+EOF
+unset CMAKE_PREFIX_PATH
+pkg-config --atleast-version=3 jdns
+pkg-config --atleast-version=3 "qjdns-qt$qt_major"
+cmake -S "$work" -B "$work/build" -DQT_DEFAULT_MAJOR_VERSION="$qt_major"
+cmake --build "$work/build" --parallel
+"$work/build/core"
+"$work/build/wrapper"

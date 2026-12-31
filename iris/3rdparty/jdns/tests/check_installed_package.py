@@ -1,4 +1,5 @@
 """Validate version and Qt-major selection against an installed QJDns SDK."""
+import os
 import pathlib
 import sys
 import subprocess
@@ -8,6 +9,16 @@ qt = int(sys.argv[2])
 prefix = pathlib.Path(sys.argv[1]).resolve()
 assert not (prefix / 'include/jdns/qjdns_datagramtransport.h').exists()
 assert (prefix / 'include/jdns/qjdnsmulticast.h').is_file()
+assert (prefix / "include/jdns/qjdns_tlstransport.h").is_file()
+
+# The Qt wrapper calls C APIs introduced in the same release.
+pc_path = os.pathsep.join([str(prefix / 'lib/pkgconfig'), os.getenv('PKG_CONFIG_PATH', '')])
+pc_env = dict(os.environ, PKG_CONFIG_PATH=pc_path)
+core_version = subprocess.check_output(['pkg-config', '--modversion', 'jdns'], env=pc_env, text=True).strip()
+requires = subprocess.check_output(['pkg-config', '--print-requires', f'qjdns-qt{qt}'],
+                                   env=pc_env, text=True).splitlines()
+assert f'jdns >= {core_version}' in requires, requires
+
 for version in ('2.0', '3.0', '4.0'):
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
@@ -26,7 +37,11 @@ target_link_libraries(mdns_api PRIVATE QJDns::QJDns)
 ''')
         (root / 'main.cpp').write_text('''
 #include <qjdnsmulticast.h>
+#include <qjdnspush.h>
+#include <jdns_push.h>
 int main() {
+    jdns_push_delete(jdns_push_new());
+    QJDnsPush push("192.0.2.1", 853, QNetworkProxy(QNetworkProxy::NoProxy), "resolver.example");
     const auto name = QJDnsMulticast::serviceName(QStringLiteral("test.name@host"), "_presence._tcp");
     return QJDnsMulticast::instanceName(name, "_presence._tcp").isEmpty() ? 1 : 0;
 }

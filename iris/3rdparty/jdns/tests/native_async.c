@@ -8,6 +8,7 @@
 #endif
 #include <assert.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -209,6 +210,11 @@ static void invalid_answer(int kind)
     if(kind == 3) reply[13] ^= 1; /* different QNAME */
     if(kind == 4) reply[f.sent_length - 1] = 3; /* CH class instead of IN */
     if(kind == 5) reply[5] = 2; /* invalid DNS question count */
+    if(kind == 6) reply[f.sent_length] = 0x40; /* unsupported extended label */
+    if(kind == 7) reply[f.sent_length] = 0x80; /* reserved label */
+    if(kind == 8) reply[2] |= 0x08; /* not a standard query response */
+    if(kind == 9) reply[11] = 1; /* declared additional record missing */
+    if(kind == 10) reply[2] |= 0x02; /* TC with complete first record */
     assert(!jdns_async_complete(s, f.sent_id, reply, len));
     assert(take_event(s, id, JDNS_STATUS_ERROR));
     assert(f.sends == 1 && f.cancels == 0);
@@ -247,6 +253,63 @@ static void cname_chain(void)
     jdns_cancel_query(s, id);
     jdns_session_delete(s);
 }
+
+static void complete_second_alias(jdns_session_t *s, const Fixture *request)
+{
+    unsigned char reply[4096];
+    int len = make_reply(request, reply, sizeof(reply), 0, 1);
+    memcpy(reply + request->sent_length + 13, "final", 5);
+    assert(jdns_async_complete(s, request->sent_id, reply, len));
+}
+
+static void direct_query_during_cname(int cancel_parent)
+{
+    Fixture f = {0}, child;
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int parent = jdns_query(s, (const unsigned char *)"src.example.org.", JDNS_RTYPE_A);
+    int direct, len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 1);
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    pump(s);
+    assert(f.sends == 2);
+    child = f;
+
+    // A direct request for the target has its own lifetime. The internal
+    // follow-up can be cancelled or replaced by another link in the chain.
+    direct = jdns_query(s, (const unsigned char *)"alias.example.org.", JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 3 && f.sent_id != child.sent_id);
+    if(cancel_parent)
+    {
+        jdns_cancel_query(s, parent);
+        assert(f.cancels == 1 && f.cancelled_id == child.sent_id);
+        assert(!jdns_async_fail(s, child.sent_id, JDNS_STATUS_TIMEOUT));
+        len = make_reply(&f, reply, sizeof(reply), 0, 0);
+        assert(jdns_async_complete(s, f.sent_id, reply, len));
+    }
+    else
+    {
+        // Both requests receive alias -> final. Complete the internal
+        // chain first, then resolve the direct request via the cached A.
+        Fixture pending = f;
+        complete_second_alias(s, &child);
+        pump(s);
+        assert(f.sends == 4 && !jdns_next_event(s));
+        len = make_reply(&f, reply, sizeof(reply), 0, 0);
+        assert(jdns_async_complete(s, f.sent_id, reply, len));
+        assert(take_event(s, parent, JDNS_STATUS_SUCCESS));
+        complete_second_alias(s, &pending);
+        pump(s);
+        assert(f.sends == 4);
+    }
+    assert(take_event(s, direct, JDNS_STATUS_SUCCESS));
+    assert(!jdns_next_event(s));
+    jdns_session_delete(s);
+    assert(f.cancels == cancel_parent);
+}
+
 static void shutdown_cancels(void)
 {
     Fixture f = {0};
@@ -276,6 +339,34 @@ static void shared_query_delivers_to_all_consumers(void)
     jdns_session_delete(s);
 }
 
+static void clock_boundary(uint32_t start)
+{
+    const unsigned char name[] = "clock.example.";
+    Fixture f = {0};
+    unsigned char reply[4096];
+    int id, len;
+    jdns_session_t *s = new_session(&f);
+    f.clock_ms = (int)start;
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 1);
+    len = make_reply(&f, reply, sizeof(reply), 0, 0);
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    assert(take_event(s, id, JDNS_STATUS_SUCCESS));
+    f.clock_ms = (int)(start + 30000u);
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    assert(jdns_step(s) & JDNS_STEP_TIMER);
+    assert(jdns_next_timer(s) >= 30000 && jdns_next_timer(s) <= 30002);
+    assert(take_event(s, id, JDNS_STATUS_SUCCESS));
+    assert(f.sends == 1);
+    f.clock_ms = (int)(start + 60000u);
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
 static void ttl_expiration_reissues_query(void)
 {
     Fixture f = {0};
@@ -295,6 +386,291 @@ static void ttl_expiration_reissues_query(void)
     assert(f.sends == 2);
     jdns_cancel_query(s, id);
     assert(f.cancels == 1);
+    jdns_session_delete(s);
+}
+
+static void expect_answer(jdns_session_t *s, int id, int count, int ttl)
+{
+    jdns_event_t *e = jdns_next_event(s);
+    assert(e && e->type == JDNS_EVENT_RESPONSE && e->id == id);
+    assert(e->status == JDNS_STATUS_SUCCESS && e->response && e->response->answerCount == count);
+    for(int k = 0; k < count; ++k)
+        assert(e->response->answerRecords[k]->ttl == ttl);
+    jdns_event_delete(e);
+    jdns_cancel_query(s, id);
+}
+
+static void cache_remaining_ttl(int ttl)
+{
+    const unsigned char *name = (const unsigned char *)"age.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int id = jdns_query(s, name, JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 0);
+    reply[f.sent_length + 9] = (unsigned char)ttl;
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    expect_answer(s, id, 1, ttl);
+    if(ttl)
+    {
+        for(int k = 1; k <= 2; ++k)
+        {
+            f.clock_ms = k * 10000;
+            id = jdns_query(s, name, JDNS_RTYPE_A);
+            pump(s);
+            assert(f.sends == 1);
+            expect_answer(s, id, 1, ttl - k * 10);
+        }
+    }
+    f.clock_ms = ttl * 1000;
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
+// The first label is "neg". The SOA owner and both RDATA names use
+// compression pointers to the "example.org." part of the question.
+static int append_soa(unsigned char *reply, int len, int ttl, int minimum)
+{
+    unsigned char *rr = reply + len;
+    put16(reply + 8, 1);
+    memset(rr, 0, 36);
+    put16(rr, 0xc010);
+    put16(rr + 2, 6);
+    put16(rr + 4, 1);
+    put16(rr + 8, (unsigned short)ttl);
+    put16(rr + 10, 24);
+    put16(rr + 12, 0xc010);
+    put16(rr + 14, 0xc010);
+    put16(rr + 34, (unsigned short)minimum);
+    return len + 36;
+}
+
+static void supplementary_sections(void)
+{
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    jdns_event_t *event;
+    int id = jdns_query(s, (const unsigned char *)"neg.example.org.", JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 0);
+    len = append_soa(reply, len, 120, 60);
+    put16(reply + 10, 1);
+    memcpy(reply + len, reply + f.sent_length, 16);
+    put16(reply + len, 0xc010); /* example.org. */
+    assert(jdns_async_complete(s, f.sent_id, reply, len + 16));
+    event = jdns_next_event(s);
+    assert(event && event->id == id && event->status == JDNS_STATUS_SUCCESS);
+    assert(event->response && event->response->answerCount == 1);
+    assert(event->response->authorityCount == 1 && event->response->additionalCount == 1);
+    jdns_event_delete(event);
+    id = jdns_query(s, (const unsigned char *)"example.org.", JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
+static void expect_negative(jdns_session_t *s, int id, int rcode)
+{
+    if(rcode == 3)
+    {
+        assert(take_event(s, id, JDNS_STATUS_NXDOMAIN));
+        jdns_cancel_query(s, id);
+    }
+    else
+        expect_answer(s, id, 0, 0);
+}
+
+static void negative_cache(int rcode, int soa_ttl, int minimum, int expires)
+{
+    const unsigned char *name = (const unsigned char *)"neg.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int type = rcode == 3 ? JDNS_RTYPE_A : JDNS_RTYPE_CNAME;
+    int id = jdns_query(s, name, type);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 3, 0);
+    reply[3] = (unsigned char)(0x80 | rcode);
+    if(soa_ttl >= 0)
+        len = append_soa(reply, len, soa_ttl, minimum);
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    expect_negative(s, id, rcode);
+
+    if(expires)
+    {
+        // NXDOMAIN applies across types. NODATA for CNAME must not answer A.
+        f.clock_ms = expires * 1000 - 1;
+        id = jdns_query(s, name, rcode == 3 ? JDNS_RTYPE_AAAA : type);
+        pump(s);
+        assert(f.sends == 1);
+        expect_negative(s, id, rcode);
+        if(!rcode)
+        {
+            id = jdns_query(s, name, JDNS_RTYPE_A);
+            pump(s);
+            assert(f.sends == 2 && !jdns_next_event(s));
+            jdns_cancel_query(s, id);
+        }
+    }
+    f.clock_ms = expires * 1000;
+    int previous_sends = f.sends;
+    id = jdns_query(s, name, type);
+    pump(s);
+    assert(f.sends == previous_sends + 1 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
+static void invalid_soa(int unrelated)
+{
+    const unsigned char *name = (const unsigned char *)"neg.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int id = jdns_query(s, name, JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 3, 0);
+    len = append_soa(reply, len, 60, 60);
+    if(unrelated)
+    {
+        // Change the SOA owner to "x." and leave both RDATA pointers intact.
+        memmove(reply + f.sent_length + 3, reply + f.sent_length + 2, 34);
+        reply[f.sent_length] = 1;
+        reply[f.sent_length + 1] = 'x';
+        reply[f.sent_length + 2] = 0;
+        ++len;
+    }
+    else
+    {
+        put16(reply + f.sent_length + 10, 23); // incomplete MINIMUM field
+        --len;
+    }
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    expect_negative(s, id, 3);
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
+static void cname_in_packet(int additional)
+{
+    const unsigned char *name = (const unsigned char *)"src.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int id = jdns_query(s, name, JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 1);
+    put16(reply + (additional ? 10 : 6), additional ? 1 : 2);
+    // A for the CNAME target, with TTL zero in the answer section.
+    put16(reply + len, (unsigned short)(0xc000 | (f.sent_length + 12)));
+    put16(reply + len + 2, JDNS_RTYPE_A);
+    put16(reply + len + 4, 1);
+    memset(reply + len + 6, 0, 4);
+    reply[len + 9] = additional ? 60 : 0;
+    put16(reply + len + 10, 4);
+    memset(reply + len + 12, 1, 4);
+    assert(jdns_async_complete(s, f.sent_id, reply, len + 16));
+    pump(s);
+    if(!additional)
+    {
+        assert(f.sends == 1);
+        expect_answer(s, id, 1, 0);
+        id = jdns_query(s, name, JDNS_RTYPE_A);
+        pump(s);
+    }
+    // A zero-TTL answer can be used once. An additional cannot be used
+    // to satisfy the target query even once.
+    assert(f.sends == 2 && !jdns_next_event(s));
+    len = make_reply(&f, reply, sizeof(reply), 3, 0);
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    expect_negative(s, id, 3);
+    jdns_session_delete(s);
+}
+
+static void cname_nxdomain_in_packet(void)
+{
+    const unsigned char *name = (const unsigned char *)"neg.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int id = jdns_query(s, name, JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 1);
+    reply[3] = 0x83;
+    len = append_soa(reply, len, 10, 20);
+    assert(jdns_async_complete(s, f.sent_id, reply, len));
+    expect_negative(s, id, 3);
+
+    // The alias exists. Only its target is nonexistent.
+    id = jdns_query(s, name, JDNS_RTYPE_CNAME);
+    pump(s);
+    expect_answer(s, id, 1, 60);
+    id = jdns_query(s, (const unsigned char *)"alias.example.org.", JDNS_RTYPE_AAAA);
+    pump(s);
+    expect_negative(s, id, 3);
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    expect_negative(s, id, 3);
+    assert(f.sends == 1);
+
+    f.clock_ms = 10000;
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && memcmp(f.sent + 13, "alias", 5) == 0);
+    jdns_cancel_query(s, id);
+    jdns_session_delete(s);
+}
+
+static void complete_rrset(int malformed)
+{
+    const unsigned char *name = (const unsigned char *)"multi.example.org.";
+    Fixture f = {0};
+    jdns_session_t *s = new_session(&f);
+    unsigned char reply[4096];
+    int id = jdns_query(s, name, JDNS_RTYPE_A);
+    int len;
+    pump(s);
+    len = make_reply(&f, reply, sizeof(reply), 0, 0);
+    put16(reply + 6, 2);
+    memcpy(reply + len, reply + f.sent_length, 16);
+    reply[len + 9] = 10;
+    reply[len + 15] = 13;
+    if(malformed)
+        put16(reply + len + 10, 3);
+    assert(jdns_async_complete(s, f.sent_id, reply, len + (malformed ? 15 : 16)));
+    if(malformed)
+    {
+        assert(take_event(s, id, JDNS_STATUS_ERROR));
+        jdns_cancel_query(s, id);
+    }
+    else
+    {
+        expect_answer(s, id, 2, 10);
+        f.clock_ms = 1000;
+        id = jdns_query(s, name, JDNS_RTYPE_A);
+        pump(s);
+        expect_answer(s, id, 2, 9);
+        f.clock_ms = 10000;
+    }
+    id = jdns_query(s, name, JDNS_RTYPE_A);
+    pump(s);
+    assert(f.sends == 2 && !jdns_next_event(s));
+    jdns_cancel_query(s, id);
     jdns_session_delete(s);
 }
 
@@ -393,13 +769,54 @@ static void system_configuration(void)
     }
 }
 
+static void numeric_addresses(void)
+{
+    jdns_address_t *a = jdns_address_new();
+    jdns_address_t *copy;
+    assert(jdns_address_set_cstr(a, "192.0.2.1"));
+    assert(!a->isIpv6 && a->addr.v4 == 0xc0000201UL);
+    assert(jdns_address_set_cstr(a, "2001:db8::1"));
+    assert(a->isIpv6 && a->addr.v6[0] == 0x20 && a->addr.v6[15] == 1);
+    copy = jdns_address_copy(a);
+    assert(!jdns_address_set_cstr(a, "not-an-address"));
+    assert(!jdns_address_set_cstr(a, "192.0.2.1.invalid"));
+    assert(!jdns_address_set_cstr(a, "2001:db8::1.invalid"));
+    assert(jdns_address_cmp(a, copy));
+    assert(jdns_address_set_cstr(a, "::ffff:192.0.2.1"));
+    assert(a->isIpv6 && a->addr.v6[10] == 255 && a->addr.v6[12] == 192);
+    assert(jdns_address_set_cstr(a, "127.0.0.1"));
+    assert(!a->isIpv6 && a->addr.v4 == 0x7f000001UL);
+    jdns_address_delete(copy);
+    jdns_address_delete(a);
+}
+
 int main(void)
 {
+    numeric_addresses();
     system_configuration();
     incomplete_callbacks_fail_without_network_io();
     success_and_cache();
     shared_query_delivers_to_all_consumers();
+    supplementary_sections();
+    clock_boundary(INT32_MAX - 1000u);
+    clock_boundary(UINT32_MAX - 1000u);
     ttl_expiration_reissues_query();
+    cache_remaining_ttl(60);
+    cache_remaining_ttl(0);
+    negative_cache(3, 30, 10, 10);
+    negative_cache(3, 10, 30, 10);
+    negative_cache(3, -1, 0, 0);
+    negative_cache(3, 60, 0, 0);
+    negative_cache(0, 20, 40, 20);
+    negative_cache(0, -1, 0, 0);
+    negative_cache(0, 0, 60, 0);
+    invalid_soa(0);
+    invalid_soa(1);
+    cname_in_packet(0);
+    cname_in_packet(1);
+    cname_nxdomain_in_packet();
+    complete_rrset(0);
+    complete_rrset(1);
     cname_child_failure_propagates();
     no_nameserver_configuration_or_duplicate_completion();
     duplicate_consumers();
@@ -412,8 +829,15 @@ int main(void)
     invalid_answer(3);
     invalid_answer(4);
     invalid_answer(5);
+    invalid_answer(6);
+    invalid_answer(7);
+    invalid_answer(8);
+    invalid_answer(9);
+    invalid_answer(10);
     nxdomain();
     cname_chain();
+    direct_query_during_cname(0);
+    direct_query_during_cname(1);
     shutdown_cancels();
     puts("native async-unicast core tests passed");
     return 0;

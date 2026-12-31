@@ -1,116 +1,125 @@
-# RFC 8765 readiness: DNS Push Notifications
+# DNS Push client
 
-## Standards and scope
+The client implements [DNS Push Notifications](https://www.rfc-editor.org/rfc/rfc8765)
+on [DNS Stateful Operations](https://www.rfc-editor.org/rfc/rfc8490).
+It subscribes to individual RRsets over a persistent, authenticated TLS
+connection. It does not implement a DNS Push server or the old DNS-LLQ
+protocol. Ordinary queries and link-local mDNS have independent state.
 
-RFC 8765 (https://www.rfc-editor.org/rfc/rfc8765) adds long-lived
-**unicast** subscriptions to changing DNS RRsets. It does not change RFC
-6762 multicast DNS. DNS Push uses DNS Stateful Operations (RFC 8490) over
-TLS/TCP (RFC 7858), with server discovery, keepalives, subscription
-acknowledgement and asynchronous update delivery.
+## Qt usage
 
-Today JDNS implements one-shot unicast lookups and RFC 6762-style multicast
-subscriptions/publications. It does **not** implement DSO or RFC 8765.
-Merely extracting the multicast source file does not claim compliance.
+Keep one QJDnsPush per configured recursive resolver and trust policy.
+Supply its address, port and expected certificate identity. All methods
+and callbacks run on the owning thread. For example, to watch a service
+list through a configured resolver, replace the example endpoint below.
 
-## Code boundaries after PR #17
+```cpp
+#include <qjdnspush.h>
 
-- `jdns.c`: ordinary unicast query state, wire encoding/decoding, CNAME,
-  TTL cache, concurrent consumer coalescing, and typed I/O errors.
-- `jdns_multicast.c`: multicast query subscriptions, known-answer snapshots,
-  publication/conflict handling, probe/flush, and packet delivery.
-- `jdns_mdnsd.c`: low-level multicast scheduling/cache/probing.
-- `QJDnsQueryTransport`: independent, one-shot unicast request/response I/O.
-- `QJDnsDatagramTransport`: real datagram socket operations, including mDNS.
+auto *push = new QJDnsPush("192.0.2.1", 853, QNetworkProxy(QNetworkProxy::NoProxy),
+                            "resolver.example", {}, parent);
+QObject::connect(push, &QJDnsPush::updated, parent,
+                 [](int id, const QJDnsPush::Changes &batch) {
+    for (const auto &change : batch)
+        qDebug() << id << change.operation << change.record.owner
+                 << change.record.type << change.record.name;
+});
+QObject::connect(push, &QJDnsPush::reset, parent,
+                 [](int id) { qDebug() << "Discard live records for" << id; });
+QObject::connect(push, &QJDnsPush::failed, parent,
+                 [](int id, int code, const QString &reason, quint32 delay) {
+    qWarning() << id << code << reason << delay;
+});
+const int id = push->subscribe("_ipp._tcp.office.example.", QJDns::Ptr);
+// Later, when the browser closes, call push->unsubscribe(id).
+```
 
-`jdns_core_p.h` is a **private compilation boundary**, not a public API.
-Current multicast still shares portions of the internal session/ID/event
-structures. Future subscription state must not be grafted onto the existing
-`query_t::step` or `query_t::mul_known` fields.
+Each consumer gets its own positive ID. Equivalent subscriptions share one
+server request. A later consumer receives the current view after
+`subscribed`. Cancellation suppresses pending notifications to that consumer.
+The last consumer sends UNSUBSCRIBE. Destroying the client ends all sessions.
+No subscription is created just to warm a cache.
 
-## Recommended eventual DNS Push design
+Process each `updated` batch in order. Use the owner, class, type and
+expanded RDATA to identify an individual record. Refresh the TTL on a
+repeated addition. A CNAME can match a subscription for another type.
+To challenge a stale addition pass the received Change to `reconfirm`.
+Updates from the server remain authoritative.
 
-### 1. Persistent session, not another request transport
+| Operation | Scope |
+| --- | --- |
+| Add | One record. TTL includes zero. |
+| Remove | One matching record, including its RDATA. |
+| RemoveSet | Every record with that owner, class and type. |
+| RemoveClass | All types for the owner and class. |
+| RemoveName | All types and classes for the owner. |
 
-Introduce a separate `jdns_push_session`/DSO component with a long-lived
-TLS/TCP connection abstraction. DNS Push cannot correctly be implemented
-using one `startRequest()` followed by one `responseReady()`: a single
-subscription receives **multiple** updates, unsolicited DSO messages,
-keepalives and potentially reconnect/resubscribe events.
+The live view never ages an active record. Cancellation or `reset` discards
+the view. Applications keeping a separate offline cache must resume aging
+at that point and discard zero-TTL entries immediately. A later acceptance
+starts a new view. Retry delays apply per service, with NOTAUTH scoped to
+the known zone. Alternatives can be tried while a service is unavailable.
+The implementation limits each client to 1024 distinct subscriptions and
+uses a 16 MiB accounting budget for its live record cache. Exceeding that
+budget invalidates the affected session instead of dropping changes.
 
-Keep DSO wire framing/TLV parsing separate from the normal DNS response
-parser. DSO uses DNS opcode 6 and DNS Stateful Operations, not an ordinary
-DNS Query/Response message. No need to modify the mDNS engine for DSO.
+## Discovery and authentication
 
-### 2. Explicit subscription identity and lifecycle
+The default route is the configured recursive resolver. A numeric address
+avoids a bootstrap hostname lookup. Direct discovery can disclose queried
+names to more servers, so enable it explicitly before subscribing. Supply
+an initialized trusted QJDns unicast resolver and a callback authorizing
+the zone, target and port. For example, an application managing one zone
+can pin its expected services.
 
-Expose future subscription operations separately from ordinary queries:
-subscribe(owner, rrtype, rrclass), unsubscribe(subscriptionId), and
-change/error events. Track three identities independently:
-- logical consumer subscriptions (multiple callers may subscribe to same RRset);
-- remote DSO subscription state, ID and outstanding request;
-- underlying persistent connection (shared by subscriptions to the same
-  trusted server).
+```cpp
+push->enableDiscovery(trustedResolver,
+    [](const QByteArray &zone, const QString &host, quint16 port) {
+        return zone == "office.example." && host == "push.office.example" && port == 853;
+    });
+```
 
-Cancel after the last consumer unsubscribes. Ignore late pushes for removed
-subscriptions, as required by RFC 8765. Preserve subscribe and resubscribe
-state across connection drop with explicit re-establishment, backoff and
-clear error reporting. Do not create idle subscriptions just to warm caches.
+The client walks SOA ancestors, accepts an enclosing authority SOA when
+available and selects `_dns-push-tls._tcp` targets by SRV priority and
+weight. The resolver owns the discovery cache and its TTLs. Direct
+address queries use that resolver. The client tries the returned A and
+AAAA addresses in turn if TLS cannot be established. Explicit SOCKS5 routes pass the
+hostname to the proxy. TLS always verifies the target identity.
+There is no automatic plaintext, mDNS or polling fallback.
 
-### 3. RRset change semantics
+Qt Network is the default TLS implementation. An application can inject
+a QJDnsTlsStreamDriver, for example [QCA](../examples/qca_tls_driver.h).
+Authenticate before emitting `authenticated`. The driver must accept
+multiple writes and deliver arbitrary plaintext fragments. On graceful
+shutdown it takes responsibility for draining TLS and closing TCP.
+The built-in driver uses PKIX. JDNS does not perform DNSSEC validation
+or DANE itself. Applications using DANE must supply validated discovery,
+authorization and a driver enforcing the applicable TLSA policy and SNI.
 
-A push notification is **not always a snapshot**. Model typed changes
-(add/replace record, delete a record, delete the entire RRset, delete all
-RRsets for a name/class) separately from full one-shot DNS responses.
-RFC 8765 distinguishes ordinary TTL-zero deletes from the special
-TTL=0xFFFFFFFE with RDLEN=0 and wildcard TYPE/CLASS deletes.
-Applying those updates directly through the current CNAME/TTL cache as if
-they were regular DNS replies would produce incorrect results.
+## C integration
 
-A future common record-store interface may be shared by mDNS and DNS Push;
-the two protocol engines should independently translate wire updates into
-explicit record-change events. Avoid introducing that shared store until
-change semantics and test vectors are defined.
+Use `jdns_push.h` with a new session per authenticated stream. Supply
+monotonic elapsed milliseconds and call `jdns_push_step` immediately, after
+each operation and when its returned deadline expires. A negative wait
+means no timer is needed. A zero wait asks for another step now.
 
-### 4. Discovery, authentication, and routing
+* Send each SEND event in order with a two-byte network-order length prefix.
+  Feed complete messages without that prefix to `jdns_push_receive`.
+* Wait for READY before calling `jdns_push_subscribe`. Save the SEND event's
+  ID. Keep logical consumer IDs separate. ACCEPTED activates that ID.
+* Apply UPDATE changes in sequence. Use `jdns_push_matches` to route each
+  change to all relevant active IDs. A PUSH message has no subscription ID.
+* Honour REJECTED and CLOSE delays across connections. A rejection can also
+  refer to a previously cancelled request. CANCELLED retires its ID when
+  the late response is successful. Close gracefully on CLOSE and
+  forcibly on ABORT. Recreate the session and subscriptions after reconnect.
+* Free every event with `jdns_push_event_delete` and the session with
+  `jdns_push_delete`. Events own their records independently of the session.
 
-Use existing unicast SRV lookups to discover `_dns-push-tls._tcp.<zone>`
-when direct authoritative-server discovery is needed. RFC 8765 also
-specifies starting with the configured recursive resolver's DSO/DoT
-service on TCP 853, with fallback to explicit authoritative discovery
-when unsupported.
+## Verification
 
-TLS verification is mandatory, with appropriate authentication of the
-server name and DANE TLSA where applicable as described in the RFC.
-Proxy policy and trust settings belong to the caller's session/transport
-configuration. Never silently fall back to a local resolver, plaintext
-TCP, untrusted TLS, or multicast upon Push subscription failure.
-
-### 5. Boundary of responsibilities
-
-The unicast resolver may resolve discovery SRVs and parse RRsets.
-A future `jdns_push.c` owns subscriptions, DSO session state, keepalives,
-server acknowledgements, reconnection and update decoding.
-A future session-oriented Qt interface owns a persistent TLS connection.
-The mDNS module continues to handle link-local multicast and publication,
-with no knowledge of DSO or remote unicast Push servers.
-
-## Required tests before implementing RFC 8765
-
-- DSO opcode 6, malformed primary/additional TLVs, unknown TLV handling
-  and length/buffer boundaries.
-- SUBSCRIBE accept/reject (including DSOTYPENI), duplicate subscriptions,
-  multi-consumer coalescing, UNSUBSCRIBE race with in-flight push.
-- Record adds, TTL-zero individual delete, RRset delete,
-  name/class delete, CNAME changes and cache invalidation.
-- Keepalive, inactivity, update ordering, reconnect/resubscribe, failover,
-  cancellation and late messages.
-- Authentication failure, proxy routing, strict TLS requirement and
-  absence of insecure fallback.
-- Interoperation with an RFC 8765 reference implementation where available.
-
-## Deliberately out of scope for this refactor
-
-No RFC 8765/DSO framing or subscription implementation is added in PR #17.
-This refactor only ensures that multicast protocol state is not coupled to
-one-shot unicast query transport semantics, and records the independent
-session-oriented boundary future DNS Push support requires.
+The C tests in `tests/push.c` use a simulated clock and byte vectors.
+`tests/push.cpp` exercises Qt lifecycle, discovery and routing with a
+scripted peer. The TLS loopback in `tests/transports.cpp` runs against
+Qt Network and the standalone QCA consumer. These tests require no
+public DNS servers.

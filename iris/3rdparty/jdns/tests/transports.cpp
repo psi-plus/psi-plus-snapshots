@@ -5,6 +5,19 @@
  */
 #include <qjdns.h>
 #include <qjdns_tcptransport.h>
+#include <qjdns_tlstransport.h>
+#include <qjdnspush.h>
+#ifdef JDNS_TEST_QCA_DRIVER
+#include "qca_tls_driver.h"
+#endif
+#ifndef QT_NO_SSL
+#include <QProcess>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslSocket>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#endif
 #include <qjdns_httptransport.h>
 #include <qjdns_externaltransport.h>
 #include <qjdnsshared.h>
@@ -139,6 +152,102 @@ bool containsExpectedSrv(const QJDns::Response &response)
     }
     return false;
 }
+class FakeTls final : public QJDnsTlsDriver
+{
+public:
+    using QJDnsTlsDriver::QJDnsTlsDriver;
+    QString server, name;
+    quint16 port = 0;
+    QNetworkProxy proxy;
+    QByteArray query;
+    int writes = 0;
+    bool stopped = false;
+
+    void start(const QString &host, quint16 number, const QString &peer, const QNetworkProxy &policy) override
+    {
+        server = host;
+        port = number;
+        name = peer;
+        proxy = policy;
+    }
+    void writePlain(const QByteArray &data) override { ++writes; query = data; }
+    std::function<void()> onAbort;
+    void abort() override
+    {
+        stopped = true;
+        const auto callback = onAbort;
+        if(callback)
+            callback();
+    }
+};
+
+#ifndef QT_NO_SSL
+class TestTlsServer final : public QTcpServer
+{
+public:
+    QSslCertificate cert;
+    QSslKey key;
+    QString error;
+    bool disconnected = false;
+    int subscriptions = 0;
+    QByteArray received;
+
+    void incomingConnection(qintptr descriptor) override
+    {
+        auto *socket = new QSslSocket(this);
+        QVERIFY(socket->setSocketDescriptor(descriptor));
+        socket->setLocalCertificate(cert);
+        socket->setPrivateKey(key);
+        socket->setPeerVerifyMode(QSslSocket::VerifyNone);
+        connect(socket, &QSslSocket::readyRead, this, [this, socket]() {
+            received += socket->readAll();
+            if(received.size() < 2 || received.size() < get16(received, 0) + 2)
+                return;
+            QVERIFY(received.size() >= 14);
+            if((quint8(received[4]) & 0x78) == 0x30) {
+                while(received.size() >= 2 && received.size() >= get16(received, 0) + 2) {
+                    const auto data = received.mid(2, get16(received, 0));
+                    received.remove(0, data.size() + 2);
+                    QVERIFY(data.size() >= 16);
+                    const auto type = get16(data, 12);
+                    if(type == 66) {
+                        // End the idle session after the final UNSUBSCRIBE.
+                        socket->write(QByteArray::fromHex("0018000030000000000000000000000100080000000000002710"));
+                        continue;
+                    }
+                    QByteArray ack = type == 1 ? data : data.left(12);
+                    ack[2] = char(0xb0);
+                    QByteArray out;
+                    put16(&out, quint16(ack.size()));
+                    out += ack;
+                    if(type == 64) {
+                        ++subscriptions;
+                        QCOMPARE(data.mid(16), QByteArray::fromHex("036f6e6504746573740000010001"));
+                        // Two independent notifications, one per frame, in a single TLS write.
+                        auto change = QByteArray::fromHex("002800003000000000000000000000410018"
+                                                          "036f6e6504746573740000010001000000000004c0000201");
+                        out += change;
+                        change.replace(32, 4, QByteArray::fromHex("ffffffff"));
+                        out += change;
+                    }
+                    socket->write(out);
+                }
+                return;
+            }
+            const auto answer = srvAnswer(received.mid(2));
+            QByteArray frame;
+            put16(&frame, quint16(answer.size()));
+            socket->write(frame + answer);
+            socket->disconnectFromHost();
+        });
+        connect(socket, &QSslSocket::disconnected, this, [this, socket]() {
+            error = socket->errorString();
+            disconnected = true;
+        });
+        socket->startServerEncryption();
+    }
+};
+#endif
 } // namespace
 
 class DnsTransportTest : public QObject
@@ -152,6 +261,10 @@ private slots:
         QTest::newRow("no-host") << QUrl("https:///dns-query");
         QTest::newRow("credentials") << QUrl("https://user:pass@example.org/dns-query");
         QTest::newRow("fragment") << QUrl("https://example.org/dns-query#ignored");
+        QTest::newRow("tls-path") << QUrl("tls://example.org/path");
+        QTest::newRow("tls-query") << QUrl("tls://example.org?query");
+        QTest::newRow("tcp-tls-port") << QUrl("tcp://example.org:853");
+        QTest::newRow("tls-port") << QUrl("tls://example.org:53");
         QTest::newRow("tcp-path") << QUrl("tcp://example.org/ignored");
         QTest::newRow("tcp-query") << QUrl("tcp://example.org?ignored");
         QTest::newRow("port-zero") << QUrl("tcp://example.org:0");
@@ -447,9 +560,15 @@ private slots:
         auto *request = dns->query("example.org", QJDns::A);
         QSignalSpy results(request, &QJDnsSharedRequest::resultsReady);
         QTRY_COMPARE(io.count(), 1);
+        QSignalSpy stopped(dns.get(), &QJDns::shutdownFinished);
+        dns->shutdown();
         dns->shutdown();
         QTRY_COMPARE(results.count(), 1);
         QCOMPARE(request->error(), QJDnsSharedRequest::ErrorNoNet);
+        QTRY_COMPARE(stopped.count(), 1);
+        dns->shutdown();
+        QCoreApplication::processEvents();
+        QCOMPARE(stopped.count(), 1);
     }
 
     void legacySharedRequestStillReportsAndCancels()
@@ -507,6 +626,140 @@ private slots:
         QVERIFY(dns.queryStart("_xmpp-client._tcp.example.com.", QJDns::Srv) >= 0);
         QTRY_VERIFY_WITH_TIMEOUT(success, 5000);
         QCOMPARE(queryCount, 1);
+    }
+
+    void udpTruncation_data()
+    {
+        QTest::addColumn<QByteArray>("scenario");
+        QTest::newRow("large-fragmented-frame") << QByteArray("success");
+        QTest::newRow("last-consumer-cancels") << QByteArray("cancel");
+        QTest::newRow("removed-server") << QByteArray("reconfigure");
+        QTest::newRow("bad-frame") << QByteArray("failure");
+        QTest::newRow("wrong-transaction") << QByteArray("ignore");
+    }
+
+    void udpTruncation()
+    {
+        QFETCH(QByteArray, scenario);
+        QTcpServer tcp;
+        QUdpSocket udp;
+        // Reserve a numeric endpoint with the same port for both protocols.
+        for(int attempt = 0; attempt < 8; ++attempt) {
+            QVERIFY(tcp.listen(QHostAddress::LocalHost, 0));
+            if(udp.bind(QHostAddress(QHostAddress::LocalHost), tcp.serverPort()))
+                break;
+            tcp.close();
+        }
+        QVERIFY(tcp.isListening());
+        QJDns dns;
+        QVERIFY(dns.init(QJDns::Unicast, QHostAddress::LocalHost));
+        QJDns::NameServer ns;
+        ns.address = QHostAddress::LocalHost;
+        ns.port = tcp.serverPort();
+        QVERIFY(dns.setNameServers({ns}));
+
+        int replies = 0, failures = 0, lastId = -1;
+        bool valid = false;
+        connect(&dns, &QJDns::resultsReady, &dns, [&](int id, const QJDns::Response &r) {
+            ++replies;
+            lastId = id;
+            valid = containsExpectedSrv(r);
+        });
+        connect(&dns, &QJDns::error, &dns, [&](int id, QJDns::Error) {
+            ++failures;
+            lastId = id;
+        });
+        const QByteArray name("_xmpp-client._tcp.example.com.");
+        const int id = dns.queryStart(name, QJDns::Srv);
+        QVERIFY(id > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(udp.hasPendingDatagrams(), 3000);
+        QByteArray request(int(udp.pendingDatagramSize()), char(0));
+        QHostAddress sender;
+        quint16 port = 0;
+        QVERIFY(udp.readDatagram(request.data(), request.size(), &sender, &port) == request.size());
+        QVERIFY(request.size() >= 12);
+        QByteArray truncated = request;
+        truncated[2] = char(0x83); // response, TC, RD
+        truncated[3] = char(0x80);
+        if(scenario == "ignore")
+            truncated[0] = char(quint8(truncated.at(0)) ^ 1);
+        QVERIFY(udp.writeDatagram(truncated, sender, port) == truncated.size());
+        if(scenario == "ignore") {
+            const auto answer = srvAnswer(request);
+            QVERIFY(udp.writeDatagram(answer, sender, port) == answer.size());
+            QTRY_COMPARE_WITH_TIMEOUT(replies, 1, 3000);
+            QVERIFY(valid && !tcp.hasPendingConnections());
+            QCOMPARE(failures, 0);
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(tcp.hasPendingConnections() || replies || failures, 3000);
+        QCOMPARE(replies + failures, 0);
+        auto *socket = tcp.nextPendingConnection();
+        QVERIFY(socket);
+        QCOMPARE(socket->peerAddress(), sender);
+        QTRY_VERIFY_WITH_TIMEOUT(socket->bytesAvailable() >= request.size() + 2, 3000);
+        const auto query = socket->readAll();
+        QCOMPARE(int(get16(query, 0)), int(request.size()));
+        QCOMPARE(query.mid(2), request);
+
+        if(scenario == "cancel") {
+            dns.queryCancel(id);
+            QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
+            QCOMPARE(replies + failures, 0);
+        } else if(scenario == "reconfigure") {
+            QVERIFY(dns.setNameServers({}));
+            QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(failures, 1, 3000);
+            QCOMPARE(lastId, id);
+            QCOMPARE(replies, 0);
+        } else if(scenario == "failure") {
+            QCOMPARE(socket->write(QByteArray::fromHex("0001")), qint64(2));
+            QTRY_COMPARE_WITH_TIMEOUT(failures, 1, 3000);
+            QCOMPARE(lastId, id);
+            QCOMPARE(replies, 0);
+        } else {
+            QByteArray answer = srvAnswer(request);
+            // A private-use additional record takes the answer over 16 KiB.
+            answer[11] = 1;
+            answer += QByteArray::fromHex("c00cff0000010000003c");
+            put16(&answer, 17000);
+            answer += QByteArray(17000, char(0));
+            QByteArray framed;
+            put16(&framed, quint16(answer.size()));
+            framed += answer;
+            QCOMPARE(socket->write(framed.left(1)), qint64(1));
+            QTimer::singleShot(10, socket, [socket, framed]() { socket->write(framed.mid(1)); });
+            QTRY_VERIFY_WITH_TIMEOUT(replies || failures, 3000);
+            QVERIFY(valid);
+            QCOMPARE(lastId, id);
+            QCOMPARE(replies, 1);
+            const int cached = dns.queryStart(name, QJDns::Srv);
+            QTRY_COMPARE_WITH_TIMEOUT(replies, 2, 3000);
+            QCOMPARE(lastId, cached);
+            QCOMPARE(failures, 0);
+        }
+        QVERIFY(!udp.hasPendingDatagrams() && !tcp.hasPendingConnections());
+    }
+
+    void externalTruncationStaysOnManagedTransport()
+    {
+        auto *external = new QJDnsExternalTransport;
+        std::unique_ptr<QJDns> dns(QJDns::create(external, nullptr));
+        QVERIFY(dns);
+        int attempts = 0, failed = -1;
+        connect(external, &QJDnsExternalTransport::queryRequested, external,
+                [&](int id, const QByteArray &query) {
+            ++attempts;
+            QByteArray truncated = srvAnswer(query);
+            truncated[2] = char(0x83);
+            external->completeRequest(id, truncated);
+        });
+        connect(dns.get(), &QJDns::error, dns.get(), [&](int id, QJDns::Error) { failed = id; });
+        const int id = dns->queryStart("_xmpp-client._tcp.example.com.", QJDns::Srv);
+        QVERIFY(id > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(failed, id, 3000);
+        QCOMPARE(attempts, 1);
+        QVERIFY(dns->findChildren<QTcpSocket *>().isEmpty());
     }
 
     void nativeQueryTransportRejectsNameserverListAndMulticast()
@@ -585,6 +838,279 @@ private slots:
         QVERIFY(dns.queryStart("forged.example.com.", QJDns::Srv) >= 0);
         QTRY_VERIFY_WITH_TIMEOUT(failed, 5000);
     }
+
+    void tlsCertificateNames()
+    {
+        const QStringList names = { "one.invalid", "*.test.invalid" };
+        QVERIFY(QJDnsTlsDriver::matchesDnsName("ONE.invalid.", names));
+        QVERIFY(QJDnsTlsDriver::matchesDnsName("two.test.invalid", names));
+        QVERIFY(!QJDnsTlsDriver::matchesDnsName("test.invalid", names));
+        QVERIFY(!QJDnsTlsDriver::matchesDnsName("two.three.test.invalid", names));
+        QVERIFY(!QJDnsTlsDriver::matchesDnsName("127.0.0.1", { "127.0.0.1" }));
+    }
+
+    void tlsDriverInjection()
+    {
+        std::unique_ptr<QJDns> url(QJDns::create(QUrl("tls://resolver.invalid")));
+        QVERIFY(url);
+        const QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, "localhost", 1080);
+        FakeTls *driver = nullptr;
+        auto *transport = new QJDnsTlsTransport("192.0.2.1", 8853, proxy, "resolver.invalid",
+            [&](QObject *parent) { return driver = new FakeTls(parent); });
+        std::unique_ptr<QJDns> dns(QJDns::create(transport));
+        QVERIFY(dns);
+        bool success = false;
+        connect(dns.get(), &QJDns::resultsReady, this, [&](int, const QJDns::Response &reply) {
+            success = containsExpectedSrv(reply);
+        });
+        QVERIFY(dns->queryStart("_xmpp-client._tcp.example.com.", QJDns::Srv) > 0);
+        QTRY_VERIFY(driver);
+        QCOMPARE(driver->server, QString("192.0.2.1"));
+        QCOMPARE(driver->port, quint16(8853));
+        QCOMPARE(driver->name, QString("resolver.invalid"));
+        QVERIFY(driver->proxy == proxy);
+        QCOMPARE(driver->writes, 0);
+        emit driver->authenticated();
+        emit driver->authenticated();
+        QCOMPARE(driver->writes, 1);
+        QVERIFY(driver->query.size() > 14);
+        QCOMPARE(int(get16(driver->query, 0)), int(driver->query.size() - 2));
+        auto answer = srvAnswer(driver->query.mid(2));
+        answer[11] = 1;
+        answer += QByteArray::fromHex("c00cff0000010000003c");
+        put16(&answer, 17000);
+        answer += QByteArray(17000, char(0));
+        QByteArray frame;
+        put16(&frame, quint16(answer.size()));
+        frame += answer;
+        emit driver->plaintext(frame.left(1));
+        emit driver->plaintext(frame.mid(1, 5));
+        emit driver->plaintext(frame.mid(6));
+        QVERIFY(driver->stopped);
+        QTRY_VERIFY(success);
+    }
+
+    void tlsReuseBeforeDispatch()
+    {
+        for(int initialSize : { 11, 12 }) {
+            int calls = 0;
+            int failures = 0;
+            QPointer<FakeTls> driver;
+            QJDnsTlsTransport transport("resolver.invalid", 853, QNetworkProxy(QNetworkProxy::NoProxy), {},
+                [&](QObject *parent) {
+                    ++calls;
+                    return (driver = new FakeTls(parent)).data();
+                });
+            connect(&transport, &QJDnsQueryTransport::failed, this, [&]() { ++failures; });
+            transport.startRequest(1, QByteArray(initialSize, 'a'));
+            transport.cancelRequest(1);
+            transport.startRequest(1, QByteArray(12, 'b'));
+            QCoreApplication::processEvents();
+            QCOMPARE(failures, 0);
+            QCOMPARE(calls, 1);
+            QVERIFY(driver);
+            emit driver->authenticated();
+            QCOMPARE(driver->query.mid(2), QByteArray(12, 'b'));
+            transport.cancelRequest(1);
+            QVERIFY(driver->stopped);
+        }
+    }
+
+    void tlsCancelDuringFactory()
+    {
+        QPointer<FakeTls> driver;
+        std::unique_ptr<QJDnsTlsTransport> transport;
+        transport.reset(new QJDnsTlsTransport("resolver.invalid", 853, QNetworkProxy(QNetworkProxy::NoProxy), {},
+            [&](QObject *parent) {
+                driver = new FakeTls(parent);
+                transport->cancelRequest(1);
+                return driver.data();
+            }));
+        transport->startRequest(1, QByteArray(12, 0));
+        QCoreApplication::processEvents();
+        QVERIFY(driver);
+        QVERIFY(driver->server.isEmpty());
+        QTRY_VERIFY(!driver);
+    }
+
+    void tlsDestructionDuringAbort()
+    {
+        for(bool timeout : { false, true }) {
+            QPointer<FakeTls> driver;
+            QPointer<QJDnsTlsTransport> transport;
+            transport = new QJDnsTlsTransport("resolver.invalid", 853, QNetworkProxy(QNetworkProxy::NoProxy), {},
+                [&](QObject *parent) {
+                    driver = new FakeTls(parent);
+                    driver->onAbort = [&]() { delete transport.data(); };
+                    return driver.data();
+                });
+            transport->setTimeout(200);
+            transport->startRequest(1, QByteArray(12, 0));
+            QTRY_VERIFY(driver);
+            if(!timeout)
+                emit driver->failed("connection closed");
+            QTRY_VERIFY(!transport);
+            QVERIFY(!driver);
+        }
+    }
+
+    void tlsHandshakeFailures()
+    {
+        QPointer<FakeTls> driver;
+        int failures = 0;
+        bool timeout = false;
+        QJDnsTlsTransport transport("resolver.invalid", 853, QNetworkProxy(QNetworkProxy::NoProxy), {},
+            [&](QObject *parent) { return (driver = new FakeTls(parent)).data(); });
+        connect(&transport, &QJDnsQueryTransport::failed, this,
+                [&](int, const QString &, QJDnsQueryTransport::Failure kind) {
+            ++failures;
+            timeout = kind == QJDnsQueryTransport::Timeout;
+        });
+        const QByteArray query(12, 0);
+        for(int i = 0; i < 3; ++i) {
+            transport.startRequest(1, query);
+            QTRY_VERIFY(driver);
+            QCOMPARE(driver->name, QString("resolver.invalid"));
+            if(i == 0)
+                emit driver->failed("certificate rejected");
+            else if(i == 1)
+                emit driver->plaintext("too early");
+            else
+                transport.cancelRequest(1);
+            QVERIFY(driver->stopped);
+            emit driver->authenticated();
+            QCOMPARE(driver->writes, 0);
+            QTRY_VERIFY(!driver);
+        }
+        QCOMPARE(failures, 2);
+        transport.setTimeout(100);
+        transport.startRequest(1, query);
+        QTRY_VERIFY(timeout);
+        QTRY_VERIFY(!driver);
+        QCOMPARE(failures, 3);
+    }
+
+#ifndef QT_NO_SSL
+    void tlsLoopback()
+    {
+        if(!QSslSocket::supportsSsl() || QStandardPaths::findExecutable("openssl").isEmpty())
+        {
+            if(qEnvironmentVariableIsSet("JDNS_REQUIRE_TLS_TEST"))
+                QFAIL("CI requires a Qt TLS backend and the openssl command");
+            QSKIP("Requires a Qt TLS backend and the openssl command");
+        }
+#ifdef JDNS_TEST_QCA_DRIVER
+        QCA::Initializer init;
+        QVERIFY(QCA::isSupported("tls"));
+#endif
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto certPath = dir.filePath("cert.pem");
+        const auto keyPath = dir.filePath("key.pem");
+        // An explicit config also works with LibreSSL and avoids host defaults.
+        QFile configFile(dir.filePath("openssl.cnf"));
+        QVERIFY(configFile.open(QIODevice::WriteOnly));
+        configFile.write("[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=wrong.invalid\n"
+                         "[root]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+                         "[server]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:resolver.invalid\n"
+                         "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n");
+        configFile.close();
+        const auto caPath = dir.filePath("ca.pem");
+        const auto caKey = dir.filePath("ca.key");
+        const auto csr = dir.filePath("server.csr");
+        auto run = [](const QStringList &args) {
+            QProcess openssl;
+            openssl.start("openssl", args);
+            if(openssl.waitForFinished() && openssl.exitStatus() == QProcess::NormalExit && !openssl.exitCode())
+                return true;
+            qWarning() << openssl.readAllStandardError();
+            return false;
+        };
+        QVERIFY(run({"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-sha256",
+                     "-config", configFile.fileName(), "-subj", "/CN=JDNS Test Root", "-extensions", "root",
+                     "-keyout", caKey, "-out", caPath}));
+        QVERIFY(run({"req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", configFile.fileName(),
+                     "-keyout", keyPath, "-out", csr}));
+        QVERIFY(run({"x509", "-req", "-in", csr, "-CA", caPath, "-CAkey", caKey, "-set_serial", "2",
+                     "-sha256", "-days", "1", "-extfile", configFile.fileName(), "-extensions", "server",
+                     "-out", certPath}));
+        const auto roots = QSslCertificate::fromPath(caPath);
+        QVERIFY(!roots.isEmpty());
+        const auto certs = QSslCertificate::fromPath(certPath);
+        QVERIFY(!certs.isEmpty());
+        QFile keyFile(keyPath);
+        QVERIFY(keyFile.open(QIODevice::ReadOnly));
+        const QSslKey key(&keyFile, QSsl::Rsa);
+        QVERIFY(!key.isNull());
+
+        struct Restore {
+            QSslConfiguration original = QSslConfiguration::defaultConfiguration();
+            ~Restore() { QSslConfiguration::setDefaultConfiguration(original); }
+        } restore;
+        for(int i = 0; i < 4; ++i) {
+            auto config = restore.original;
+            if(i > 0)
+                config.setCaCertificates(roots);
+            QSslConfiguration::setDefaultConfiguration(config);
+            TestTlsServer server;
+            server.cert = certs.first();
+            server.key = key;
+            QVERIFY(server.listen(QHostAddress::LocalHost));
+            QJDnsPush::DriverFactory factory;
+#ifdef JDNS_TEST_QCA_DRIVER
+            factory = [&](QObject *parent) {
+                QCA::CertificateCollection trust;
+                if(i > 0)
+                    trust.addCertificate(QCA::Certificate::fromDER(roots.first().toDer()));
+                return new QcaTlsDriver(parent, trust);
+            };
+#endif
+            if(i == 3) {
+                QJDnsPush push("127.0.0.1", server.serverPort(), QNetworkProxy(QNetworkProxy::NoProxy),
+                               "resolver.invalid", factory);
+                QList<QJDnsPush::Operation> operations;
+                connect(&push, &QJDnsPush::updated, this, [&](int, const QJDnsPush::Changes &batch) {
+                    for(const auto &change : batch)
+                        operations.append(change.operation);
+                });
+                int id = push.subscribe("one.test.", QJDns::A);
+                QVERIFY(id > 0);
+                QTRY_COMPARE_WITH_TIMEOUT(operations.size(), 2, 5000);
+                QCOMPARE(operations.at(0), QJDnsPush::Add);
+                QCOMPARE(operations.at(1), QJDnsPush::Remove);
+                QCOMPARE(server.subscriptions, 1);
+                push.unsubscribe(id);
+                QTRY_VERIFY_WITH_TIMEOUT(server.disconnected, 4000);
+                continue;
+            }
+            auto *transport = new QJDnsTlsTransport("127.0.0.1", server.serverPort(),
+                QNetworkProxy(QNetworkProxy::NoProxy), i == 1 ? "wrong.invalid" : "resolver.invalid", factory);
+            QString diagnostic;
+            bool networkError = false;
+            connect(transport, &QJDnsQueryTransport::failed, this,
+                    [&](int, const QString &error, QJDnsQueryTransport::Failure kind) {
+                diagnostic = error;
+                networkError = kind == QJDnsQueryTransport::NetworkError;
+            });
+            transport->setTimeout(5000);
+            std::unique_ptr<QJDns> dns(QJDns::create(transport));
+            QVERIFY(dns);
+            bool success = false, failure = false;
+            connect(dns.get(), &QJDns::resultsReady, this, [&](int, const QJDns::Response &reply) {
+                success = containsExpectedSrv(reply);
+            });
+            connect(dns.get(), &QJDns::error, this, [&](int, QJDns::Error) { failure = true; });
+            QVERIFY(dns->queryStart("_xmpp-client._tcp.example.com.", QJDns::Srv) > 0);
+            QTRY_VERIFY_WITH_TIMEOUT(success || failure, 6000);
+            QVERIFY2(success == (i == 2), qPrintable(QString("Case %1, client %2, server %3")
+                                                     .arg(i).arg(diagnostic, server.error)));
+            QCOMPARE(failure, i != 2);
+            QCOMPARE(networkError, i != 2);
+            QTRY_VERIFY_WITH_TIMEOUT(server.disconnected, 2000);
+            QCOMPARE(server.received.isEmpty(), i != 2);
+        }
+    }
+#endif
 
     void tcpFramingAndSrvParsing()
     {
@@ -907,6 +1433,70 @@ private slots:
         QVERIFY(dns.queryStart("_xmpp-client._tcp.example.com.", QJDns::Srv) > 0);
         QTRY_VERIFY_WITH_TIMEOUT(success, 5000);
         QCOMPARE(calls, 1);
+    }
+
+    void supplementarySectionsStayWithTheWireResponse()
+    {
+        auto *external = new QJDnsExternalTransport;
+        std::unique_ptr<QJDns> dns(QJDns::create(external, nullptr));
+        QVERIFY(dns);
+        int sends = 0;
+        connect(external, &QJDnsExternalTransport::queryRequested, dns.get(),
+                [&](int id, const QByteArray &query) {
+            if(++sends != 1) {
+                external->failRequest(id, QStringLiteral("Independent lookup"));
+                return;
+            }
+            QByteArray reply = srvAnswer(query);
+            reply[9] = 1;  // one authority NS
+            reply[11] = 1; // one additional A for the SRV target
+            reply += encodeName("example.com");
+            reply += QByteArray::fromHex("000200010000003c");
+            const QByteArray ns = encodeName("ns.example.com");
+            put16(&reply, quint16(ns.size()));
+            reply += ns;
+            reply += encodeName("chat.example.com");
+            reply += QByteArray::fromHex("000100010000003c0004c0000201");
+            external->completeRequest(id, reply);
+        });
+
+        QList<QJDns::Response> replies;
+        connect(dns.get(), &QJDns::resultsReady, dns.get(),
+                [&](int, const QJDns::Response &r) { replies += r; });
+        const QByteArray service("_xmpp-client._tcp.example.com.");
+        auto *request = dns->query(service, QJDns::Srv);
+        QSignalSpy ready(request, &QJDnsSharedRequest::resultsReady);
+        QTRY_COMPARE(ready.count(), 1);
+        QVERIFY(request->success());
+        QCOMPARE(request->results().size(), 1);
+        QCOMPARE(request->results().first().type, int(QJDns::Srv));
+        QCOMPARE(replies.size(), 1);
+        const auto response = replies.first();
+        QCOMPARE(response.answerRecords.size(), 1);
+        QVERIFY(containsExpectedSrv(response));
+        QCOMPARE(response.authorityRecords.size(), 1);
+        QCOMPARE(response.authorityRecords.first().type, int(QJDns::Ns));
+        QCOMPARE(response.authorityRecords.first().name, QByteArray("ns.example.com."));
+        QCOMPARE(response.additionalRecords.size(), 1);
+        QCOMPARE(response.additionalRecords.first().owner, QByteArray("chat.example.com."));
+        QCOMPARE(response.additionalRecords.first().address, QHostAddress("192.0.2.1"));
+
+        QVERIFY(dns->queryStart(service, QJDns::Srv) >= 0);
+        QTRY_COMPARE(replies.size(), 2);
+        QCOMPARE(sends, 1);
+        QVERIFY(containsExpectedSrv(replies.last()));
+        QVERIFY(replies.last().authorityRecords.isEmpty());
+        QVERIFY(replies.last().additionalRecords.isEmpty());
+
+        // Neither supplementary section can supply an independent answer.
+        auto *address = dns->query("chat.example.com.", QJDns::A);
+        auto *authority = dns->query("example.com.", QJDns::Ns);
+        QSignalSpy addressDone(address, &QJDnsSharedRequest::resultsReady);
+        QSignalSpy authorityDone(authority, &QJDnsSharedRequest::resultsReady);
+        QTRY_COMPARE(addressDone.count(), 1);
+        QTRY_COMPARE(authorityDone.count(), 1);
+        QCOMPARE(sends, 3);
+        QVERIFY(!address->success() && !authority->success());
     }
 
     void externalConcurrentQueriesCompleteOutOfOrder()

@@ -11,7 +11,13 @@ revision=$3
 output=$(realpath -m "$4")
 root=$(git rev-parse --show-toplevel)
 packaging=$(cd "$(dirname "$0")" && pwd)
-version=$(git -C "$root" describe --exact-match --tags --match 'v[0-9]*' "$ref")
+# PPA dispatch passes the published tag and verifies its commit separately.
+if [[ "$ref" =~ ^v3[.][0-9]+[.][0-9]+$ ]]; then
+    ref="refs/tags/$ref"
+    version=${ref#refs/tags/}
+else
+    version=$(git -C "$root" describe --exact-match --tags --match 'v[0-9]*' "$ref")
+fi
 version=${version#v}
 [[ "$version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
 [[ "$distribution" =~ ^[a-z][a-z0-9-]*$ ]]
@@ -24,6 +30,9 @@ git -C "$root" archive --format=tar --prefix="libjdns-$version/" "$ref" -- . ':!
 tar -xzf "$work/$archive" -C "$work"
 cd "$work/libjdns-$version"
 cp -a "$packaging" debian
+# Keep the orig tarball pristine. Use the verified tag even when the
+# exporting Git does not support describe substitutions.
+printf '%s\n' "$version" > debian/upstream-version
 cat > debian/changelog <<EOF
 libjdns ($version-$revision) $distribution; urgency=medium
 

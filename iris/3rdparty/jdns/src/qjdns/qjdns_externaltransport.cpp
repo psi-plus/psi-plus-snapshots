@@ -7,6 +7,7 @@
 
 #include <QHash>
 #include <QThread>
+#include <QPointer>
 #include <QTimer>
 
 struct QJDnsExternalTransport::Private
@@ -63,27 +64,30 @@ void QJDnsExternalTransport::startRequest(int id, const QByteArray &dnsPacket)
     r->timer->setSingleShot(true);
     d->pending.insert(id, r);
 
-    // Even a rejected packet is tracked until its deferred error is delivered:
-    // cancelRequest() must be able to suppress that error before dispatch.
-    if(dnsPacket.size() < 12 || dnsPacket.size() > QJDnsWire::MaxMessageSize)
-    {
-        QTimer::singleShot(0, this, [this, id]() {
-            failRequest(id, QStringLiteral("Invalid DNS query length"), NetworkError);
-        });
-        return;
-    }
-    connect(r->timer, &QTimer::timeout, this, [this, id]() {
-        if(!d->pending.contains(id))
-            return;
-        forget(id, true);
-        emit failed(id, QStringLiteral("External DNS request timed out"), Timeout);
-    });
-    r->timer->start(d->timeoutMs);
-    // C resolver callbacks may occur inside jdns_step(): never reenter it.
-    QTimer::singleShot(0, this, [this, id]() {
+    // A cancelled ID may be reused before a deferred dispatch runs. The
+    // timer is unique to this operation and also owns the queued callback.
+    auto *timer = r->timer;
+    connect(timer, &QTimer::timeout, this, [this, id, timer]() {
         auto *request = d->pending.value(id);
-        if(request)
+        if(!request || request->timer != timer)
+            return;
+        QPointer<QJDnsExternalTransport> guard(this);
+        forget(id, true);
+        if(guard)
+            emit failed(id, QStringLiteral("External DNS request timed out"), Timeout);
+    });
+    const bool valid = dnsPacket.size() >= 12 && dnsPacket.size() <= QJDnsWire::MaxMessageSize;
+    if(valid)
+        timer->start(d->timeoutMs);
+    // C resolver callbacks may occur inside jdns_step(): never reenter it.
+    QTimer::singleShot(0, timer, [this, id, timer, valid]() {
+        auto *request = d->pending.value(id);
+        if(request && request->timer == timer)
         {
+            if(!valid) {
+                failRequest(id, QStringLiteral("Invalid DNS query length"), NetworkError);
+                return;
+            }
             request->dispatched = true;
             // A receiver may synchronously complete/cancel the request and
             // delete its storage before later receivers inspect the packet.

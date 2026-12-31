@@ -26,11 +26,12 @@
 #define JDNS_MDNSD_H
 
 #include "jdns_p.h"
+#include <stdint.h>
 
 struct mytimeval
 {
-    unsigned long int tv_sec;   /* seconds */
-    unsigned long int tv_usec;  /* microseconds */
+    uint64_t tv_sec;   /* seconds */
+    uint64_t tv_usec;  /* microseconds */
 };
 
 typedef struct mdnsd_struct *mdnsd; // main daemon data
@@ -42,6 +43,7 @@ typedef struct mdnsda_struct
     unsigned short int type;
     unsigned long int ttl;
     unsigned long int real_ttl;
+    uint64_t retired_at; // cache revision of a pending withdrawal, zero while active
     unsigned short int rdlen;
     unsigned char *rdata;
     unsigned long int ip; // A
@@ -53,7 +55,7 @@ typedef struct mdnsda_struct
 // Global functions
 //
 // create a new mdns daemon for the given class of names (usually 1) and maximum frame size
-mdnsd mdnsd_new(int qclass, int frame, int port, int (*time_now)(mdnsd d, void *arg), int (*rand_int)(mdnsd d, void *arg), void *arg);
+mdnsd mdnsd_new(int qclass, int frame, int port, uint64_t (*time_now)(mdnsd d, void *arg), int (*rand_int)(mdnsd d, void *arg), void *arg);
 //
 // gracefully shutdown the daemon, use mdnsd_out() to get the last packets
 void mdnsd_shutdown(mdnsd d);
@@ -76,12 +78,19 @@ void mdnsd_in(mdnsd d, const jdns_packet_t *m, const jdns_response_t *resp, cons
 int mdnsd_out(mdnsd d, jdns_packet_t **m, jdns_address_t **addr, unsigned short int *port);
 //
 // returns the max wait-time until mdnsd_out() needs to be called again
-struct mytimeval *mdnsd_sleep(mdnsd d);
+struct mytimeval *mdnsd_sleep(mdnsd d, int writable);
+// Complete each packet returned by mdnsd_out before invoking it again.
+enum { MDNSD_WRITE_ERROR, MDNSD_WRITE_BLOCKED, MDNSD_WRITE_SENT };
+void mdnsd_out_result(mdnsd d, const jdns_packet_t *packet, int unicast, int result);
 //
 ////////////
 
 ///////////
 // Q/A functions
+//
+// expire stale records before adding a client to an existing subscription
+void mdnsd_expire(mdnsd d);
+uint64_t mdnsd_cache_revision(mdnsd d);
 //
 // register a new query
 //   answer(record, arg) is called whenever one is found/changes/expires (immediate or anytime after, mdnsda valid until ->ttl==0)
@@ -97,6 +106,9 @@ mdnsda mdnsd_list(mdnsd d, char *host, int type, mdnsda last);
 ///////////
 // Publishing functions
 //
+// Internal result while checking an established record again (RFC 6762 §9).
+#define MDNSD_REPROBING 2
+
 // create a new unique record (try mdnsda_list first to make sure it's not used)
 //   conflict(arg) called at any point when one is detected and unable to recover
 //   after the first data is set_*(), any future changes effectively expire the old one and attempt to create a new unique record

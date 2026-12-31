@@ -37,12 +37,14 @@
 //   3) call jdns_packet_export() to populate the raw data of the packet
 //
 // reading packets:
-//   1) call jdns_packet_new()
-//   2) call jdns_packet_import() with the raw data
-//   3) the jdns_packet_t structure is now populated
+//   1) pass an output pointer to jdns_packet_import_complete()
+//   2) on success, release the returned packet with jdns_packet_delete()
+// Use jdns_packet_import() only for partial inspection. Check fully_parsed
+// before using the declared section counts. Typed RDATA is decoded separately.
 //
 // IMPORTANT: all names must be valid. that is, ending in a dot character
 
+jdns_string_t *jdns_packet_query_name(const unsigned char *name);
 int jdns_packet_name_isvalid(const unsigned char *name, size_t size); // 0 if not valid
 
 typedef struct jdns_packet_question
@@ -77,6 +79,8 @@ jdns_packet_resource_t *jdns_packet_resource_copy(const jdns_packet_resource_t *
 void jdns_packet_resource_delete(jdns_packet_resource_t *a);
 void jdns_packet_resource_add_bytes(jdns_packet_resource_t *a, const unsigned char *data, int size);
 void jdns_packet_resource_add_name(jdns_packet_resource_t *a, const jdns_string_t *name);
+// Uncompressed wire RDATA for mDNS tiebreaking. Pass NULL for an outgoing record.
+jdns_string_t *jdns_packet_resource_data(const jdns_packet_resource_t *r, const jdns_packet_t *packet);
 int jdns_packet_resource_read_name(const jdns_packet_resource_t *a, const jdns_packet_t *p, int *at, jdns_string_t **name);
 
 struct jdns_packet
@@ -107,12 +111,16 @@ struct jdns_packet
 
     int raw_size;
     unsigned char *raw_data;
+    unsigned char *push_labels; /* Borrowed per-message map, PUSH decoding only. */
 };
 
+int jdns_packet_encode_name(const jdns_string_t *name, unsigned char *out);
+int jdns_packet_push_owner(const jdns_packet_t *packet, int *at, jdns_string_t **name);
 jdns_packet_t *jdns_packet_new(void);
 jdns_packet_t *jdns_packet_copy(const jdns_packet_t *a);
 void jdns_packet_delete(jdns_packet_t *a);
 int jdns_packet_import(jdns_packet_t **a, const unsigned char *data, int size); // 0 on fail
+int jdns_packet_import_complete(jdns_packet_t **a, const unsigned char *data, int size);
 int jdns_packet_export(jdns_packet_t *a, int maxsize); // 0 on fail
 
 #endif

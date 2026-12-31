@@ -235,7 +235,7 @@ static jdns_string_t *string_tolower(const jdns_string_t *in)
     int n;
     jdns_string_t *out = jdns_string_copy(in);
     for(n = 0; n < out->size; ++n)
-        out->data[n] = tolower(out->data[n]);
+        out->data[n] = jdns_ascii_lower(out->data[n]);
     return out;
 }
 
@@ -361,7 +361,7 @@ static int dnsparams_have_domain(const jdns_dnsparams_t *a, const jdns_string_t 
     for(n = 0; n < a->domains->count; ++n)
     {
         jdns_string_t *str = a->domains->item[n];
-        if(strcmp((const char *)str->data, (const char *)domain->data) == 0)
+        if(jdns_domain_cmp(str->data, domain->data))
             return 1;
     }
     return 0;

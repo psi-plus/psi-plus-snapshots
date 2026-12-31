@@ -6,6 +6,6 @@ includedir=@INCLUDE_INSTALL_DIR_FULL@/jdns
 Name: qjdns
 Description: Qt bindings for JDNS
 Version: @JDNS_LIB_MAJOR_VERSION@.@JDNS_LIB_MINOR_VERSION@.@JDNS_LIB_PATCH_VERSION@
-Requires: jdns @QJDns_QT_PC_VERSION@
+Requires: jdns >= @JDNS_LIB_VERSION_STRING@, @QJDns_QT_PC_VERSION@
 Libs: -L${libdir} -l$<TARGET_FILE_BASE_NAME:qjdns>
 Cflags: -I${includedir}

@@ -1,0 +1,12 @@
+# Standalone consumer test. Neither the example nor QCA is built by JDNS.
+cmake_minimum_required(VERSION 3.19)
+project(dot_qca_example LANGUAGES CXX)
+set(QT_DEFAULT_MAJOR_VERSION 5)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Network Test)
+find_package(QJDns CONFIG REQUIRED)
+find_package(Qca3-qt5 CONFIG REQUIRED)
+add_executable(dot-qca-test ../tests/transports.cpp)
+set_target_properties(dot-qca-test PROPERTIES AUTOMOC ON)
+target_compile_definitions(dot-qca-test PRIVATE JDNS_TEST_QCA_DRIVER)
+target_include_directories(dot-qca-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(dot-qca-test PRIVATE QJDns::QJDns Qca3::Qca Qt5::Network Qt5::Test)
