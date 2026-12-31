@@ -1455,7 +1455,11 @@ bool JT_ServInfo::take(const QDomElement &e)
         iq.appendChild(query);
         query.appendChild(textTag(doc(), "name", client()->clientName()));
         query.appendChild(textTag(doc(), "version", client()->clientVersion()));
-        query.appendChild(textTag(doc(), "os", client()->OSName() + ' ' + client()->OSVersion()));
+        // XEP-0092 requires version, but os is optional.
+        QStringList os { client()->OSName().trimmed(), client()->OSVersion().trimmed() };
+        os.removeAll(QString());
+        if (!os.isEmpty())
+            query.appendChild(textTag(doc(), "os", os.join(QLatin1Char(' '))));
         send(iq);
         return true;
     } else if (ns == "http://jabber.org/protocol/disco#info") {

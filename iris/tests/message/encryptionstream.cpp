@@ -5,6 +5,7 @@
 #include <iris/xmpp_caps.h>
 #include <iris/xmpp_encryption.h>
 #include <iris/xmpp_message.h>
+#include <iris/xmpp_xmlcommon.h>
 
 #include <QCoreApplication>
 #include <QDataStream>
@@ -487,6 +488,40 @@ static void exerciseOutgoingStreamChange()
     QObject::disconnect(hook);
 }
 
+static void exerciseVersionReplies()
+{
+    TestConnector connector;
+    TestStream stream(&connector);
+    Client client;
+    client.connectToStream(&stream, Jid(QStringLiteral("bob@example.test/device")));
+    client.setClientName(QStringLiteral("Psi+"));
+    client.setClientVersion({});
+
+    const auto verify = [&](const QString &name, const QString &version, const QString &expected) {
+        client.setOSName(name);
+        client.setOSVersion(version);
+        QDomDocument request;
+        check(XMLHelper::parseDocument(request, QStringLiteral(
+                  "<iq xmlns='jabber:client' type='get' from='alice@example.test/mobile' id='version'>"
+                  "<query xmlns='jabber:iq:version'/></iq>")), "Invalid version request");
+        stream.iqs.clear();
+        stream.inject(request.documentElement());
+        check(stream.iqs.size() == 1, "Missing version reply");
+        QDomDocument reply;
+        check(XMLHelper::parseDocument(reply, stream.iqs.first()), "Invalid version reply");
+        const auto query = reply.documentElement().firstChildElement(QStringLiteral("query"));
+        const auto software = query.firstChildElement(QStringLiteral("version"));
+        const auto os = query.firstChildElement(QStringLiteral("os"));
+        check(!software.isNull() && software.text().isEmpty(), "Missing or nonempty version");
+        check(os.isNull() == expected.isEmpty() && os.text() == expected, "Unexpected OS disclosure or spacing");
+    };
+    verify({}, {}, {});
+    verify(QStringLiteral(" "), QStringLiteral("  "), {});
+    verify(QStringLiteral("Linux"), {}, QStringLiteral("Linux"));
+    verify({}, QStringLiteral("6"), QStringLiteral("6"));
+    verify(QStringLiteral("Windows "), QStringLiteral(" 11"), QStringLiteral("Windows 11"));
+}
+
 static void exerciseCapsAnnouncements()
 {
     TestConnector connector;
@@ -659,6 +694,7 @@ int main(int argc, char **argv)
     QCoreApplication  app(argc, argv);
     QCA::Initializer qca;
     exerciseXmppSni();
+    exerciseVersionReplies();
     exerciseCapsAnnouncements();
     exerciseOutgoingStreamChange();
     EncryptionManager manager;
