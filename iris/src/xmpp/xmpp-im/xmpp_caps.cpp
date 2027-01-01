@@ -508,7 +508,7 @@ QString CapsManager::clientName(const Jid &jid) const
                 startPos = 7;
             else if (node.startsWith(QStringLiteral("https://")))
                 startPos = 8;
-            if (node.startsWith(QStringLiteral("www.")))
+            if (QStringView { node }.mid(startPos).startsWith(QStringLiteral("www.")))
                 startPos += 4;
             if (node.endsWith(QStringLiteral("/caps"))) {
                 ds = 5;

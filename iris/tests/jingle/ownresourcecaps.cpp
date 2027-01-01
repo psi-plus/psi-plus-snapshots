@@ -365,7 +365,7 @@ int main(int argc, char **argv)
     XMPP::Features unknownFeatures;
     unknownFeatures.addFeature(QStringLiteral("urn:iris:test:unseen-muc"));
     unknownItem.setFeatures(unknownFeatures);
-    const XMPP::CapsSpec unknown(QStringLiteral("https://iris.test/unseen-muc"), QCryptographicHash::Sha256,
+    const XMPP::CapsSpec unknown(QStringLiteral("https://www.psi-im.org/helloworld/caps"), QCryptographicHash::Sha256,
                                 unknownItem.capsHash(QCryptographicHash::Sha256));
     const XMPP::Jid unseen(QStringLiteral("room@conference.example.test/unseen"));
     QDomDocument doc;
@@ -379,6 +379,8 @@ int main(int argc, char **argv)
     XMPP::JT_PushPresence push(client.rootTask());
     check(push.take(presence), "MUC presence was not handled");
     check(caps->capsSpec(unseen) == unknown, "Unknown MUC caps were not recorded");
+    check(caps->clientName(unseen) == QStringLiteral("psi-im.org/helloworld"),
+          "Client name fallback did not strip the scheme, www prefix and trailing /caps");
     check(!caps->features(unseen).test(QStringLiteral("urn:iris:test:unseen-muc")),
           "Unknown MUC caps unexpectedly resolved");
     int notified = 0;
