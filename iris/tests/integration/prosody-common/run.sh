@@ -3,7 +3,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-mode=${1:?Expected stanza, omemo2 or legacy}
+mode=${1:?Expected stanza, omemo2, legacy or pqomemo}
 bin=$(realpath "${2:?Expected built client executable}")
 jingle_bin=${3:-}
 if [[ -n "$jingle_bin" ]]; then
@@ -34,7 +34,7 @@ case "$mode" in
     export PROSODY_PLUGIN_PATH="$root/jinglepub-prosody"
     cfg="$root/jinglepub-prosody/prosody.cfg.lua"
     ;;
-  omemo2|legacy)
+  omemo2|legacy|pqomemo)
     cfg="$root/omemo-prosody/prosody.cfg.lua"
     ;;
   *) echo "Unknown test mode: $mode" >&2; exit 2 ;;

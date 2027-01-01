@@ -139,3 +139,11 @@ target_link_libraries(message_rostergroups_test PRIVATE iris Qt${QT_DEFAULT_MAJO
     Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
 add_test(NAME message_rostergroups COMMAND message_rostergroups_test)
 set_tests_properties(message_rostergroups PROPERTIES TIMEOUT 10)
+
+if(IRIS_ENABLE_PQOMEMO AND IRIS_ENABLE_OMEMO)
+    find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+    add_executable(message_pqomemo_test pqomemo.cpp)
+    target_link_libraries(message_pqomemo_test PRIVATE iris OpenSSL::Crypto Qt${QT_DEFAULT_MAJOR_VERSION}::Core Qt${QT_DEFAULT_MAJOR_VERSION}::Xml)
+    add_test(NAME message_pqomemo COMMAND message_pqomemo_test)
+    set_tests_properties(message_pqomemo PROPERTIES TIMEOUT 60)
+endif()

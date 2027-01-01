@@ -23,6 +23,11 @@ class Selection(unittest.TestCase):
     def test_extdisco_routes_to_jingle(self):
         self.check(["src/xmpp/xmpp-im/xmpp_externalservicediscovery.cpp"], jingle=True)
 
+    def test_pqomemo_routes_to_omemo(self):
+        for path in ("src/xmpp/xmpp-im/xmpp_pqomemo_payload_p.h", "include/iris/xmpp_pqomemo.h",
+                     "tests/message/pqomemo.cpp", "admin/install-pqomemo-debs.sh"):
+            self.check([path], omemo=True)
+
     def test_omemo_routes_to_omemo(self):
         self.check(["src/xmpp/xmpp-im/xmpp_omemo.cpp"], omemo=True)
 

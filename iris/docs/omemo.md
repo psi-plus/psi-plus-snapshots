@@ -334,3 +334,49 @@ settings.
 Iris handles empty OMEMO session-management messages and live
 key-exchange acknowledgements, including the XEP-0384 heartbeat at
 counter 53 or greater on the first message for a ratchet key.
+
+## Experimental PQ-OMEMO (Monocles)
+
+Configure with `-DIRIS_ENABLE_PQOMEMO=ON` and point `CMAKE_PREFIX_PATH` at
+the matching [PQOmemo SDK](https://github.com/psi-im/pqomemo). The SDK is
+AGPL-3.0-only. This option defaults to off. OpenSSL 3 with KMAC-256 and
+AES-256-GCM is required. Rust is only used when building the SDK from source.
+Linux CI installs the released shared library and development package. It verifies
+the tag commit and each package SHA-256 against `dependencies.lock.json`.
+The Debian and Ubuntu builds enable PQ-OMEMO with libpqomemo-dev. The
+shared Iris library carries the runtime dependency on libpqomemo0.
+
+The implementation targets the [Monocles proto-XEP 0.0.16](https://codeberg.org/monocles/monocles_chat/src/branch/master/docs/proto-xep-omemo-pqxdh.md).
+It is an independent, explicitly selected `EncryptionMethod` with method ID
+`urn:monocles:omemo-pq:1`. Classical OMEMO and Legacy keep their existing
+device IDs, identities, PEP nodes and session selection. PQ never retries
+a message on either classical profile.
+
+1. Create one `XMPP::PqOmemoEncryption` per account, with an
+   `EncryptionTrustStorage` and a synchronous atomic snapshot writer.
+   Keep the trust store alive for the lifetime of the method. Protect the
+   snapshot as secret, authenticated local data. Serialize operations on the
+   client thread. Never pass network data to `setup`. Pass an empty byte
+   array only when intentionally creating a new device. A failed write must
+   leave the old snapshot intact. No ciphertext or plaintext is released
+   until the write succeeds.
+2. Register it with `client->encryptionManager()->registerMethod(method)`.
+   Call `publish(client)` at login and regularly for rotation, and again when
+   a receive job reports `details["bundleChanged"]`. Inspect the returned
+   jobs for PEP failures. Refresh the local and peer lists at login and on
+   device-list changes using `refresh(client, owner)`.
+3. Verify the 64-byte hybrid fingerprints out of band. Discovery returns
+   candidate fingerprints in `details["fingerprints"]` by decimal device ID.
+   Treat them as untrusted until verified. Record `Authenticated` or
+   `ManuallyTrusted` under this method ID and bare JID and refresh again.
+   Failed refresh blocks sending to stale device sets.
+4. Request `XmppStanza | FullContent` sessions through the manager. For MAM
+   replay pass the trusted server timestamp as a QDateTime under
+   `options["archiveTimestamp"]` and set the archive replay flag.
+
+The first integration supports direct messages and other devices on the
+same account. It does not implement MUC, automatic healing/heartbeat sends,
+or an end-user trust UI. Tests cover protocol vectors, in-memory PEP and a live
+Prosody exchange with two accounts, three devices and sent and received
+Carbons. Interoperability with an
+external Monocles client still needs validation before production use.

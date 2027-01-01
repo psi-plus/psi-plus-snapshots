@@ -97,6 +97,7 @@ option(IRIS_BUNDLED_QCA "Adds: DTLS, Blake2b (needed with Qt5) and other useful 
        ${IRIS_DEFAULT_BUNDLED_QCA})
 option(IRIS_BUNDLED_USRSCTP "Compile compatible UsrSCTP lib (required for datachannel Jingle transport)"
        ${IRIS_DEFAULT_BUNDLED_USRSCTP})
+option(IRIS_ENABLE_PQOMEMO "Experimental Monocles PQ-OMEMO (requires AGPLv3 PQOmemo and OpenSSL 3)" OFF)
 option(IRIS_ENABLE_OMEMO "Enable XEP-0384 OMEMO support (requires GPLv3 libomemo-c)" ON)
 option(IRIS_BUNDLED_OMEMO_C "Build libomemo-c and protobuf-c when OMEMO is enabled" ON)
 option(IRIS_ENABLE_JDNS "Enable JDNS 3 for remote DNS/SRV and XEP-0174 (required on Android)" ON)
@@ -290,6 +291,9 @@ if(IRIS_ENABLE_INSTALL)
     # Keep the historical flat include facade for source compatibility. Canonical public headers are installed by
     # src/xmpp and src/irisnet into ${IRIS_INSTALL_INCLUDEDIR}/{xmpp-core,xmpp-im,jid,irisnet/...}.
     file(GLOB IRIS_COMPAT_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/include/iris/*.h")
+    if(NOT IRIS_ENABLE_PQOMEMO)
+        list(REMOVE_ITEM IRIS_COMPAT_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/include/iris/xmpp_pqomemo.h")
+    endif()
     list(REMOVE_ITEM IRIS_COMPAT_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/include/iris/xmpp_omemo.h"
          "${CMAKE_CURRENT_SOURCE_DIR}/include/iris/jingle-dtls-omemo.h"
          "${CMAKE_CURRENT_SOURCE_DIR}/include/iris/jingle-jet-omemo.h"

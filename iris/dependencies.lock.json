@@ -4,6 +4,17 @@
     "commit": "14feae5bd5938202d407eca4263409ac5aab5cd3",
     "minimum_version": "3.1.1"
   },
+  "pqomemo": {
+    "tag": "v0.1.0",
+    "commit": "32d2786c18714e4f767cef952b6777c621a936bf",
+    "sha256": {
+      "libpqomemo-dev_0.1.0-1-ubuntu24.04.1_amd64.deb": "a2be2d4a4a76b2f21aa7bf6c24d88d990d3b251a0b6523969f8cae5e7a574f48",
+      "libpqomemo-dev_0.1.0-1-ubuntu26.04.1_amd64.deb": "10db29bf88a98e4b187088dcd7109311fb57697570ad79160641a26e479561b5",
+      "libpqomemo0_0.1.0-1-ubuntu24.04.1_amd64.deb": "4b16465595508f419128c67e22577571de54ce037a0cede862ff3ebff64f012a",
+      "libpqomemo0_0.1.0-1-ubuntu26.04.1_amd64.deb": "31038f679ace26c6e9f77e6aa818d28423d0e3cb6b7f5ec996b312f577965f61",
+      "pqomemo_0.1.0.orig.tar.gz": "b94d1aab55ae78c4a39a2a5d0a586a63498584178979e66c502aece559fa7542"
+    }
+  },
   "qca": {
     "tag": "v3.5.4",
     "commit": "e51b5da90d8bd0869cf5c55579b3edeb5edaedb8",

@@ -8,6 +8,9 @@
 #include <iris/xmpp_mamtask.h>
 #include <iris/xmpp_message.h>
 #include <iris/xmpp_omemo.h>
+#ifdef IRIS_ENABLE_PQOMEMO
+#include <iris/xmpp_pqomemo.h>
+#endif
 #include <iris/xmpp_serverinfomanager.h>
 #include <iris/xmpp_status.h>
 #include <iris/xmpp_tasks.h>
@@ -187,7 +190,7 @@ public:
         delete omemo;
     }
 
-    void connectAndSetUp()
+    void connectAndSetUp(bool classical = true)
     {
         connector_ = new AdvancedConnector;
         connector_->setOptHostPort(QStringLiteral("127.0.0.1"), 5222);
@@ -250,6 +253,8 @@ public:
         require(disco->accountDiscovery() == ServerInfoManager::AccountDiscovery::Succeeded && disco->hasPEP(),
                 QStringLiteral("Prosody account PEP discovery failed"));
         client.setPresence(Status());
+        if (!classical)
+            return;
         succeeded(omemo->setUp(jid.resource()), jid.full() + QStringLiteral(" OMEMO publication"));
         // Refresh caps after publication just as the application does.
         client.setPresence(Status());
@@ -277,6 +282,12 @@ public:
             message.setMessageReceipt(ReceiptRequest);
         EncryptionContext context;
         context.recipients = { recipient.jid.withResource({}) };
+#ifdef IRIS_ENABLE_PQOMEMO
+        if (profile == QLatin1String("pqomemo")) {
+            succeeded(client.sendMessageEncrypted(message, PqOmemoEncryption::namespaceUri(), context), id);
+            return;
+        }
+#endif
         if (!profile.isEmpty())
             context.options.insert(QStringLiteral("omemoProtocol"), profile);
         succeeded(client.sendMessageEncrypted(message, OmemoEncryption::methodId(), context), id);
@@ -474,19 +485,73 @@ void exerciseMixed(Endpoint &desktop, Endpoint &phone, Endpoint &bob)
     modern.expect(self, kind);
     qInfo("LIVE_OMEMO_MIXED=success");
 }
+
+#ifdef IRIS_ENABLE_PQOMEMO
+void runPqOmemo(Endpoint &desktop, Endpoint &phone, Endpoint &bob, const QString &profile)
+{
+    auto setup = [](Endpoint &endpoint) {
+        endpoint.connectAndSetUp(false);
+        auto *method = new PqOmemoEncryption(endpoint.jid, endpoint.trust, [](const QByteArray &) { return true; },
+                                            &endpoint.client);
+        require(method->setup({}) && endpoint.client.encryptionManager()->registerMethod(method),
+                QStringLiteral("PQ setup failed"));
+        succeeded(method->publish(&endpoint.client), endpoint.jid.full() + QStringLiteral(" PQ publication"));
+        return method;
+    };
+    auto approve = [](Endpoint &endpoint, const Endpoint &peer, PqOmemoEncryption *method) {
+        require(endpoint.trust.setTrustLevel(method->id(), peer.jid.withResource({}), method->fingerprint(),
+                                             EncryptionTrustLevel::Authenticated), QStringLiteral("PQ trust failed"));
+    };
+    auto *a = setup(desktop);
+    auto *b = setup(bob);
+    approve(bob, desktop, a);
+    succeeded(b->refresh(&bob.client, desktop.jid), QStringLiteral("Discover desktop"));
+    auto *p = setup(phone);
+    approve(desktop, phone, p);
+    approve(desktop, bob, b);
+    approve(phone, desktop, a);
+    approve(phone, bob, b);
+    approve(bob, phone, p);
+    for (auto *peer : { &desktop, &bob }) {
+        succeeded(a->refresh(&desktop.client, peer->jid), QStringLiteral("Desktop discovery"));
+        succeeded(p->refresh(&phone.client, peer->jid), QStringLiteral("Phone discovery"));
+    }
+    phone.carbons(true);
+    const auto first = QStringLiteral("ci-omemo-pq-first");
+    desktop.send(bob, profile, first);
+    bob.expect(first, Forwarding::ForwardedNone);
+    phone.expect(first, Forwarding::ForwardedCarbonsSent);
+
+    // Publish the replenished prekeys before Bob discovers Alice's second device.
+    succeeded(p->publish(&phone.client), QStringLiteral("Update phone bundle"));
+    succeeded(b->refresh(&bob.client, desktop.jid), QStringLiteral("Discover both Alice devices"));
+    succeeded(b->refresh(&bob.client, bob.jid), QStringLiteral("Bob sibling discovery"));
+    const auto reply = QStringLiteral("ci-omemo-pq-reply");
+    bob.send(desktop, profile, reply);
+    desktop.expect(reply, Forwarding::ForwardedNone);
+    phone.expect(reply, Forwarding::ForwardedCarbonsReceived);
+}
+#endif
 } // namespace
 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer qca;
-    require(argc == 2, QStringLiteral("Usage: iris_omemo_prosody_client omemo2|legacy"));
+    require(argc == 2, QStringLiteral("Usage: iris_omemo_prosody_client omemo2|legacy|pqomemo"));
     const QString profile = QString::fromLocal8Bit(argv[1]);
-    require(profile == QLatin1String("omemo2") || profile == QLatin1String("legacy"),
-            QStringLiteral("Unknown profile"));
     Endpoint phone(QStringLiteral("alice@localhost/phone"), QStringLiteral("ci-alice"));
     Endpoint desktop(QStringLiteral("alice@localhost/desktop"), QStringLiteral("ci-alice"));
     Endpoint bob(QStringLiteral("bob@localhost/desktop"), QStringLiteral("ci-bob"));
+#ifdef IRIS_ENABLE_PQOMEMO
+    if (profile == QLatin1String("pqomemo")) {
+        runPqOmemo(desktop, phone, bob, profile);
+        qInfo().noquote() << "LIVE_OMEMO_RESULT=success" << profile;
+        return 0;
+    }
+#endif
+    require(profile == QLatin1String("omemo2") || profile == QLatin1String("legacy"),
+            QStringLiteral("Unknown profile"));
     const auto protocol = profile == QLatin1String("legacy") ? OmemoProtocol::Legacy : OmemoProtocol::Omemo2;
     for (auto *endpoint : { &phone, &desktop, &bob }) {
         endpoint->connectAndSetUp();

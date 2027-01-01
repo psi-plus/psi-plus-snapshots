@@ -2,7 +2,7 @@ Source: iris
 Section: libs
 Priority: optional
 Maintainer: Iris maintainers <rion4ik@gmail.com>
-Build-Depends: debhelper-compat (= 13), cmake (>= 3.19), ninja-build, pkgconf, python3, qt6-base-dev, zlib1g-dev, libusrsctp-dev, libomemo-c-dev, libqca3-qt6-dev (>= 3.0.10), libqjdns-qt6-dev (>= 3.1.1)
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.19), ninja-build, pkgconf, python3, qt6-base-dev, zlib1g-dev, libusrsctp-dev, libomemo-c-dev, libpqomemo-dev (>= 0.1.0), libssl-dev (>= 3), libqca3-qt6-dev (>= 3.0.10), libqjdns-qt6-dev (>= 3.1.1)
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 Homepage: https://github.com/psi-im/iris

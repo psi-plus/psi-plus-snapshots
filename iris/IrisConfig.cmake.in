@@ -2,6 +2,11 @@
 
 include(CMakeFindDependencyMacro)
 
+if("@IRIS_ENABLE_PQOMEMO@" AND NOT "@BUILD_SHARED_LIBS@")
+    find_dependency(PQOmemo CONFIG)
+    find_dependency(OpenSSL 3 COMPONENTS Crypto)
+endif()
+
 set(Iris_VERSION "@IRIS_LIB_VERSION_STRING@")
 set(Iris_VERSION_MAJOR @IRIS_LIB_VERSION_MAJOR@)
 set(Iris_VERSION_MINOR @IRIS_LIB_VERSION_MINOR@)

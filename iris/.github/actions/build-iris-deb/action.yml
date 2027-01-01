@@ -31,13 +31,19 @@ runs:
     run: |
       set -euo pipefail
       sudo timeout 10m apt-get -o APT::Update::Error-Mode=any update
-      sudo timeout 10m apt-get install -y build-essential debhelper cmake ninja-build dpkg-dev pkgconf python3 qt6-base-dev zlib1g-dev libusrsctp-dev libomemo-c-dev
+      sudo timeout 10m apt-get install -y build-essential debhelper cmake ninja-build dpkg-dev pkgconf python3 qt6-base-dev zlib1g-dev libusrsctp-dev libomemo-c-dev libssl-dev
   - name: Install pinned QCA Debian packages
     uses: ./.github/actions/load-dependencies
     with:
       qca-asset: qca3-deb-${{ inputs.distribution }}.zip
       install-mode: apt
       qca-directory: qca-release
+  - name: Install pinned PQOmemo shared library
+    shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISTRIBUTION: ${{ inputs.distribution }}
+    run: bash "${{ github.action_path }}/../../../admin/install-pqomemo-debs.sh" "$DISTRIBUTION"
   - name: Build and install locked JDNS packages
     shell: bash
     run: |
@@ -67,6 +73,7 @@ runs:
       DEB_BUILD_OPTIONS=parallel=4 "$IRIS_DEB_SCRIPT" HEAD "$GITHUB_WORKSPACE/debs"
       # Keep the SDK archive self-contained for consumers that install all its
       # Debian packages together. PPA packages resolve JDNS through APT instead.
+      cp "$RUNNER_TEMP/pqomemo-debs/"libpqomemo0_*.deb debs/
       cp "$RUNNER_TEMP/jdns-debs/"libjdns3_*.deb "$RUNNER_TEMP/jdns-debs/"libqjdns-qt6-3_*.deb debs/
   - name: Verify actual Debian dependency metadata
     shell: bash
@@ -92,10 +99,12 @@ runs:
       #include <iris/jid/jid.h>
       #include <iris/irisnet/noncore/remotenameprovider.h>
       #include <iris/xmpp_omemo.h>
+      #include <iris/xmpp_pqomemo.h>
       int main()
       {
           XMPP::Jid jid(QStringLiteral("package@example.org"));
           return jid.isValid() && !XMPP::OmemoEncryption::methodId().isEmpty()
+            && !XMPP::PqOmemoEncryption::namespaceUri().isEmpty()
             && XMPP::RemoteNameProvider::isSupported() ? 0 : 1;
       }
       CPP

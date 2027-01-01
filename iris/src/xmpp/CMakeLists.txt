@@ -273,6 +273,18 @@ target_sources(iris PRIVATE
     xmpp-im/xmpp_features.cpp
 )
 
+if(IRIS_ENABLE_PQOMEMO)
+    find_package(PQOmemo CONFIG REQUIRED)
+    find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+    target_sources(iris PRIVATE xmpp-im/xmpp_pqomemo.cpp xmpp-im/xmpp_pqomemo.h xmpp-im/xmpp_pqomemo_payload_p.h)
+    target_compile_definitions(iris INTERFACE IRIS_ENABLE_PQOMEMO=1)
+    target_link_libraries(iris PRIVATE PQOmemo::PQOmemo OpenSSL::Crypto)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _iris_library_type STREQUAL "SHARED_LIBRARY")
+        target_link_options(iris PRIVATE "LINKER:--exclude-libs,libpqomemo.a")
+    endif()
+    list(APPEND XMPP_IM_HEADERS xmpp-im/xmpp_pqomemo.h)
+endif()
+
 if(IRIS_ENABLE_OMEMO)
     target_sources(iris PRIVATE
         xmpp-im/xmpp_omemo.h

@@ -36,5 +36,7 @@ require_single(runtime_deps, "libqca3-qt6-3", f"libqca3-qt6-3 (>= {qca})")
 require_single(runtime_deps, "libqjdns-qt6-3", f"libqjdns-qt6-3 (>= {jdns})")
 require_single(dev_deps, "libqca3-qt6-dev", f"libqca3-qt6-dev (>= {qca})")
 require_single(dev_deps, "libiris-qt6-1", f"libiris-qt6-1 (= {version})")
+assert any(entry.split()[0] == "libpqomemo0" for entry in runtime_deps), runtime_deps
+assert not any(entry.startswith("libpqomemo") for entry in dev_deps), dev_deps
 assert any(entry.startswith("libc6 ") for entry in runtime_deps), runtime_deps
 print("Iris Debian dependency metadata verified")

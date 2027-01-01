@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [omemo2, legacy]
+        profile: [omemo2, legacy, pqomemo]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +41,11 @@ jobs:
           qca-asset: qca3-deb-ubuntu-24.04.zip
           install-mode: apt
           qca-directory: qca-release
+      - name: Install pinned PQOmemo packages
+        if: matrix.profile == 'pqomemo'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash admin/install-pqomemo-debs.sh ubuntu-24.04
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: omemo-prosody-qt6
@@ -48,6 +53,7 @@ jobs:
       - name: Build integration client
         run: |
           cmake -S tests/integration/omemo-prosody -B build-omemo-prosody -G Ninja \
+            -DIRIS_ENABLE_PQOMEMO=${{ matrix.profile == 'pqomemo' && 'ON' || 'OFF' }} \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build-omemo-prosody --target iris_omemo_prosody_client --parallel 4
       - name: Test real PEP, Carbons and archive replay

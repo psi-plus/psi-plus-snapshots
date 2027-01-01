@@ -47,6 +47,7 @@ JINGLEPUB = (
     "tests/integration/prosody-common/run.sh",
 )
 OMEMO = (
+    "admin/install-pqomemo-debs.sh", "src/xmpp/xmpp-im/xmpp_pqomemo*", "include/iris/*pqomemo.h", "tests/message/pqomemo.cpp",
     "src/xmpp/xmpp-im/xmpp_omemo*", "src/xmpp/xmpp-im/xmpp_encryption*",
     "src/xmpp/xmpp-im/xmpp_sce*", "src/xmpp/xmpp-im/jingle-*omemo*",
     "src/xmpp/xmpp-im/jingle-jet*", "src/xmpp/xmpp-im/jingle-dtls*",
