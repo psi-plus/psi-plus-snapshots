@@ -2,6 +2,7 @@
 #include "xmpp_pqomemo.h"
 #include "../xmpp-core/parser.h"
 #include "xmpp_client.h"
+#include "xmpp_xmlcommon.h"
 #include "xmpp_pqomemo_payload_p.h"
 #include "xmpp_pubsub.h"
 #include "xmpp_sce.h"
@@ -476,12 +477,12 @@ namespace {
         const auto now       = QDateTime::currentDateTimeUtc();
         auto       reference = now;
         const auto stamp
-            = QDateTime::fromString(child(env, "time", Sce::namespaceUri()).attribute("stamp"), Qt::ISODate);
+            = XMLHelper::parseXmppDateTime(child(env, "time", Sce::namespaceUri()).attribute("stamp"));
         if (!stamp.isValid())
             return false;
         auto delay = child(xml, "delay", "urn:xmpp:delay");
         if (!delay.isNull() && delay.attribute("from") == Jid(owner).domain())
-            reference = QDateTime::fromString(delay.attribute("stamp"), Qt::ISODate);
+            reference = XMLHelper::parseXmppDateTime(delay.attribute("stamp"));
         if (ctx.isArchiveReplay() && ctx.options.contains("archiveTimestamp"))
             reference = ctx.options.value("archiveTimestamp").toDateTime();
         constexpr int window = 7 * 86400;

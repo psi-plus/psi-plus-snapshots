@@ -122,7 +122,7 @@ File::File(const QDomElement &file)
     for (QDomElement ce = file.firstChildElement(); !ce.isNull(); ce = ce.nextSiblingElement()) {
 
         if (ce.localName() == DATE_TAG) {
-            date = QDateTime::fromString(ce.text(), Qt::ISODate);
+            date = XMLHelper::parseXmppDateTime(ce.text());
             if (!date.isValid()) {
                 return;
             }

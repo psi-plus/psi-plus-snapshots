@@ -24,6 +24,8 @@
 #include "xmpp_stream.h"
 #include "xmpp_tasks.h"
 #include "xmpp_xmlcommon.h"
+#include <QRegularExpression>
+#include <QSet>
 
 namespace XMPP {
 
@@ -110,24 +112,89 @@ bool Forwarding::fromXml(const QDomElement &e, Client *client)
                 correct = true;
             }
         } else if (child.tagName() == QString::fromLatin1("delay") && child.namespaceURI() == xmlns_delay) {
-            ts_ = QDateTime::fromString(child.attribute(QString::fromLatin1("stamp")), Qt::ISODate);
+            ts_ = XMLHelper::parseXmppDateTime(child.attribute(QString::fromLatin1("stamp")));
         }
         child = child.nextSiblingElement();
     }
     return correct;
 }
 
+namespace {
+constexpr int MaxVariants = 32;
+constexpr int MaxText = 65536;
+const QString clientNS = QStringLiteral("jabber:client");
+const QString stylingNS = QStringLiteral("urn:xmpp:styling:0");
+
+QString inheritedLanguage(QDomElement element)
+{
+    const auto ns = QStringLiteral("http://www.w3.org/XML/1998/namespace");
+    for (; !element.isNull(); element = element.parentNode().toElement()) {
+        if (element.hasAttributeNS(ns, QStringLiteral("lang")))
+            return element.attributeNS(ns, QStringLiteral("lang"));
+        if (element.hasAttribute(QStringLiteral("xml:lang")))
+            return element.attribute(QStringLiteral("xml:lang"));
+    }
+    return {};
+}
+
+bool validLanguage(const QString &tag)
+{
+    static const QRegularExpression pattern(QStringLiteral("^[a-zA-Z]{1,8}(?:-[a-zA-Z0-9]{1,8})*\\z"));
+    return tag.isEmpty() || (tag.size() <= 63 && pattern.match(tag).hasMatch());
+}
+} // namespace
+
+Message Forwarding::projectMessage(const Message &source)
+{
+    if (source.isNull() || !validLanguage(source.lang()) || source.id().size() > 1024
+        || source.from().full().size() > 3071)
+        return {};
+    Message quote;
+    int remaining = MaxText;
+    bool visible = false;
+    for (bool subject : { false, true }) {
+        const auto fields = subject ? source.subjectMap() : source.bodyMap();
+        if (fields.size() > MaxVariants)
+            return {};
+        QSet<QString> seen;
+        for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+            const auto tag = it.key().toLower();
+            if (!validLanguage(it.key()) || seen.contains(tag) || it.value().size() > remaining)
+                return {};
+            seen.insert(tag);
+            remaining -= it.value().size();
+            visible |= !it.value().trimmed().isEmpty();
+            if (subject)
+                quote.setSubject(it.value(), it.key());
+            else
+                quote.setBody(it.value(), it.key());
+        }
+    }
+    if (!visible)
+        return {};
+    quote.setLang(source.lang());
+    quote.setFrom(source.from());
+    quote.setId(source.id());
+    quote.setOriginId({});
+    quote.setStylingDisabled(source.stylingDisabled());
+    return quote;
+}
+
 // A manual forward is a claim made by the outer sender. Never run the
 // transport parser, encryption or stanza subscribers on the quoted content.
 Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
 {
-    const auto client = QStringLiteral("jabber:client");
     QDomElement message;
-    QDateTime   delay;
+    QDateTime delay;
     for (auto e = wrapper.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
         if (isElementNS(e, xmlns_delay, QStringLiteral("delay"))) {
-            delay = QDateTime::fromString(e.attribute(QStringLiteral("stamp")), Qt::ISODateWithMs);
-        } else if (message.isNull() && isElementNS(e, client, QStringLiteral("message"))) {
+            const auto stamp = e.attribute(QStringLiteral("stamp"));
+            if (delay.isValid() || !e.firstChildElement().isNull())
+                return {};
+            delay = XMLHelper::parseXmppDateTime(stamp);
+            if (!delay.isValid())
+                return {};
+        } else if (message.isNull() && isElementNS(e, clientNS, QStringLiteral("message"))) {
             message = e;
         } else {
             return {};
@@ -136,20 +203,34 @@ Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
     if (message.isNull())
         return {};
 
-    Message quote;
+    Message source;
+    source.setLang(inheritedLanguage(message));
+    source.setFrom(Jid(message.attribute(QStringLiteral("from"))));
+    source.setId(message.attribute(QStringLiteral("id")));
+    int count = 0;
     for (auto e = message.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
-        if (!isElementNS(e, client, QStringLiteral("body")) || !e.firstChildElement().isNull())
+        if (isElementNS(e, xmlns_forward, QStringLiteral("forwarded")))
+            return {};
+        if (isElementNS(e, stylingNS, QStringLiteral("unstyled"))) {
+            source.setStylingDisabled(true);
             continue;
-        QString lang = e.attributeNS(QStringLiteral("http://www.w3.org/XML/1998/namespace"), QStringLiteral("lang"));
-        if (lang.isEmpty() || !(lang = XMLHelper::sanitizedLang(lang)).isEmpty())
-            quote.setBody(e.text(), lang);
+        }
+        const bool subject = isElementNS(e, clientNS, QStringLiteral("subject"));
+        if (!subject && !isElementNS(e, clientNS, QStringLiteral("body")))
+            continue;
+        if (!e.firstChildElement().isNull() || ++count > MaxVariants * 2)
+            return {};
+        const auto lang = inheritedLanguage(e);
+        if ((subject ? source.subjectMap() : source.bodyMap()).contains(lang))
+            return {};
+        if (subject)
+            source.setSubject(e.text(), lang);
+        else
+            source.setBody(e.text(), lang);
     }
-    if (quote.body().isEmpty())
+    const auto quote = projectMessage(source);
+    if (quote.isNull())
         return {};
-    quote.setFrom(Jid(message.attribute(QStringLiteral("from"))));
-    quote.setId(message.attribute(QStringLiteral("id")));
-    quote.setOriginId({});
-
     Forwarding result;
     result.setType(ForwardedMessage);
     result.setTimeStamp(delay);
@@ -168,7 +249,33 @@ QDomElement Forwarding::toXml(Stream *stream) const
         delay.setAttribute(QString::fromLatin1("stamp"), ts_.toUTC().toString(Qt::ISODateWithMs));
         e.appendChild(delay);
     }
-    e.appendChild(msg_.toStanza(stream).element());
+    if (isCarbons()) {
+        e.appendChild(msg_.toStanza(stream).element());
+        return e;
+    }
+    const auto quote = projectMessage(msg_);
+    if (quote.isNull())
+        return {};
+    auto inner = stream->doc().createElementNS(clientNS, QStringLiteral("message"));
+    if (!quote.from().isEmpty())
+        inner.setAttribute(QStringLiteral("from"), quote.from().full());
+    if (!quote.id().isEmpty())
+        inner.setAttribute(QStringLiteral("id"), quote.id());
+    // Reset inherited language when the outer message has a different default.
+    inner.setAttribute(QStringLiteral("xml:lang"), quote.lang());
+    for (bool subject : { true, false }) {
+        const auto fields = subject ? quote.subjectMap() : quote.bodyMap();
+        for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+            auto field = stream->doc().createElementNS(clientNS, subject ? QStringLiteral("subject") : QStringLiteral("body"));
+            if (it.key() != quote.lang())
+                field.setAttribute(QStringLiteral("xml:lang"), it.key());
+            field.appendChild(stream->doc().createTextNode(it.value()));
+            inner.appendChild(field);
+        }
+    }
+    if (quote.stylingDisabled())
+        inner.appendChild(stream->doc().createElementNS(stylingNS, QStringLiteral("unstyled")));
+    e.appendChild(inner);
     return e;
 }
 

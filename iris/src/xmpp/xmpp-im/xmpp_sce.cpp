@@ -171,7 +171,7 @@ namespace {
 
         const auto stamp
             = directChildNS(envelope, QStringLiteral("time"), QLatin1String(SceNs)).attribute(QStringLiteral("stamp"));
-        const auto dateTime = QDateTime::fromString(stamp, Qt::ISODate);
+        const auto dateTime = XMLHelper::parseXmppDateTime(stamp);
         if (!dateTime.isValid()) {
             setError(error, QStringLiteral("SCE <time/> affix contains an invalid XEP-0082 timestamp"));
             return false;

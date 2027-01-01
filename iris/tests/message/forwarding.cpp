@@ -29,6 +29,12 @@ int main(int argc, char **argv)
     original.setFrom(Jid("carol@example.test/mobile"));
     original.setId("original");
     original.setBody("quoted text");
+    original.setTo(Jid("private@example.test"));
+    original.setThread("private-thread", true);
+    original.setMessageReceipt(ReceiptRequest);
+    original.setStylingDisabled(true);
+    original.setSubject("Thema", "de");
+    original.setBody("anderer Text", "de");
     Forwarding quote;
     quote.setType(Forwarding::ForwardedMessage);
     quote.setTimeStamp(QDateTime::fromString("2026-01-01T12:00:00.123Z", Qt::ISODateWithMs));
@@ -43,6 +49,11 @@ int main(int argc, char **argv)
     check(received.forwarded().type() == Forwarding::ForwardedMessage, "Lost direct forward in XML round trip");
     check(received.forwarded().message().body() == original.body() && received.body().isEmpty(),
           "Quote and outer body were conflated");
+    const auto restored = received.forwarded().message();
+    check(restored.subjectMap() == original.subjectMap() && restored.bodyMap() == original.bodyMap()
+              && restored.stylingDisabled(), "Lost language variants or styling hint");
+    check(!wire.toString().contains("private") && !wire.toString().contains("urn:xmpp:receipts"),
+          "Serialized active or private fields of the source");
     check(received.forwarded().timeStamp() == quote.timeStamp(), "Lost forwarded timestamp");
     check(received.displayJid() == sent.from(), "Quote replaced the real sender");
     check(!wire.element().firstChildElement("body").isNull(), "Missing empty outer body");
@@ -65,7 +76,28 @@ int main(int argc, char **argv)
               && projected.originId().isEmpty() && annotated.messageReceipt() == ReceiptNone,
           "An untrusted inner extension became actionable");
 
-    for (const auto &bad : { wrapper.arg(inner + inner), wrapper.arg(inner) + wrapper.arg(inner),
+    const auto variants = QStringLiteral("<message xmlns='jabber:client' xml:lang='fr-CA'>"
+                                         "<body>bonjour</body><body xml:lang='en'>hello</body>"
+                                         "<subject>salut</subject></message>");
+    const auto translated = parse(outside.arg(wrapper.arg(variants))).forwarded().message();
+    check(translated.bodyMap().value("fr-CA") == "bonjour" && translated.subjectMap().value("fr-CA") == "salut"
+              && translated.bodyMap().value("en") == "hello", "Lost inherited language");
+    const auto subjectOnly = parse(outside.arg(wrapper.arg("<message xmlns='jabber:client'><subject>topic</subject></message>")));
+    check(subjectOnly.forwarded().message().subject() == "topic", "Subject-only quote lost");
+    const auto delay = QStringLiteral("<delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>");
+    const auto offset = parse(outside.arg(wrapper.arg(
+        "<delay xmlns='urn:xmpp:delay' stamp='2026-01-01T02:30:00+02:30'/>" + inner)));
+    check(offset.forwarded().timeStamp().toUTC().toString(Qt::ISODate) == "2026-01-01T00:00:00Z",
+          "Explicit offset lost in a manual quote");
+    for (const auto &bad : { wrapper.arg(delay + delay + inner),
+                             wrapper.arg("<delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00Z'/>" + inner),
+                             wrapper.arg("<delay xmlns='urn:xmpp:delay' stamp='bad'/>" + inner),
+                             wrapper.arg("<delay xmlns='wrong'/>" + inner),
+                             wrapper.arg("<x>" + inner + "</x>"),
+                             wrapper.arg("<message xmlns='jabber:client'><body>visible</body>" + wrapper.arg(inner) + "</message>"),
+                             wrapper.arg("<message xmlns='jabber:client'><body xml:lang='bad tag'>x</body></message>"),
+                             wrapper.arg("<message xmlns='jabber:client'><body>" + QString(65537, 'a') + "</body></message>"),
+                             wrapper.arg(inner + inner), wrapper.arg(inner) + wrapper.arg(inner),
                              wrapper.arg("<iq xmlns='jabber:client'/>"), wrapper.arg("<presence xmlns='jabber:client'/>"),
                              wrapper.arg("<message><body>wrong namespace</body></message>"),
                              wrapper.arg("<message xmlns='jabber:client'><body><x>nested</x></body></message>"),
@@ -93,7 +125,7 @@ int main(int argc, char **argv)
         const auto me = QStringLiteral("alice@example.test/mobile");
         const auto content = QStringLiteral("<message xmlns='jabber:client' from='%1' to='%2'>"
                                             "<body>comment</body>%3</message>")
-                                 .arg(sentCopy ? me : peer, sentCopy ? peer : me, wrapper.arg(inner));
+                                 .arg(sentCopy ? me : peer, sentCopy ? peer : me, wrapper.arg(variants));
         const auto carbon = QStringLiteral("<message xmlns='jabber:client' from='alice@example.test' "
                                            "to='alice@example.test/desktop'><%1 xmlns='urn:xmpp:carbons:2'>"
                                            "%2</%1></message>").arg(direction, wrapper.arg(content));
@@ -102,7 +134,7 @@ int main(int argc, char **argv)
         const auto copy = delivered.takeFirst();
         check(copy.forwarded().isCarbons() && copy.displayJid().bare() == peer
                   && copy.displayMessage().body() == "comment"
-                  && copy.displayMessage().forwarded().message().body() == "quoted",
+                  && copy.displayMessage().forwarded().message().bodyMap() == translated.bodyMap(),
               "Transport wrapper and manual quote interfered");
     }
     check(XMLHelper::parseDocument(doc, outside.arg(QString()), true), "Invalid follow-up fixture");

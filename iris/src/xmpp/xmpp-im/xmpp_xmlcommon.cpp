@@ -294,6 +294,40 @@ QDomElement addCorrectNS(const QDomElement &e)
 // XMLHelper
 //----------------------------------------------------------------------------
 namespace XMLHelper {
+
+QDateTime parseXmppDateTime(const QString &stamp)
+{
+    // Qt also accepts dates, local times, omitted seconds and 24:00:00.
+    // Require the full XMPP profile but leave calendar validation to Qt.
+    constexpr int secondsEnd = 19; // yyyy-MM-ddTHH:mm:ss
+    const auto zone = stamp.size() - (stamp.endsWith(QLatin1Char('Z')) ? 1 : 6);
+    if (zone < secondsEnd)
+        return {};
+    auto suffix = stamp.mid(zone);
+    if (suffix == QLatin1String("+00:00") || suffix == QLatin1String("-00:00"))
+        suffix = QStringLiteral("Z");
+
+    // Truncate excess precision consistently across Qt versions, without rounding into the next second.
+    int millis = 0;
+    if (zone > secondsEnd) {
+        if (stamp[secondsEnd] != '.' || zone == secondsEnd + 1)
+            return {};
+        int scale = 100;
+        for (auto i = secondsEnd + 1; i < zone; ++i) {
+            if (stamp[i] < '0' || stamp[i] > '9')
+                return {};
+            millis += (stamp[i].unicode() - '0') * scale;
+            scale /= 10;
+        }
+    }
+    // Reject Qt's permissive spellings and normalizations, including malformed offsets.
+    const auto seconds = stamp.left(secondsEnd) + suffix;
+    const auto result  = QDateTime::fromString(seconds, Qt::ISODate);
+    if (!result.isValid() || result.toString(Qt::ISODate) != seconds)
+        return {};
+    return result.addMSecs(millis);
+}
+
 QDomElement emptyTag(QDomDocument *doc, const QString &name)
 {
     QDomElement tag = doc->createElement(name);

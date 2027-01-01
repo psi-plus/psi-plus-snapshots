@@ -30,6 +30,20 @@ int main(int argc, char **argv)
     auto            &stream = endpoint.stream;
     auto            &client = endpoint.client;
 
+    using XMLHelper::parseXmppDateTime;
+    check(utc(parseXmppDateTime("2024-02-29T23:59:59.999999Z")) == "2024-02-29T23:59:59.999Z",
+          "Sub-millisecond precision changed the second");
+    check(utc(parseXmppDateTime("2026-01-01T23:30:00.1-01:30")) == "2026-01-02T01:00:00.100Z",
+          "Negative offset or fractional seconds lost");
+    check(utc(parseXmppDateTime("2026-01-01T01:02:03+00:00")) == "2026-01-01T01:02:03.000Z",
+          "Explicit UTC offset rejected");
+    for (const auto *bad : { "", "2026-01-01", "2026-01-01T00:00Z", "2026-01-01T00:00:00",
+                             "2026-01-01 00:00:00Z", "2026-02-29T00:00:00Z", "2026-01-01T24:00:00Z",
+                             "2026-01-01T00:00:00.Z", "2026-01-01T00:00:00.123xZ", "2026-01-01T00:00:00Zx",
+                             "2026-01-01T00:00:00+01: 5", "2026-01-01T00:00:00+00:-1",
+                             "2026-01-01T00:00:00+0100", "2026-01-01T00:00:00+01:60", "2026-01-01T00:00:00+24:00" })
+        check(!parseXmppDateTime(QString::fromLatin1(bad)).isValid(), bad);
+
     QDomDocument source;
     const auto   root
         = parse(QStringLiteral("<message xmlns='jabber:client' from='bob@example.test' to='alice@example.test' "

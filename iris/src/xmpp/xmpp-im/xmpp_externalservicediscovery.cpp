@@ -158,7 +158,7 @@ bool ExternalService::parse(QDomElement &el, bool isCreds, bool isPush)
         if (!expiresOpt.endsWith(QLatin1Char('Z')) && expiresOpt.indexOf(QLatin1Char('+'), 10) < 0
             && expiresOpt.indexOf(QLatin1Char('-'), 10) < 0)
             expiresOpt += QLatin1Char('Z');
-        const auto date = QDateTime::fromString(expiresOpt, Qt::ISODate);
+        const auto date = XMLHelper::parseXmppDateTime(expiresOpt);
         const auto curUtc = QDateTime::currentDateTimeUtc();
         if (!date.isValid() || date < curUtc)
             return false;

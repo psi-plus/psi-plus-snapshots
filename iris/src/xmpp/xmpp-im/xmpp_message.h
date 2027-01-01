@@ -139,6 +139,7 @@ public:
     QString       subject(const QString &lang = {}) const;
     QString       subject(const QLocale &lang) const;
     StringMap     subjectMap() const;
+    StringMap     bodyMap() const;
     QString       body(const QString &lang = "") const;
     QString       body(const QLocale &lang) const;
     // Self-contained XEP-0301 value. XML is handled only at the stanza boundary.

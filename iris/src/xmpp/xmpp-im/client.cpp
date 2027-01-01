@@ -640,7 +640,7 @@ void Client::distribute(const QDomElement &x)
         const auto delay  = delays.size() == 1 ? delays.at(0).toElement() : QDomElement();
         const bool archiveReplay = groupchat && d->mucManager->acceptsMessage(occupant)
             && delay.attribute(QStringLiteral("from")) == room.bare()
-            && QDateTime::fromString(delay.attribute(QStringLiteral("stamp")), Qt::ISODate).isValid();
+            && XMLHelper::parseXmppDateTime(delay.attribute(QStringLiteral("stamp"))).isValid();
         // Deliver failed historical messages with their original identity,
         // but never dispatch unauthenticated body, references or extensions.
         // Retain the owner document until the asynchronous job completes.

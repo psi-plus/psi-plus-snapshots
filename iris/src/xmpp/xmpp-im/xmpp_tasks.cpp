@@ -748,7 +748,7 @@ bool JT_PushPresence::take(const QDomElement &e)
             }
         } else if (i.tagName() == "delay" && i.namespaceURI() == "urn:xmpp:delay") {
             if (i.hasAttribute("stamp") && !modernDelay) {
-                const auto parsed = QDateTime::fromString(i.attribute("stamp"), Qt::ISODate);
+                const auto parsed = XMLHelper::parseXmppDateTime(i.attribute("stamp"));
                 if (parsed.isValid()) {
                     stamp       = parsed;
                     modernDelay = true;
@@ -1412,7 +1412,7 @@ bool JT_EntityTime::take(const QDomElement &x)
             if (tag.isNull()) {
                 break;
             }
-            utc = QDateTime::fromString(tagContent(tag), Qt::ISODate);
+            utc = XMLHelper::parseXmppDateTime(tagContent(tag));
             tag = q.firstChildElement("tzo");
             if (!utc.isValid() || tag.isNull()) {
                 break;

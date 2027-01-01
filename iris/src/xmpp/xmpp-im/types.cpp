@@ -848,6 +848,7 @@ QString Message::subject(const QString &lang) const { return d ? d->subject.valu
 QString Message::subject(const QLocale &lang) const { return d ? d->subject.value(lang.bcp47Name()) : QString(); }
 
 StringMap Message::subjectMap() const { return d ? d->subject : StringMap(); }
+StringMap Message::bodyMap() const { return d ? d->body : StringMap(); }
 
 //! \brief Return body information.
 //!
@@ -2095,7 +2096,7 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
     QDateTime   stamp;
     const bool  modernDelay = !t.isNull();
     if (modernDelay) {
-        stamp = QDateTime::fromString(t.attribute("stamp"), Qt::ISODate);
+        stamp = XMLHelper::parseXmppDateTime(t.attribute("stamp"));
     } else {
         t = childElementsByTagNameNS(root, "jabber:x:delay", "x").item(0).toElement();
         if (!t.isNull()) {
@@ -2376,7 +2377,7 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
     if (d->type == Type::Groupchat && !actionModerated.isNull() && !d->from.isBare())
         d->retraction.clear();
     const bool isTombstone = !tombstone.isNull()
-        && QDateTime::fromString(tombstone.attribute(QStringLiteral("stamp")), Qt::ISODate).isValid();
+        && XMLHelper::parseXmppDateTime(tombstone.attribute(QStringLiteral("stamp"))).isValid();
     const bool isAction = !action.isNull() && !d->retraction.isEmpty() && d->from.isBare();
     if (d->type == Type::Groupchat && (isTombstone || isAction)) {
         const auto envelope  = isTombstone ? tombstone : action;

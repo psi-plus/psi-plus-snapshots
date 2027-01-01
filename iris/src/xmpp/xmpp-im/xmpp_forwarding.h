@@ -58,6 +58,9 @@ public:
     Message message() const;
     void    setMessage(const Message &msg);
 
+    // Validate and copy only inert fields of a manual quote. A null result is not displayable.
+    static Message projectMessage(const Message &source);
+
     // MAM/Carbons transport only. This dispatches the enclosed stanza to subscribers.
     bool        fromXml(const QDomElement &e, Client *client);
     QDomElement toXml(Stream *stream) const;

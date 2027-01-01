@@ -19,6 +19,7 @@
 
 #include "xmpp_mamtask.h"
 #include "xmpp_client.h"
+#include "xmpp_xmlcommon.h"
 #include "xmpp_features.h"
 #include "xmpp_tasks.h"
 
@@ -134,7 +135,7 @@ public:
         // Both delay and inner message are optional for archive tombstones.
         if ((!delay.isNull()
              && (delay.namespaceURI() != QLatin1String("urn:xmpp:delay")
-                 || !QDateTime::fromString(delay.attribute(QLatin1String("stamp")), Qt::ISODate).isValid()))
+                 || !XMLHelper::parseXmppDateTime(delay.attribute(QLatin1String("stamp"))).isValid()))
             || (!innerMessage.isNull() && innerMessage.namespaceURI() != QLatin1String("jabber:client")))
             return Result::HandledStop;
         onResult_(mam.xml);
