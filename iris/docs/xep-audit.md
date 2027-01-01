@@ -281,9 +281,9 @@ PEP publication, retrieval and event delivery via generic PubSubManager, discove
 
 ### [XEP-0172](https://xmpp.org/extensions/xep-0172.html) — 1.1 — complete
 
-Nickname fields in messages and presence subscription requests; application owns nickname choice and presentation.
+Iris encodes and parses nicknames in messages and presence subscription requests. PubSubManager supports reading, publishing and retracting PEP items and receiving notifications. Applications select the nickname node, advertise notification interests and manage display names and vCard synchronization.
 
-**Evidence / follow-up:** Message nick codec in types.cpp; JT_Presence::sub and subscription presence parser in xmpp_tasks.cpp. Generic PubSub supports historical PEP use if desired; no dedicated UI or nickname registry required.
+**Evidence / follow-up:** See the message nickname codec in `types.cpp`, subscription presence handling in `xmpp_tasks.cpp`, and `PubSubManager::items`, `publish`, `retract` and `eventReceived` in `xmpp_pubsub.h`.
 
 ### [XEP-0223](https://xmpp.org/extensions/xep-0223.html) — 1.1.1 — complete
 
@@ -311,9 +311,9 @@ vCard4 XML value model, serialization, legacy conversion and generic PEP publica
 
 ### [XEP-0297](https://xmpp.org/extensions/xep-0297.html) — 1.0 — partial
 
-Forwarding codec and dispatch for message stanzas with timestamps. The generic forwarding format cannot represent forwarded IQ or presence via the typed API.
+Direct message forwarding preserves quoted text, sender, ID and delay. MAM and Carbons use separate transport processing. Arbitrary inner extensions are not reproduced in manual quotes.
 
-**Evidence / follow-up:** XEP-0297 defines generic forwarding of XML stanzas, including IQ/presence, not just MAM/carbon messages. The typed Forwarding object discards the other stanza classes. A consumer such as MAM only requires messages; its coverage must be assessed under that consumer XEP. Reviewed source: `xmpp_forwarding.h/.cpp`.
+**Evidence / follow-up:** Message::fromStanza reads a direct forward as untrusted display data. Forwarding::fromXml handles transport envelopes, where normal message processing is required. Outside a specialized protocol XEP-0297 recommends ignoring IQ and presence. The remaining limitation is text-only support for direct quotes. See tests/message/forwarding.cpp and tests/message/encryptionstream.cpp.
 
 ### [XEP-0313](https://xmpp.org/extensions/xep-0313.html) — 1.1.3 — complete
 
@@ -768,7 +768,7 @@ Priorities are provisional and should be confirmed with focused regression tests
 | Protocol correctness | XEP-0068 typeless FORM_TYPE; XEP-0115 UTF-8 octet ordering (#238); XEP-0144 mixed actions and IQ receiver; XEP-0153 presence states; XEP-0215 valid portless service entries; XEP-0231 other valid CID forms; XEP-0380 feature advertisement. |
 | Further protocol roles | XEP-0004 result tables; XEP-0030 items response; XEP-0045 administration/affiliation queries; XEP-0049 generic private storage; XEP-0060 subscriber/owner operations; XEP-0066 presence/IQ OOB; XEP-0070 IQ confirmation; XEP-0077 redirect handling; XEP-0158 challenger validation. |
 | Consumer workflows | XEP-0104 HTTP metadata semantics; XEP-0249 password and invitation metadata; XEP-0384 incoming opt-out and confirmation gate (and separately prekey rotation); XEP-0402 native bookmark selection/configuration. |
-| Jingle / other | XEP-0176/0371 peer ICE restart; XEP-0353 required chat/store and tie-break; XEP-0284 multi-user session; XEP-0297 IQ/presence forwarding; XEP-0393 styling grammar. |
+| Jingle / other | XEP-0176/0371 peer ICE restart; XEP-0353 required chat/store and tie-break; XEP-0284 multi-user session; XEP-0297 non-text quotes; XEP-0393 styling grammar. |
 | Optional enhancements, not partial-status blockers | XEP-0198 echoed previd validation/max tracking; XEP-0199 outgoing ping task; XEP-0203 optional metadata; XEP-0313 optional client filters/metadata; XEP-0343 negotiated/unreliable channels; XEP-0424 reason/tombstone metadata; XEP-0166 security-info extension dispatch; XEP-0167 SDES/live codec changes. |
 
 Optional improvements, such as XEP-0363 upload purposes, remain separate from required baseline support. Do not add per-reaction namespace checks merely to broaden validation (maintainer decision for XEP-0444). The audit records evidence and limitations; implementation and regression tests belong in separate changes.

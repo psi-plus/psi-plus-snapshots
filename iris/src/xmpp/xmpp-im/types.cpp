@@ -876,7 +876,10 @@ QString Message::body(const QString &lang) const
 //! \note Returns first body if not found by locale.
 QString Message::body(const QLocale &lang) const { return body(lang.bcp47Name()); }
 
-bool Message::requiresFullContentEncryption() const { return d && d->rtt.has_value(); }
+bool Message::requiresFullContentEncryption() const
+{
+    return d && (d->rtt.has_value() || d->forwarding.type() == Forwarding::ForwardedMessage);
+}
 
 std::optional<Rtt::Packet> Message::rtt() const { return d ? d->rtt : std::nullopt; }
 
@@ -1451,15 +1454,20 @@ Stanza Message::toStanza(Stream *stream, Jingle::Manager *jingleManager) const
             s.appendChild(e);
         }
     }
+    bool bodyWritten = false;
     for (it = d->body.constBegin(); it != d->body.constEnd(); ++it) {
         const QString &str = (*it);
         if (!str.isEmpty()) {
+            bodyWritten = true;
             QDomElement e = s.createTextElement(s.baseNS(), "body", str);
             if (!it.key().isEmpty())
                 e.setAttributeNS(NS_XML, "xml:lang", it.key());
             s.appendChild(e);
         }
     }
+
+    if (!bodyWritten && d->forwarding.type() == Forwarding::ForwardedMessage)
+        s.appendChild(s.createElement(s.baseNS(), QStringLiteral("body")));
 
     if (d->rtt)
         s.appendChild(Rtt::toXml(s.doc(), *d->rtt));
@@ -1889,6 +1897,8 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
     bool         hasSubject         = false;
     int          jmiElementCount    = 0;
     int          occupantIdElements = 0;
+    int          directForwards     = 0;
+    QDomElement  directForward;
     for (QDomElement e = root.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
         if (e.namespaceURI() == s.baseNS()) {
             if (e.tagName() == QLatin1String("subject")) {
@@ -1907,6 +1917,9 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
                 hasBodyOrThread = true;
                 d->thread       = e.text();
             }
+        } else if (isElementNS(e, QStringLiteral("urn:xmpp:forward:0"), QStringLiteral("forwarded"))) {
+            directForward = e;
+            ++directForwards;
         } else if (isElementNS(e, QStringLiteral("urn:xmpp:rtt:0"), QStringLiteral("rtt"))) {
             if (allowSensitiveExtensions && !d->rtt)
                 d->rtt = Rtt::fromXml(e);
@@ -2039,6 +2052,11 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
         else {
             // printf("extension element: [%s]\n", e.tagName().latin1());
         }
+    }
+
+    if (allowSensitiveExtensions && directForwards == 1) {
+        d->forwarding = Forwarding::quotedMessage(directForward);
+        hasBodyOrThread |= d->forwarding.type() == Forwarding::ForwardedMessage;
     }
 
     // Multiple occupant IDs in one stanza are ambiguous: never select one.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include <iris/xmpp.h>
+#include <iris/xmpp_forwarding.h>
 #include <iris/xmpp_client.h>
 #include <iris/xmpp_clientstream.h>
 #include <iris/xmpp_caps.h>
@@ -774,6 +775,16 @@ int main(int argc, char **argv)
         check(!await(client.sendMessageEncrypted(draft, sessionA))->success()
                   && session->stanzaCalls == beforeRtt && stream.messages == 0,
               "Message convenience API lost the full-content requirement");
+        Message original;
+        original.setBody(QStringLiteral("private quote"));
+        Forwarding quote;
+        quote.setType(Forwarding::ForwardedMessage);
+        quote.setMessage(original);
+        Message forwarded(peerA);
+        forwarded.setForwarded(quote);
+        check(!await(client.sendMessageEncrypted(forwarded, sessionA))->success()
+                  && session->stanzaCalls == beforeRtt && stream.messages == 0,
+              "Forwarded text reached a body-only encryption provider");
         registeredMethod.fullContent = true;
         check(await(sessionA->encrypt(draftStanza.element(), fullContent))->success()
                   && session->lastContext.requireFullContent && stream.messages == 0,

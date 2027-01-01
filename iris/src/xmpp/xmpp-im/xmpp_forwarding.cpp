@@ -98,8 +98,8 @@ bool Forwarding::fromXml(const QDomElement &e, Client *client)
             if (msg.fromStanza(s, client->manualTimeZoneOffset(), client->timeZoneOffset(), client->jingleManager(),
                                allowSensitiveExtensions)) {
                 const auto eme
-                    = child.elementsByTagNameNS(QLatin1String("urn:xmpp:eme:0"), QLatin1String("encryption"));
-                if (!eme.isEmpty()) {
+                    = childElementsByTagNameNS(child, QLatin1String("urn:xmpp:eme:0"), QLatin1String("encryption"));
+                if (eme.count()) {
                     msg.setWasEncrypted(true);
                     msg.setEncryptionProtocol(eme.at(0).toElement().attribute(QLatin1String("namespace")));
                 }
@@ -117,16 +117,54 @@ bool Forwarding::fromXml(const QDomElement &e, Client *client)
     return correct;
 }
 
+// A manual forward is a claim made by the outer sender. Never run the
+// transport parser, encryption or stanza subscribers on the quoted content.
+Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
+{
+    const auto client = QStringLiteral("jabber:client");
+    QDomElement message;
+    QDateTime   delay;
+    for (auto e = wrapper.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
+        if (isElementNS(e, xmlns_delay, QStringLiteral("delay"))) {
+            delay = QDateTime::fromString(e.attribute(QStringLiteral("stamp")), Qt::ISODateWithMs);
+        } else if (message.isNull() && isElementNS(e, client, QStringLiteral("message"))) {
+            message = e;
+        } else {
+            return {};
+        }
+    }
+    if (message.isNull())
+        return {};
+
+    Message quote;
+    for (auto e = message.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
+        if (!isElementNS(e, client, QStringLiteral("body")) || !e.firstChildElement().isNull())
+            continue;
+        QString lang = e.attributeNS(QStringLiteral("http://www.w3.org/XML/1998/namespace"), QStringLiteral("lang"));
+        if (lang.isEmpty() || !(lang = XMLHelper::sanitizedLang(lang)).isEmpty())
+            quote.setBody(e.text(), lang);
+    }
+    if (quote.body().isEmpty())
+        return {};
+    quote.setFrom(Jid(message.attribute(QStringLiteral("from"))));
+    quote.setId(message.attribute(QStringLiteral("id")));
+    quote.setOriginId({});
+
+    Forwarding result;
+    result.setType(ForwardedMessage);
+    result.setTimeStamp(delay);
+    result.setMessage(quote);
+    return result;
+}
+
 QDomElement Forwarding::toXml(Stream *stream) const
 {
     if (type_ == ForwardedNone || msg_.isNull())
         return QDomElement();
 
-    QDomElement e = stream->doc().createElement(QString::fromLatin1("forwarded"));
-    e.setAttribute(QString::fromLatin1("xmlns"), xmlns_forward);
+    QDomElement e = stream->doc().createElementNS(xmlns_forward, QStringLiteral("forwarded"));
     if (ts_.isValid()) {
-        QDomElement delay = stream->doc().createElement(QString::fromLatin1("delay"));
-        delay.setAttribute(QString::fromLatin1("xmlns"), xmlns_delay);
+        QDomElement delay = stream->doc().createElementNS(xmlns_delay, QStringLiteral("delay"));
         delay.setAttribute(QString::fromLatin1("stamp"), ts_.toUTC().toString(Qt::ISODateWithMs));
         e.appendChild(delay);
     }
@@ -138,75 +176,16 @@ QDomElement Forwarding::toXml(Stream *stream) const
 // class ForwardingManager
 //--------------------------------------------------
 
-class ForwardingSubscriber : public JT_PushMessage::Subscriber {
-public:
-    bool xmlEvent(const QDomElement &root, QDomElement &e, Client *c, int userData, bool nested) override
-    {
-        Q_UNUSED(root)
-        Q_UNUSED(userData)
-        frw.setType(Forwarding::ForwardedNone);
-        if (!nested) {
-            Stanza stanza = c->stream().createStanza(e);
-            if (!stanza.isNull() && stanza.kind() == Stanza::Message) {
-                frw.fromXml(e, c);
-            }
-        }
-        return false;
-    }
-
-    bool messageEvent(Message &msg, int userData, bool nested) override
-    {
-        Q_UNUSED(userData)
-        if (!nested && frw.type() != Forwarding::ForwardedNone) {
-            msg.setForwarded(frw);
-            frw.setType(Forwarding::ForwardedNone);
-        }
-        return false;
-    }
-
-private:
-    Forwarding frw;
-};
-
-//--------------------------------------------------
-// class ForwardingManager
-//--------------------------------------------------
-
 class ForwardingManager::Private {
 public:
-    ~Private()
-    {
-        //        if (sbs.get()) {
-        //            push_m->unsubscribeXml(sbs.get(), QLatin1String("forwarded"), xmlns_forward);
-        //            push_m->unsubscribeMessage(sbs.get());
-        //        }
-    }
-
-    JT_PushMessage                       *push_m;
-    std::unique_ptr<ForwardingSubscriber> sbs;
-    bool                                  enabled = false;
+    bool enabled = false;
 };
 
-ForwardingManager::ForwardingManager(JT_PushMessage *push_m) : QObject(push_m), d(new Private) { d->push_m = push_m; }
+ForwardingManager::ForwardingManager(JT_PushMessage *push_m) : QObject(push_m), d(new Private) { }
 
-ForwardingManager::~ForwardingManager() { }
+ForwardingManager::~ForwardingManager() = default;
 
-void ForwardingManager::setEnabled(bool enabled)
-{
-    if (d->enabled == enabled)
-        return;
-
-    if (enabled) {
-        d->sbs.reset(new ForwardingSubscriber());
-        d->push_m->subscribeXml(d->sbs.get(), QString::fromLatin1("forwarded"), xmlns_forward, 0);
-        d->push_m->subscribeMessage(d->sbs.get(), 0);
-    } else {
-        d->push_m->unsubscribeXml(d->sbs.get(), QString::fromLatin1("forwarded"), xmlns_forward);
-        d->push_m->unsubscribeMessage(d->sbs.get());
-        d->sbs.reset();
-    }
-    d->enabled = enabled;
-}
+void ForwardingManager::setEnabled(bool enabled) { d->enabled = enabled; }
 
 bool ForwardingManager::isEnabled() const { return d->enabled; }
 

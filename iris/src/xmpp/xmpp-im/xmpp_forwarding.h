@@ -58,15 +58,20 @@ public:
     Message message() const;
     void    setMessage(const Message &msg);
 
+    // MAM/Carbons transport only. This dispatches the enclosed stanza to subscribers.
     bool        fromXml(const QDomElement &e, Client *client);
     QDomElement toXml(Stream *stream) const;
 
 private:
+    friend class Message;
+    static Forwarding quotedMessage(const QDomElement &wrapper);
+
     Type      type_;
     QDateTime ts_;
     Message   msg_;
 };
 
+// Kept for binary compatibility. Direct quotes are decoded by Message::fromStanza.
 class ForwardingManager : public QObject {
     Q_OBJECT
 
