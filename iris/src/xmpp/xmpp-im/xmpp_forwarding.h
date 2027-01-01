@@ -61,6 +61,17 @@ public:
     // Validate and copy only inert fields of a manual quote. A null result is not displayable.
     static Message projectMessage(const Message &source);
 
+    // Receive-only metadata. No transferable sources, keys, hashes or thumbnails.
+    struct Attachment {
+        QString name, mediaType, description;
+        std::optional<quint64> size, durationMs;
+        std::optional<quint32> width, height;
+        QByteArray amplitudes;
+    };
+    static constexpr int MaxAttachments = 16;
+    static QList<Attachment> attachments(const Message &quote);
+    static void setAttachments(Message &quote, const QList<Attachment> &files);
+
     // Inert XHTML-IM projection. One mask per UTF-16 code unit of the plain alternative.
     enum TextStyle { Strong = 1, Emphasis = 2, Code = 4 };
     static QByteArray textStyles(const Message &source);

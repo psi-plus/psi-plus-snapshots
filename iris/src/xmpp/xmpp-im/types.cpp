@@ -25,6 +25,7 @@
 #include "xmpp_carbons.h"
 #include "xmpp_features.h"
 #include "xmpp_forwarding.h"
+#include <QRegularExpression>
 #include "xmpp_ibb.h"
 #include "xmpp_reference.h"
 #include "xmpp_rtt_xml_p.h"
@@ -770,6 +771,7 @@ public:
     QString                                  attachToId;              // XEP-0367
     QList<Jingle::JinglePub>                 jinglePublications;      // XEP-0358
     Jingle::MessageInitiation                jingleMessageInitiation; // XEP-0353
+    QList<Forwarding::Attachment>            quotedFiles;
     Forwarding                               forwarding;              // XEP-0297
     Message::MamResult                       mamResult;               // XEP-0313
     Message::Reactions                       reactions;               // XEP-0444
@@ -1400,6 +1402,46 @@ Message Message::displayMessage() const
 void Message::setCarbonsPrivate(bool enable) { MessageD()->carbonsPrivate = enable; }
 
 bool Message::carbonsPrivate() const { return (d && d->carbonsPrivate); }
+
+QList<Forwarding::Attachment> Forwarding::attachments(const Message &quote)
+{
+    return quote.d ? quote.d->quotedFiles : QList<Attachment>();
+}
+
+void Forwarding::setAttachments(Message &quote, const QList<Attachment> &files)
+{
+    if (files.isEmpty() && !quote.d)
+        return;
+    if (!quote.d)
+        quote.d = new Message::Private;
+    auto &out = quote.d->quotedFiles;
+    out.clear();
+    if (files.size() > MaxAttachments)
+        return;
+    const auto label = [](const QString &value, int limit) {
+        if (value.size() > limit || value.contains(QLatin1String("://"))
+            || value.contains(QLatin1String("?jingle;"), Qt::CaseInsensitive))
+            return QString();
+        auto text = value.simplified();
+        for (const auto c : std::as_const(text))
+            if (c.category() == QChar::Other_Control || c.direction() == QChar::DirRLO || c.direction() == QChar::DirLRO)
+                return QString();
+        return text;
+    };
+    for (auto file : files) {
+        file.name = label(file.name, 256);
+        if (file.name.contains('/') || file.name.contains('\\'))
+            file.name.clear();
+        file.description = label(file.description, 512);
+        file.mediaType = label(file.mediaType, 128);
+        static const QRegularExpression mime(QStringLiteral("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$"));
+        if (!mime.match(file.mediaType).hasMatch())
+            file.mediaType.clear();
+        if (file.amplitudes.size() > 1024)
+            file.amplitudes.clear();
+        out.append(file);
+    }
+}
 
 void Message::setForwarded(const Forwarding &frw) { MessageD()->forwarding = frw; }
 

@@ -311,9 +311,9 @@ vCard4 XML value model, serialization, legacy conversion and generic PEP publica
 
 ### [XEP-0297](https://xmpp.org/extensions/xep-0297.html) — 1.0 — partial
 
-Direct message forwarding preserves quoted text, sender, ID and delay. MAM and Carbons use separate transport processing. Arbitrary inner extensions are not reproduced in manual quotes.
+Direct message forwarding preserves multilingual text, subjects, inert formatting, sender, ID and delay. Incoming file announcements yield bounded display metadata only. MAM and Carbons use separate transport processing. Arbitrary inner extensions are not reproduced in manual quotes.
 
-**Evidence / follow-up:** Message::fromStanza reads a direct forward as untrusted display data. Forwarding::fromXml handles transport envelopes, where normal message processing is required. Outside a specialized protocol XEP-0297 recommends ignoring IQ and presence. The remaining limitation is text-only support for direct quotes. See tests/message/forwarding.cpp and tests/message/encryptionstream.cpp.
+**Evidence / follow-up:** Message::fromStanza reads a direct forward as untrusted display data. Forwarding::fromXml handles transport envelopes, where normal message processing is required. Outside a specialized protocol XEP-0297 recommends ignoring IQ and presence. The passive reader accepts SFS, SIMS and HTTP(S) OOB file metadata. Sending attachments and preserving arbitrary inner extensions remain unsupported. See tests/message/forwarding.cpp and tests/message/encryptionstream.cpp.
 
 ### [XEP-0313](https://xmpp.org/extensions/xep-0313.html) — 1.1.3 — complete
 

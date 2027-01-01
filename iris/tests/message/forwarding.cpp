@@ -76,6 +76,43 @@ int main(int argc, char **argv)
               && projected.originId().isEmpty() && annotated.messageReceipt() == ReceiptNone,
           "An untrusted inner extension became actionable");
 
+    const auto filesQuote = [&](const QString &payload) {
+        return parse(outside.arg(wrapper.arg("<message xmlns='jabber:client'>" + payload + "</message>")));
+    };
+    const auto gallery = filesQuote(QStringLiteral(
+        "<body>https://files.example/a</body>"
+        "<x xmlns='jabber:x:oob'><url>https://files.example/a</url><desc>Caption</desc></x>"
+        "<reference xmlns='urn:xmpp:reference:0' type='data'><media-sharing xmlns='urn:xmpp:sims:1'>"
+        "<file xmlns='urn:xmpp:jingle:apps:file-transfer:5'><name>a.png</name>"
+        "<hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>XE3H4XMnuwh2xl+tqQ1JGT5Q8a5lsc4KA9GBmMtYD8U=</hash>"
+        "</file><sources><reference xmlns='urn:xmpp:reference:0' type='data' uri='https://files.example/a'/>"
+        "</sources></media-sharing></reference>"
+        "<file-sharing xmlns='urn:xmpp:sfs:0' disposition='attachment'><file xmlns='urn:xmpp:file:metadata:0'>"
+        "<hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>XE3H4XMnuwh2xl+tqQ1JGT5Q8a5lsc4KA9GBmMtYD8U=</hash>"
+        "<width>640</width><height>480</height></file></file-sharing>"
+        "<file-sharing xmlns='urn:xmpp:sfs:0'><file xmlns='urn:xmpp:file:metadata:0'>"
+        "<name>voice.ogg</name><media-type>audio/ogg</media-type><length>2300</length>"
+        "<amplitudes xmlns='urn:audio:amplitudes'>AQID</amplitudes></file></file-sharing>"));
+    const auto passive = gallery.forwarded().message();
+    const auto files = Forwarding::attachments(passive);
+    check(files.size() == 2 && files.first().name == "a.png" && files.first().description == "Caption"
+              && files.first().width == 640 && files.first().height == 480, "Mixed gallery lost order or metadata");
+    check(files.last().mediaType == "audio/ogg" && files.last().durationMs == 2300
+              && files.last().amplitudes == QByteArray::fromHex("010203"), "Voice metadata lost");
+    check(passive.body().isEmpty() && passive.references().isEmpty() && passive.fileSharings().isEmpty() && passive.urlList().isEmpty()
+              && gallery.body() == "comment" && gallery.forwarded().toXml(&endpoint.stream).isNull(),
+          "Passive gallery exposed a transferable source");
+    const auto badFile = filesQuote(QStringLiteral(
+        "<body>caption</body><file-sharing xmlns='urn:xmpp:sfs:0'><file xmlns='urn:xmpp:file:metadata:0'>"
+        "<name>/home/private</name><desc>aesgcm://private</desc><amplitudes xmlns='urn:audio:amplitudes'>%1"
+        "</amplitudes></file></file-sharing>").arg(QString(1600, 'A'))).forwarded().message();
+    const auto limited = Forwarding::attachments(badFile);
+    check(limited.size() == 1 && limited.first().name.isEmpty() && limited.first().description.isEmpty()
+              && limited.first().amplitudes.isEmpty() && badFile.body() == "caption", "Unsafe file labels retained");
+    const auto oversized = filesQuote("<body>keep</body><x xmlns='jabber:x:oob'><url>https://example.org/"
+                                      + QString(70000, 'a') + "</url></x>").forwarded().message();
+    check(oversized.body() == "keep" && Forwarding::attachments(oversized).isEmpty(), "Unbounded quote metadata");
+
     const auto rich = [&](const QString &markup) {
         return parse(outside.arg(wrapper.arg(
             "<message xmlns='jabber:client'><body>one\ntwo</body>"

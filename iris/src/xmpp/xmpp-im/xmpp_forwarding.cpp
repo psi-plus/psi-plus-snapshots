@@ -27,6 +27,7 @@
 #include "xmpp_xmlcommon.h"
 #include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 namespace XMPP {
 
@@ -237,6 +238,110 @@ bool Forwarding::setTextStyles(Message &quote, const QByteArray &styles)
     return true;
 }
 
+namespace {
+// Refuse deep SIMS references and large data fields before invoking any file codec.
+bool boundedAnnouncement(const QDomNode &node, int depth, int &budget)
+{
+    if (depth > 8 || (budget -= 32 + node.nodeValue().size()) < 0)
+        return false;
+    const auto attrs = node.attributes();
+    for (int i = 0; i < attrs.size(); ++i)
+        if ((budget -= 32 + attrs.item(i).nodeValue().size()) < 0)
+            return false;
+    for (auto child = node.firstChild(); !child.isNull(); child = child.nextSibling())
+        if (!boundedAnnouncement(child, depth + 1, budget))
+            return false;
+    return true;
+}
+
+QList<Forwarding::Attachment> quotedFiles(const QDomElement &message, QSet<QString> &fallbackUrls)
+{
+    using namespace StatelessFileSharing;
+    QList<Forwarding::Attachment> files;
+    // Identity is transient. Neither the publication URL nor the digest belongs in history.
+    QHash<QString, int> owners;
+    int budget = 65536;
+    for (auto e = message.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
+        const bool sfs = isElementNS(e, NS, QStringLiteral("file-sharing"));
+        const bool sims = isElementNS(e, REFERENCE_NS, QStringLiteral("reference"));
+        const bool oob = isElementNS(e, QStringLiteral("jabber:x:oob"), QStringLiteral("x"));
+        if (!sfs && !sims && !oob)
+            continue;
+        if (!boundedAnnouncement(e, 0, budget))
+            break;
+        Jingle::FileTransfer::File file;
+        QStringList urls, keys;
+        if (sfs) {
+            const FileSharing share(e);
+            if (!share.isValid())
+                continue;
+            file = share.file();
+            for (const auto &source : share.sources().items())
+                if (source.type() == Source::Type::UrlData)
+                    urls.append(source.url().toString());
+        } else if (sims) {
+            Reference ref;
+            if (!ref.fromXml(e) || ref.type() != Reference::Data || !ref.mediaSharing().isValid())
+                continue;
+            file = ref.mediaSharing().file;
+            urls = ref.mediaSharing().sources;
+        } else {
+            const auto url = e.firstChildElement(QStringLiteral("url"));
+            if (url.namespaceURI() != e.namespaceURI() || !url.firstChildElement().isNull())
+                continue;
+            urls.append(url.text());
+            file.setDescription(e.firstChildElement(QStringLiteral("desc")).text());
+        }
+        for (const auto &hash : file.computedHashes())
+            if (hash.type() != Hash::Sha1)
+                keys.append(hash.toString());
+        for (const auto &value : std::as_const(urls)) {
+            const QUrl url(value, QUrl::StrictMode);
+            if (url.isValid() && !url.host().isEmpty() && (url.scheme() == "https" || url.scheme() == "http"))
+                keys.append(url.toString(QUrl::FullyEncoded));
+        }
+        if (oob && keys.isEmpty())
+            continue;
+        int index = files.size();
+        for (const auto &key : std::as_const(keys))
+            if (owners.contains(key)) {
+                index = owners.value(key);
+                break;
+            }
+        if (index == files.size()) {
+            if (index == Forwarding::MaxAttachments)
+                continue;
+            files.append(Forwarding::Attachment {});
+        }
+        auto &out = files[index];
+        if (out.size && file.size() && *out.size != *file.size())
+            continue;
+        for (const auto &key : std::as_const(keys))
+            owners.insert(key, index);
+        for (const auto &url : std::as_const(urls))
+            if (!url.isEmpty())
+                fallbackUrls.insert(url);
+        if (out.name.isEmpty())
+            out.name = file.name();
+        if (!file.mediaType().isEmpty() && (out.mediaType.isEmpty() || out.mediaType == "application/octet-stream"))
+            out.mediaType = file.mediaType();
+        if (out.description.isEmpty())
+            out.description = file.description();
+        if (!out.size)
+            out.size = file.size();
+        if (!out.width)
+            out.width = file.width();
+        if (!out.height)
+            out.height = file.height();
+        if (!out.durationMs)
+            out.durationMs = file.length();
+        if (out.amplitudes.isEmpty())
+            out.amplitudes = file.amplitudes();
+    }
+    return files;
+}
+} // namespace
+
 Message Forwarding::projectMessage(const Message &source)
 {
     if (source.isNull() || !validLanguage(source.lang()) || source.id().size() > 1024
@@ -263,7 +368,8 @@ Message Forwarding::projectMessage(const Message &source)
                 quote.setBody(it.value(), it.key());
         }
     }
-    if (!visible)
+    setAttachments(quote, attachments(source));
+    if (!visible && attachments(quote).isEmpty())
         return {};
     quote.setLang(source.lang());
     quote.setFrom(source.from());
@@ -330,6 +436,15 @@ Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
         else
             source.setBody(e.text(), lang);
     }
+    QSet<QString> fallbackUrls;
+    setAttachments(source, quotedFiles(message, fallbackUrls));
+    // A bare compatibility source is not a caption. Never infer files from links in prose.
+    if (!fallbackUrls.isEmpty()) {
+        const auto bodies = source.bodyMap();
+        for (auto it = bodies.cbegin(); it != bodies.cend(); ++it)
+            if (fallbackUrls.contains(it.value().trimmed()))
+                source.setBody(QStringLiteral(""), it.key());
+    }
     auto quote = projectMessage(source);
     if (quote.isNull())
         return {};
@@ -365,7 +480,7 @@ QDomElement Forwarding::toXml(Stream *stream) const
         return e;
     }
     const auto quote = projectMessage(msg_);
-    if (quote.isNull())
+    if (quote.isNull() || !attachments(quote).isEmpty())
         return {};
     auto inner = stream->doc().createElementNS(clientNS, QStringLiteral("message"));
     if (!quote.from().isEmpty())
