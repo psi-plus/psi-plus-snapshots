@@ -33,6 +33,7 @@
 #include <QDomElement>
 #include <QExplicitlySharedDataPointer>
 #include <QList>
+#include <QPair>
 #include <QSet>
 
 class QDateTime;
@@ -300,6 +301,9 @@ public:
     void            setFallbacks(const QList<Fallback> &fallbacks);
     // Body ranges marked as fallback for the given specification namespace.
     QList<FallbackRange> bodyFallbacks(const QString &forNamespace) const;
+    // Valid UTF-16 [from, to) ranges in body(), preserving order and individual boundaries.
+    QList<QPair<int, int>> bodyFallbackRangesUtf16(const QString &forNamespace) const;
+
     QString              originId() const;
     void                 setOriginId(const QString &id);
 

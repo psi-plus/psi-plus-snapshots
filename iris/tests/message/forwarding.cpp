@@ -76,6 +76,24 @@ int main(int argc, char **argv)
               && projected.originId().isEmpty() && annotated.messageReceipt() == ReceiptNone,
           "An untrusted inner extension became actionable");
 
+    const auto rich = [&](const QString &markup) {
+        return parse(outside.arg(wrapper.arg(
+            "<message xmlns='jabber:client'><body>one\ntwo</body>"
+            "<html xmlns='http://jabber.org/protocol/xhtml-im'><body xmlns='http://www.w3.org/1999/xhtml'>"
+            + markup + "</body></html></message>")));
+    };
+    const auto safe = rich("<strong>one</strong><br/><em><code>two</code></em>");
+    const auto styles = Forwarding::textStyles(safe.forwarded().message());
+    check(styles == QByteArray::fromHex("01010100060606"), "Inert styles lost");
+    const auto again = parse("<stream xmlns='jabber:client'>" + safe.toStanza(&endpoint.stream).toString() + "</stream>");
+    check(Forwarding::textStyles(again.forwarded().message()) == styles, "Styles lost on write");
+    for (const auto *markup : { "<script>one</script>", "<strong onclick='x'>one</strong>",
+                                "<strong style='color:red'>one</strong>", "<strong>lie</strong>",
+                                "<img src='https://example.org/'/>one", "<a href='file:///private'>one</a>" }) {
+        const auto hostile = rich(QString::fromLatin1(markup) + "<br/><em>two</em>");
+        check(!hostile.forwarded().message().containsHTML() && hostile.forwarded().message().body() == "one\ntwo",
+              "Unsafe or misleading XHTML survived");
+    }
     const auto variants = QStringLiteral("<message xmlns='jabber:client' xml:lang='fr-CA'>"
                                          "<body>bonjour</body><body xml:lang='en'>hello</body>"
                                          "<subject>salut</subject></message>");

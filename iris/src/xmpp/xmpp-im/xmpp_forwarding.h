@@ -61,6 +61,11 @@ public:
     // Validate and copy only inert fields of a manual quote. A null result is not displayable.
     static Message projectMessage(const Message &source);
 
+    // Inert XHTML-IM projection. One mask per UTF-16 code unit of the plain alternative.
+    enum TextStyle { Strong = 1, Emphasis = 2, Code = 4 };
+    static QByteArray textStyles(const Message &source);
+    static bool       setTextStyles(Message &quote, const QByteArray &styles);
+
     // MAM/Carbons transport only. This dispatches the enclosed stanza to subscribers.
     bool        fromXml(const QDomElement &e, Client *client);
     QDomElement toXml(Stream *stream) const;

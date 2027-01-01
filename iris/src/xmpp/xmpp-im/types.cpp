@@ -1261,6 +1261,18 @@ QList<Message::FallbackRange> Message::bodyFallbacks(const QString &forNamespace
     return ranges;
 }
 
+QList<QPair<int, int>> Message::bodyFallbackRangesUtf16(const QString &forNamespace) const
+{
+    QList<QPair<int, int>> result;
+    const auto             text = body();
+    for (const auto &range : bodyFallbacks(forNamespace)) {
+        int from, to;
+        if (range.toUtf16(text, from, to))
+            result.append({ from, to });
+    }
+    return result;
+}
+
 QString Message::originId() const { return d ? d->originId : QString(); }
 
 void Message::setOriginId(const QString &id) { MessageD()->originId = id; }
@@ -1900,6 +1912,7 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
     int          occupantIdElements = 0;
     int          directForwards     = 0;
     QDomElement  directForward;
+    QList<QDomElement> pendingFallbacks;
     for (QDomElement e = root.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
         if (e.namespaceURI() == s.baseNS()) {
             if (e.tagName() == QLatin1String("subject")) {
@@ -2018,41 +2031,54 @@ bool Message::fromStanza(const Stanza &s, bool useTimeZoneOffset, int timeZoneOf
             setReply({ Jid(e.attribute(QStringLiteral("to"))), e.attribute(QStringLiteral("id")) });
         } else if (e.tagName() == QLatin1String("fallback")
                    && e.namespaceURI() == QLatin1String("urn:xmpp:fallback:0")) {
-            Fallback fallback;
-            fallback.for_ = e.attribute(QStringLiteral("for"));
-            // A range needs both indices or neither; drop malformed ranges.
-            const auto parseRanges = [&e](const QString &name, QList<FallbackRange> &ranges) {
-                for (auto r = e.firstChildElement(name); !r.isNull(); r = r.nextSiblingElement(name)) {
-                    if (r.namespaceURI() != QLatin1String("urn:xmpp:fallback:0"))
-                        continue;
-                    const bool hasStart = r.hasAttribute(QStringLiteral("start"));
-                    const bool hasEnd   = r.hasAttribute(QStringLiteral("end"));
-                    if (!hasStart && !hasEnd) {
-                        ranges.append(FallbackRange());
-                        continue;
-                    }
-                    bool          startOk = false, endOk = false;
-                    FallbackRange range { r.attribute(QStringLiteral("start")).toInt(&startOk),
-                                          r.attribute(QStringLiteral("end")).toInt(&endOk) };
-                    if (hasStart && hasEnd && startOk && endOk && range.start >= 0 && range.end >= range.start)
-                        ranges.append(range);
-                }
-            };
-            const bool hasChildren = !e.firstChildElement().isNull();
-            parseRanges(QStringLiteral("body"), fallback.body);
-            parseRanges(QStringLiteral("subject"), fallback.subject);
-            if (!hasChildren) {
-                // No body/subject children: every body and subject is fallback.
-                fallback.body.append(FallbackRange());
-                fallback.subject.append(FallbackRange());
-            }
-            if (!fallback.body.isEmpty() || !fallback.subject.isEmpty())
-                d->fallbacks.append(fallback);
+            pendingFallbacks.append(e);
         }
 
         else {
             // printf("extension element: [%s]\n", e.tagName().latin1());
         }
+    }
+
+    // Fallbacks may precede the body they describe.
+    for (const auto &e : std::as_const(pendingFallbacks)) {
+        Fallback fallback;
+        fallback.for_ = e.attribute(QStringLiteral("for"));
+        // A range needs both indices or neither; drop malformed ranges.
+        const auto parseRanges = [&](const QString &name, QList<FallbackRange> &ranges) {
+            const auto &fields = name == QLatin1String("body") ? d->body : d->subject;
+            const auto language = fields.isEmpty() || fields.firstKey().isEmpty()
+                ? XMLHelper::sanitizedLang(d->lang) : fields.firstKey();
+            for (auto r = e.firstChildElement(name); !r.isNull(); r = r.nextSiblingElement(name)) {
+                if (r.namespaceURI() != QLatin1String("urn:xmpp:fallback:0"))
+                    continue;
+                // Some clients explicitly scope ranges to a translation. Never
+                // apply another body's offsets to the selected default text.
+                const auto tag = r.attributeNS(NS_XML, "lang", e.attributeNS(NS_XML, "lang"));
+                if (!tag.isEmpty() && (language.isEmpty() || XMLHelper::sanitizedLang(tag) != language))
+                    continue;
+                const bool hasStart = r.hasAttribute(QStringLiteral("start"));
+                const bool hasEnd   = r.hasAttribute(QStringLiteral("end"));
+                if (!hasStart && !hasEnd) {
+                    ranges.append(FallbackRange());
+                    continue;
+                }
+                bool          startOk = false, endOk = false;
+                FallbackRange range { r.attribute(QStringLiteral("start")).toInt(&startOk),
+                                      r.attribute(QStringLiteral("end")).toInt(&endOk) };
+                if (hasStart && hasEnd && startOk && endOk && range.start >= 0 && range.end >= range.start)
+                    ranges.append(range);
+            }
+        };
+        const bool hasChildren = !e.firstChildElement().isNull();
+        parseRanges(QStringLiteral("body"), fallback.body);
+        parseRanges(QStringLiteral("subject"), fallback.subject);
+        if (!hasChildren) {
+            // No body/subject children: every body and subject is fallback.
+            fallback.body.append(FallbackRange());
+            fallback.subject.append(FallbackRange());
+        }
+        if (!fallback.body.isEmpty() || !fallback.subject.isEmpty())
+            d->fallbacks.append(fallback);
     }
 
     if (allowSensitiveExtensions && directForwards == 1) {

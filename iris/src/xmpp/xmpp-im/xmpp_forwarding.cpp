@@ -20,6 +20,7 @@
 
 #include "xmpp_forwarding.h"
 #include "xmpp_client.h"
+#include "xmpp_htmlelement.h"
 #include "xmpp_message.h"
 #include "xmpp_stream.h"
 #include "xmpp_tasks.h"
@@ -137,12 +138,104 @@ QString inheritedLanguage(QDomElement element)
     return {};
 }
 
+const QString xhtmlNS = QStringLiteral("http://www.w3.org/1999/xhtml");
+const QString htmlImNS = QStringLiteral("http://jabber.org/protocol/xhtml-im");
+constexpr int MaxParts = 256;
+
+// Reject the entire formatted alternative on any unknown element or attribute.
+// Never copy XML into the preview, even when the visible text looks harmless.
+bool collectStyles(const QDomElement &parent, const QString &plain, QByteArray &styles, int mask, int depth, int &budget)
+{
+    if (depth > 12 || parent.hasAttributes())
+        return false;
+    for (auto node = parent.firstChild(); !node.isNull(); node = node.nextSibling()) {
+        if (--budget < 0)
+            return false;
+        const auto element = node.toElement();
+        if (node.isText() || node.isCDATASection() || isElementNS(element, xhtmlNS, QStringLiteral("br"))) {
+            if (!element.isNull() && (element.hasAttributes() || element.hasChildNodes()))
+                return false;
+            const auto text = element.isNull() ? node.nodeValue() : QStringLiteral("\n");
+            if (text.size() > plain.size() - styles.size() || QStringView(plain).mid(styles.size(), text.size()) != text)
+                return false;
+            styles.append(QByteArray(text.size(), char(mask)));
+            continue;
+        }
+        if (element.namespaceURI() != xhtmlNS)
+            return false;
+        const auto tag = element.localName();
+        int style = 0;
+        if (tag == QLatin1String("strong") || tag == QLatin1String("b"))
+            style = Forwarding::Strong;
+        else if (tag == QLatin1String("em") || tag == QLatin1String("i"))
+            style = Forwarding::Emphasis;
+        else if (tag == QLatin1String("code"))
+            style = Forwarding::Code;
+        else if (tag != QLatin1String("span") && tag != QLatin1String("p"))
+            return false;
+        if (!collectStyles(element, plain, styles, mask | style, depth + 1, budget))
+            return false;
+    }
+    return true;
+}
+
 bool validLanguage(const QString &tag)
 {
     static const QRegularExpression pattern(QStringLiteral("^[a-zA-Z]{1,8}(?:-[a-zA-Z0-9]{1,8})*\\z"));
     return tag.isEmpty() || (tag.size() <= 63 && pattern.match(tag).hasMatch());
 }
 } // namespace
+
+QByteArray Forwarding::textStyles(const Message &source)
+{
+    if (source.isNull() || !source.containsHTML() || source.bodyMap().size() != 1
+        || source.body().isEmpty() || source.body().size() > MaxText)
+        return {};
+    const auto body = source.html().body();
+    QByteArray styles;
+    int budget = MaxParts;
+    if (!isElementNS(body, xhtmlNS, QStringLiteral("body"))
+        || !collectStyles(body, source.body(), styles, 0, 0, budget) || styles.size() != source.body().size()
+        || styles.count(char(0)) == styles.size())
+        return {};
+    return styles;
+}
+
+bool Forwarding::setTextStyles(Message &quote, const QByteArray &styles)
+{
+    const auto text = quote.body();
+    if (styles.isEmpty() || text.size() != styles.size() || text.size() > MaxText || quote.bodyMap().size() != 1)
+        return false;
+    QDomDocument doc;
+    auto body = doc.createElementNS(xhtmlNS, QStringLiteral("body"));
+    int budget = MaxParts;
+    for (int i = 0; i < text.size();) {
+        const int mask = styles.at(i);
+        if (--budget < 0 || (mask & ~(Strong | Emphasis | Code)) || text.at(i).isLowSurrogate())
+            return false;
+        if (text.at(i) == '\n') {
+            body.appendChild(doc.createElementNS(xhtmlNS, QStringLiteral("br")));
+            ++i;
+            continue;
+        }
+        auto parent = body;
+        for (auto style : { Strong, Emphasis, Code }) {
+            if (mask & style) {
+                if (--budget < 0)
+                    return false;
+                const auto tag = style == Strong ? QStringLiteral("strong")
+                    : style == Emphasis ? QStringLiteral("em") : QStringLiteral("code");
+                parent = parent.appendChild(doc.createElementNS(xhtmlNS, tag)).toElement();
+            }
+        }
+        const auto start = i++;
+        while (i < text.size() && styles.at(i) == mask && text.at(i) != '\n')
+            ++i;
+        parent.appendChild(doc.createTextNode(text.mid(start, i - start)));
+    }
+    quote.setHTML(HTMLElement(body));
+    return true;
+}
 
 Message Forwarding::projectMessage(const Message &source)
 {
@@ -177,6 +270,8 @@ Message Forwarding::projectMessage(const Message &source)
     quote.setId(source.id());
     quote.setOriginId({});
     quote.setStylingDisabled(source.stylingDisabled());
+    if (source.containsHTML())
+        setTextStyles(quote, textStyles(source));
     return quote;
 }
 
@@ -208,9 +303,16 @@ Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
     source.setFrom(Jid(message.attribute(QStringLiteral("from"))));
     source.setId(message.attribute(QStringLiteral("id")));
     int count = 0;
+    QDomElement html;
     for (auto e = message.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
         if (isElementNS(e, xmlns_forward, QStringLiteral("forwarded")))
             return {};
+        if (isElementNS(e, htmlImNS, QStringLiteral("html"))) {
+            if (!html.isNull())
+                return {};
+            html = e;
+            continue;
+        }
         if (isElementNS(e, stylingNS, QStringLiteral("unstyled"))) {
             source.setStylingDisabled(true);
             continue;
@@ -228,9 +330,18 @@ Forwarding Forwarding::quotedMessage(const QDomElement &wrapper)
         else
             source.setBody(e.text(), lang);
     }
-    const auto quote = projectMessage(source);
+    auto quote = projectMessage(source);
     if (quote.isNull())
         return {};
+    const auto body = html.firstChildElement();
+    if (isElementNS(body, xhtmlNS, QStringLiteral("body")) && body.nextSiblingElement().isNull()
+        && !html.hasAttributes() && quote.bodyMap().size() == 1) {
+        // Bound traversal before importing any untrusted subtree.
+        QByteArray styles;
+        int budget = MaxParts;
+        if (collectStyles(body, quote.body(), styles, 0, 0, budget) && styles.count(char(0)) != styles.size())
+            setTextStyles(quote, styles);
+    }
     Forwarding result;
     result.setType(ForwardedMessage);
     result.setTimeStamp(delay);
@@ -272,6 +383,11 @@ QDomElement Forwarding::toXml(Stream *stream) const
             field.appendChild(stream->doc().createTextNode(it.value()));
             inner.appendChild(field);
         }
+    }
+    if (quote.containsHTML()) {
+        auto html = stream->doc().createElementNS(htmlImNS, QStringLiteral("html"));
+        html.appendChild(stream->doc().importNode(quote.html().body(), true));
+        inner.appendChild(html);
     }
     if (quote.stylingDisabled())
         inner.appendChild(stream->doc().createElementNS(stylingNS, QStringLiteral("unstyled")));
