@@ -616,6 +616,7 @@ void CoreProtocol::init()
     sasl_started     = false;
     compress_started = false;
 
+    smProbeRequested = false;
     sm.reset();
 }
 
@@ -954,6 +955,7 @@ bool CoreProtocol::streamManagementHandleStanza(const QDomElement &e)
         quint32 last_id = e.attribute("h").toUInt(&ok);
         if (!ok || !sm.processAcknowledgement(last_id))
             return invalidSMAcknowledgement(e);
+        smProbeRequested = false;
 #ifdef IRIS_SM_DEBUG
         qDebug() << "Stream Management: [<--] Received ack response from server with h =" << last_id;
 #endif
@@ -1869,6 +1871,13 @@ bool CoreProtocol::normalStep(const QDomElement &e)
             }
         }
         if (sm.isActive()) {
+            if (smProbeRequested) {
+                smProbeRequested = false;
+                if (needSMRequest()) {
+                    event = ESend;
+                    return true;
+                }
+            }
             if (sm.lastAckElapsed() >= SM_TIMER_INTERVAL_SECS) {
                 if (needSMRequest())
                     event = ESend;

@@ -309,11 +309,11 @@ vCard4 XML value model, serialization, legacy conversion and generic PEP publica
 
 **Evidence / follow-up:** xmpp_vcard4.h/.cpp implements RFC6350/6351 data model, legacy conversion and XML; generic PubSubManager::items/publish and eventReceived plus Client::setFeatures permit self and contact vCard workflows and implicit notifications. Explicit subscription is an alternative, not necessary to perform required workflows. Scope is XMPP protocol use, not claim of exhaustive RFC6350 property/parameter conformance. No dedicated vCard4 manager required by this criterion.
 
-### [XEP-0297](https://xmpp.org/extensions/xep-0297.html) — 1.0 — partial
+### [XEP-0297](https://xmpp.org/extensions/xep-0297.html) — 1.0 — complete
 
 Direct message forwarding preserves multilingual text, subjects, inert formatting, sender, ID and delay. Incoming file announcements yield bounded display metadata only. MAM and Carbons use separate transport processing. Arbitrary inner extensions are not reproduced in manual quotes.
 
-**Evidence / follow-up:** Message::fromStanza reads a direct forward as untrusted display data. Forwarding::fromXml handles transport envelopes, where normal message processing is required. Outside a specialized protocol XEP-0297 recommends ignoring IQ and presence. The passive reader accepts SFS, SIMS and HTTP(S) OOB file metadata. Sending attachments and preserving arbitrary inner extensions remain unsupported. See tests/message/forwarding.cpp and tests/message/encryptionstream.cpp.
+**Evidence / follow-up:** For the jabber:client message profile, Forwarding::toXml preserves the stanza namespace and includes the available delay. Message::fromStanza uses the passive reader for a direct quote and keeps it separate from the outer body. Forwarding::fromXml handles transport envelopes. Sections 3 and 7 recommend retaining relevant children and prohibit normal dispatch of unsolicited quoted stanzas. Standalone IQ and presence are ignored. The reader retains bounded SFS, SIMS and HTTP(S) OOB metadata. Republishing a file for another recipient is a separate client feature. See tests/message/forwarding.cpp and tests/message/encryptionstream.cpp.
 
 ### [XEP-0313](https://xmpp.org/extensions/xep-0313.html) — 1.1.3 — complete
 
@@ -768,7 +768,11 @@ Priorities are provisional and should be confirmed with focused regression tests
 | Protocol correctness | XEP-0068 typeless FORM_TYPE; XEP-0115 UTF-8 octet ordering (#238); XEP-0144 mixed actions and IQ receiver; XEP-0153 presence states; XEP-0215 valid portless service entries; XEP-0231 other valid CID forms; XEP-0380 feature advertisement. |
 | Further protocol roles | XEP-0004 result tables; XEP-0030 items response; XEP-0045 administration/affiliation queries; XEP-0049 generic private storage; XEP-0060 subscriber/owner operations; XEP-0066 presence/IQ OOB; XEP-0070 IQ confirmation; XEP-0077 redirect handling; XEP-0158 challenger validation. |
 | Consumer workflows | XEP-0104 HTTP metadata semantics; XEP-0249 password and invitation metadata; XEP-0384 incoming opt-out and confirmation gate (and separately prekey rotation); XEP-0402 native bookmark selection/configuration. |
-| Jingle / other | XEP-0176/0371 peer ICE restart; XEP-0353 required chat/store and tie-break; XEP-0284 multi-user session; XEP-0297 non-text quotes; XEP-0393 styling grammar. |
+| Jingle / other | XEP-0176/0371 peer ICE restart; XEP-0353 required chat/store and tie-break; XEP-0284 multi-user session; XEP-0393 styling grammar. |
 | Optional enhancements, not partial-status blockers | XEP-0198 echoed previd validation/max tracking; XEP-0199 outgoing ping task; XEP-0203 optional metadata; XEP-0313 optional client filters/metadata; XEP-0343 negotiated/unreliable channels; XEP-0424 reason/tombstone metadata; XEP-0166 security-info extension dispatch; XEP-0167 SDES/live codec changes. |
 
 Optional improvements, such as XEP-0363 upload purposes, remain separate from required baseline support. Do not add per-reaction namespace checks merely to broaden validation (maintainer decision for XEP-0444). The audit records evidence and limitations; implementation and regression tests belong in separate changes.
+
+## Forwarding reassessment after #275
+
+XEP-0297 moved from partial to complete for the client message profile. Earlier totals describe their audited revisions.

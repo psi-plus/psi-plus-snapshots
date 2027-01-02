@@ -27,11 +27,15 @@ cmake --build build-prosody --target iris_stanza_prosody_client
 ```
 
 With the CI Prosody configuration running locally on 127.0.0.1:5222 and
-two disposable registered accounts:
+three disposable registered accounts:
 
 ```sh
-./build-prosody/iris_stanza_prosody_client protocol01@localhost/alice ci-pass-protocol01 protocol02@localhost/bob ci-pass-protocol02
+./build-prosody/iris_stanza_prosody_client protocol01@localhost/alice ci-pass-protocol01 protocol02@localhost/bob ci-pass-protocol02 protocol03@localhost/sm ci-pass-protocol03
 ```
+
+The third account exercises XEP-0198 through a loopback proxy. Checks cover
+idle probes, shortened deadlines, quiet recovery after a refused connection,
+replay of only the unacknowledged tail and failed resumption.
 
 Initial cases: localized message bodies, origin ID, receipts, chat state and
 processing hints; disco identity namespace and advertised caps hash. CI

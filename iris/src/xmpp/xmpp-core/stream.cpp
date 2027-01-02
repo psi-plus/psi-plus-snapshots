@@ -192,6 +192,7 @@ public:
     QList<Stanza *> in;
 
     QTimer timeout_timer;
+    QTimer smProbe;
     QTimer noopTimer;
     int    noop_time;
     QTimer resumeTimeout;
@@ -210,6 +211,10 @@ ClientStream::ClientStream(Connector *conn, TLSHandler *tlsHandler, QObject *par
     d->noop_time = 0;
     connect(&d->noopTimer, SIGNAL(timeout()), SLOT(doNoop()));
     connect(&d->timeout_timer, &QTimer::timeout, this, &ClientStream::sm_timeout);
+
+    d->smProbe.setSingleShot(true);
+    d->smProbe.setTimerType(Qt::PreciseTimer);
+    connect(&d->smProbe, &QTimer::timeout, this, &ClientStream::smConnectionTimeout);
 
     // The quiet reconnect budget also covers a connected but silent peer.
     d->resumeTimeout.setSingleShot(true);
@@ -274,6 +279,7 @@ void ClientStream::reset(bool all)
     d->reset();
     d->noopTimer.stop();
     d->timeout_timer.stop();
+    d->smProbe.stop();
     d->resumeRetry.stop();
     d->resumeTimeout.stop();
 
@@ -496,6 +502,7 @@ bool ClientStream::old() const { return d->client.old; }
 void ClientStream::close()
 {
     if (d->state == Active) {
+        d->smProbe.stop();
         d->state = Closing;
         d->client.shutdown();
         processNext();
@@ -596,11 +603,12 @@ void ClientStream::cr_connected()
 void ClientStream::cr_error()
 {
     // A transport failure before <resume/> reached the server says nothing
-    // about the SM session. Keep the original queue until we can ask for h.
+    // about the SM session. An idle probe has no queued stanzas, but the
+    // session and its room memberships can still be recovered.
     const int   remaining = d->resumeTimeout.remainingTime();
     const auto *connector = qobject_cast<AdvancedConnector *>(d->conn);
     const bool  retry = remaining > d->resumeDelayMs && d->state == Connecting
-        && d->client.sm.state().isResumption() && !d->client.sm.state().send_queue.isEmpty()
+        && d->client.sm.state().isResumption()
         && (!connector || connector->errorCode() != AdvancedConnector::ErrProxyAuth);
     reset();
     if (retry) {
@@ -1090,6 +1098,7 @@ void ClientStream::processNext()
             return;
         }
         case CoreProtocol::EAck: {
+            d->smProbe.stop();
             int ack_cnt = d->client.sm.takeAckedCount();
 #ifdef XMPP_DEBUG
             qDebug() << "Stream Management: [INF] Received ack amount: " << ack_cnt;
@@ -1099,29 +1108,9 @@ void ClientStream::processNext()
                 return;
             break;
         }
-        case CoreProtocol::ESMConnTimeout: {
-#ifdef XMPP_DEBUG
-            qDebug() << "Stream Management: [INF] Connection timeout";
-#endif
-            reset();
-            if (d->client.sm.state().isResumption()) {
-                d->state = Connecting;
-                // Bound both repeated failures and a peer-supplied long window.
-                const auto seconds = d->client.sm.state().resumption_max;
-                d->resumeTimeout.start(seconds ? int(qMin(seconds, 180u)) * 1000 : 180000);
-                d->resumeDelayMs = 1000;
-                emit warning(WarnSMReconnection);
-                if (!self || d->state != Connecting || !d->resumeTimeout.isActive())
-                    return;
-                if (d->client.sm.state().isLocationValid())
-                    d->conn->setOptHostPort(d->client.sm.state().resumption_location.host,
-                                            d->client.sm.state().resumption_location.port);
-                d->conn->connectToServer(d->server);
-            } else {
-                emit connectionClosed();
-            }
+        case CoreProtocol::ESMConnTimeout:
+            smConnectionTimeout();
             return;
-        }
         case CoreProtocol::ESMResumeFailed: {
 #ifdef XMPP_DEBUG
             qDebug() << "Stream Management: [INF] Resuming session failed";
@@ -1367,6 +1356,44 @@ int ClientStream::convertedSASLCond() const
     else
         return GenericAuthError;
     return 0;
+}
+
+bool ClientStream::probeStreamManagement(int timeoutMs)
+{
+    if (timeoutMs <= 0 || d->mode != Client || d->state != Active || !d->client.sm.isActive())
+        return false;
+
+    if (d->smProbe.isActive()) {
+        if (timeoutMs < d->smProbe.remainingTime())
+            d->smProbe.start(timeoutMs);
+        return true;
+    }
+    d->smProbe.start(timeoutMs);
+    d->client.requestSMProbe();
+    processNext();
+    return true;
+}
+
+void ClientStream::smConnectionTimeout()
+{
+    QPointer<ClientStream> self(this);
+    reset();
+    if (d->client.sm.state().isResumption()) {
+        d->state = Connecting;
+        // Bound both repeated failures and a peer-supplied long window.
+        const auto seconds = d->client.sm.state().resumption_max;
+        d->resumeTimeout.start(seconds ? int(qMin(seconds, 180u)) * 1000 : 180000);
+        d->resumeDelayMs = 1000;
+        emit warning(WarnSMReconnection);
+        if (!self || d->state != Connecting || !d->resumeTimeout.isActive())
+            return;
+        if (d->client.sm.state().isLocationValid())
+            d->conn->setOptHostPort(d->client.sm.state().resumption_location.host,
+                                    d->client.sm.state().resumption_location.port);
+        d->conn->connectToServer(d->server);
+    } else {
+        emit connectionClosed();
+    }
 }
 
 void ClientStream::sm_timeout()

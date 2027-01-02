@@ -302,6 +302,7 @@ public:
     // static QString xmlToString(const QDomElement &e, bool clip=false);
 
     StreamManagement sm;
+    void requestSMProbe() { smProbeRequested = true; }
 
     class DBItem {
     public:
@@ -366,6 +367,7 @@ private:
     bool dialbackStep(const QDomElement &e);
 
     void trackOutgoingStanza(const QDomElement &e);
+    bool smProbeRequested = false;
     bool needSMRequest();
 
     // reimplemented

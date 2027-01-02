@@ -20,6 +20,7 @@
 #define XMPP_CLIENTSTREAM_H
 
 #define IRIS_CLIENTSTREAM_UNACKNOWLEDGED_STANZAS 1
+#define IRIS_CLIENTSTREAM_SM_PROBE 1
 
 #include <iris/iris_export.h>
 
@@ -165,6 +166,10 @@ public:
     // Stream management
     bool isResumed() const;
     void setSMEnabled(bool enable);
+    // Request an SM acknowledgement or reuse an outstanding request. Repeated
+    // probes can shorten the deadline. On timeout use normal SM recovery.
+    // Returns false without sending anything if SM is inactive or timeoutMs <= 0.
+    bool probeStreamManagement(int timeoutMs);
     // Snapshot for delivery warnings before abandoning this stream. Absence
     // of an acknowledgement does not prove that a stanza was not delivered.
     QList<QDomElement> unacknowledgedStanzas() const;
@@ -226,6 +231,7 @@ private:
     void handleError();
     void srvProcessNext();
     void setTimer(int secs);
+    void smConnectionTimeout();
 };
 } // namespace XMPP
 

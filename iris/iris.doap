@@ -541,7 +541,7 @@
     <implements>
       <xmpp:SupportedXep>
         <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0297.html"/>
-        <xmpp:status>partial</xmpp:status>
+        <xmpp:status>complete</xmpp:status>
         <xmpp:version>1.0</xmpp:version>
         <xmpp:note xml:lang="en">Direct message forwarding preserves multilingual text, subjects, inert formatting, sender, ID and delay. Incoming file announcements yield bounded display metadata only. MAM and Carbons use separate transport processing. Arbitrary inner extensions are not reproduced in manual quotes.</xmpp:note>
       </xmpp:SupportedXep>

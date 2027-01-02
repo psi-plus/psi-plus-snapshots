@@ -229,6 +229,30 @@ static void testSMNegotiation()
     }
     {
         CoreProtocol protocol;
+        protocol.setSASLAuthed();
+        protocol.sm.state().setEnabled(true);
+        beginClient(protocol, features);
+        check(protocol.processStep() && protocol.event == XmlProtocol::ESend, "Binding not sent");
+        protocol.addIncomingData("<iq type='result' id='bind_1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>"
+                                 "<jid>alice@example.test/desktop</jid></bind></iq>");
+        check(protocol.processStep() && protocol.event == XmlProtocol::ESend, "SM enable not sent");
+        protocol.addIncomingData("<enabled xmlns='urn:xmpp:sm:3' resume='true' id='probe'/>");
+        check(protocol.processStep() && protocol.event == BasicProtocol::EReady, "SM not ready");
+        protocol.takeOutgoingData();
+        protocol.requestSMProbe();
+        check(protocol.processStep() && protocol.event == XmlProtocol::ESend
+                  && protocol.takeOutgoingData().contains("<r ") && protocol.sm.state().send_queue.isEmpty(),
+              "Probe must send an uncounted SM request");
+        protocol.requestSMProbe();
+        check(!protocol.processStep() && protocol.takeOutgoingData().isEmpty(), "Duplicate SM request");
+        protocol.addIncomingData("<a xmlns='urn:xmpp:sm:3' h='0'/>");
+        check(protocol.processStep() && protocol.event == CoreProtocol::EAck && protocol.sm.takeAckedCount() == 0,
+              "Empty queue acknowledgement lost");
+        protocol.requestSMProbe();
+        check(protocol.processStep() && protocol.event == XmlProtocol::ESend, "Probe after ACK not sent");
+    }
+    {
+        CoreProtocol protocol;
         QDomDocument doc;
         protocol.setSASLAuthed();
         protocol.sm.state().setEnabled(true);

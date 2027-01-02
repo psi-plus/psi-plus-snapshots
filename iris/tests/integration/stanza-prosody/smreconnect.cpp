@@ -136,6 +136,8 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
     connector.setOptHostPort(QStringLiteral("127.0.0.1"), proxy.serverPort());
     connector.setOptSSL(false);
     ClientStream stream(&connector, nullptr);
+    if (!check(!stream.probeStreamManagement(1000), "Probe accepted before negotiation"))
+        return false;
     stream.setSMEnabled(true);
     stream.setAllowPlain(ClientStream::AllowPlain);
     stream.setRequireMutualAuth(false);
@@ -236,6 +238,12 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
                "Real login did not enable resumable SM"))
         return false;
 
+    const int beforeProbe = acks;
+    if (!check(stream.probeStreamManagement(2000) && waitFor([&]() { return acks > beforeProbe; })
+                   && stream.unacknowledgedStanzas().isEmpty() && ackTotal == 0,
+               "Empty-queue SM probe failed"))
+        return false;
+
     const auto initial = QStringLiteral("iris-sm-initial");
     send(initial);
     if (!check(waitFor([&]() { return received.value(initial) == 1; }) && drainAck() && ackTotal == 1,
@@ -247,9 +255,7 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
                "Raw XHTML-IM message/ACK did not round-trip"))
         return false;
 
-    // Two explicit reconnects after a real TCP close, then one quiet reconnect
-    // through the production SM timeout (up to two 40 s intervals).
-    // Refuse the first quiet TCP reconnect, before any SM reply is possible.
+    // Refuse the first transport attempt of each quiet reconnect.
     const auto port = proxy.serverPort();
     int refused = 0;
     QObject::connect(&connector, &Connector::error, &scope, [&] {
@@ -258,10 +264,23 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         ++refused;
         ok = check(proxy.listen(QHostAddress::LocalHost, port), "Cannot restore loopback proxy") && ok;
     });
+    // Unlike an IQ ping, an SM request does not populate the outgoing queue.
+    proxy.close();
+    proxy.pipe->drop(true);
+    if (!check(stream.probeStreamManagement(500)
+                   && waitFor([&]() { return error != -1 || (resumes == 1 && stream.isResumed()); }, 15000)
+                   && error == -1 && refused == 1 && auth == 1 && stream.unacknowledgedStanzas().isEmpty(),
+               "Idle SM probe did not recover after transport refusal"))
+        return false;
+
+    // Two explicit reconnects, then quiet recovery via an application probe
+    // with a shortened deadline and via the normal SM timer.
     QStringList expected { initial, rawInitial };
     const QRegularExpression ackElement(QStringLiteral("<(?:[\\w-]+:)?a(?:\\s|/|>)"));
-    for (int cycle = 0; cycle < 3; ++cycle) {
-        const bool blackhole = cycle == 2;
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        const bool blackhole = cycle >= 2;
+        const bool probe = cycle == 2;
+        const int previousRefused = refused;
         const auto first = QStringLiteral("iris-sm-%1-delivered").arg(cycle);
         const auto second = QStringLiteral("iris-sm-%1-replay").arg(cycle);
         const int previousTotal = ackTotal;
@@ -300,6 +319,10 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         if (blackhole)
             proxy.close();
         pipe->drop(blackhole);
+        if (probe && !check(stream.probeStreamManagement(30000) && stream.probeStreamManagement(500)
+                                && stream.unacknowledgedStanzas().size() == 2,
+                            "Cannot shorten SM probe with pending stanzas"))
+            return false;
         if (!blackhole) {
             if (!check(waitFor([&]() { return closed > previousClosed || error != -1; }) && !stream.isActive(),
                        "Client did not observe abrupt TCP close"))
@@ -308,13 +331,13 @@ bool smReconnect(Client *receiver, const Jid &jid, const QString &password)
         }
 
         if (!check(waitFor([&]() { return error != -1 || (resumes > previousResumes && stream.isResumed()); },
-                           blackhole ? 95000 : 15000)
+                           blackhole && !probe ? 95000 : 15000)
                        && error == -1 && stream.isActive() && resumes == previousResumes + 1
                        && proxy.connections == previousConnections + 1 && enabled == 1,
                    "Real stream resumption failed"))
             return false;
         if (blackhole)
-            ok = check(reconnectWarnings == previousWarnings + 1 && refused == 1,
+            ok = check(reconnectWarnings == previousWarnings + 1 && refused == previousRefused + 1,
                        "Quiet reconnect did not survive one refused transport") && ok;
         // Check before requesting another ACK: old Iris delays the resumed
         // count until a later <a/>, masking the missing notification.
